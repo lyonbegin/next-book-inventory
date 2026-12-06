@@ -154,6 +154,36 @@ jobs:
           PY
           echo 'PACKAGING_INPUT_AUDIT_ONLY: no APK assembled or installed'
 
+      - name: Recheck extractor original archives for embedded APKs and native payloads
+        run: |
+          python3 - <<'PY'
+          import collections, hashlib, io, json, os, pathlib, zipfile
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-kiwoom-audit'
+          for name in ('TradingView.apk','default.apk','S.apk'):
+              p=root/name
+              with zipfile.ZipFile(p) as z:
+                  files=[i for i in z.infolist() if not i.is_dir()]
+                  nested=[]; so=[]; other_archives=[]
+                  for i in files:
+                      n=i.filename
+                      with z.open(i) as stream:
+                          magic=stream.read(8)
+                      if magic.startswith(b'\x7fELF'):
+                          so.append(n)
+                      if magic.startswith((b'PK\x03\x04',b'PK\x05\x06',b'PK\x07\x08')):
+                          if i.file_size>256*1024*1024:
+                              other_archives.append({'path':n,'size':i.file_size,'status':'too_large_to_inspect'})
+                              continue
+                          try:
+                              with zipfile.ZipFile(io.BytesIO(z.read(i))) as inner:
+                                  inn=inner.namelist()
+                                  rec={'path':n,'size':i.file_size,'entries':len(inn),'manifest':'AndroidManifest.xml' in inn,'dex':[x for x in inn if x.startswith('classes') and x.endswith('.dex')],'native':[x for x in inn if x.startswith('lib/') and x.endswith('.so')],'embedded_apk_names':[x for x in inn if x.lower().endswith(('.apk','.apks','.xapk'))]}
+                                  nested.append(rec)
+                          except zipfile.BadZipFile:
+                              other_archives.append({'path':n,'status':'invalid_zip'})
+                  result={'file':name,'bytes':p.stat().st_size,'sha256':hashlib.file_digest(p.open('rb'),'sha256').hexdigest(),'zip_entries':len(files),'top_level':dict(collections.Counter(i.filename.split('/')[0] for i in files)),'root_manifest':'AndroidManifest.xml' in z.namelist(),'root_resources':'resources.arsc' in z.namelist(),'apk_named_entries':[i.filename for i in files if i.filename.lower().endswith(('.apk','.apks','.xapk'))],'elf_entries':so,'nested_zip_archives':nested,'uninspected_archives':other_archives}
+                  print('EXTRACTOR_ARCHIVE_AUDIT',json.dumps(result,ensure_ascii=False),flush=True)
+          PY
       - name: Preserve audit in Actions summary without artifact quota
         if: always()
         run: |
