@@ -24,7 +24,7 @@ jobs:
             python3 - <<'PY'
           import json,os
           names={a['name'] for a in json.load(open('/tmp/inputs.json'))['assets']}
-          required={'Airbnb.apk','Zaritalk.apk'}
+          required={'default.apk','A.apk'}
           ready=required<=names
           print('Missing inputs:',sorted(required-names))
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready='+str(ready).lower()+'\n')
@@ -60,8 +60,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/airbnb-zaritalk"
-          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern Airbnb.apk --output airbnb.apk
-          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern Zaritalk.apk --output zaritalk.apk
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern default.apk --output airbnb.apk
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output zaritalk.apk
       - name: Verify exact inputs
         if: steps.dex.outputs.cache-hit != 'true'
         run: python3 airbnb-zaritalk-ci/prepare_inputs.py "$RUNNER_TEMP/airbnb-zaritalk"
