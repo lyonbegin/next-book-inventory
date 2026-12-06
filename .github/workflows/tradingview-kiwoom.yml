@@ -102,3 +102,62 @@ jobs:
         run: |
           if test -f evidence/link.json; then cat evidence/link.json >> "$GITHUB_STEP_SUMMARY"; fi
           rm -rf "$RUNNER_TEMP/tv-kiwoom"
+
+  packaging-input-audit:
+    needs: link
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Audit release inventory and signed base APK metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tv-kiwoom-audit"
+          mkdir -p "$root" evidence
+          gh release view tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | [.name,.size] | @tsv' | tee evidence/release-inventory.tsv
+          for name in TradingView.apk default.apk S.apk; do
+            gh release download tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --pattern "$name" --output "$root/$name"
+          done
+          cd "$root"
+          echo 'efe883a251ce9ef7d19fbe9838b176e43fe2ce35eba4ac8d6f8554fa216f1118  TradingView.apk' | sha256sum -c -
+          echo 'a8ff7bc206ccccff5089226632c7865c9b7120fe7dc244b38502b0d424e0e04a  default.apk' | sha256sum -c -
+          echo '3fc95acaeb726bfe0a25c8c55d6d5b1ce0bcda0bb8f3eefeb848a2b9ee26f799  S.apk' | sha256sum -c -
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -d "$sdk/build-tools"
+          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$bt/aapt2" && test -x "$bt/apksigner"
+          export BT="$bt" ROOT="$root"
+          python3 - <<'PY'
+          import json,os,pathlib,re,subprocess,zipfile
+          root=pathlib.Path(os.environ['ROOT']);bt=pathlib.Path(os.environ['BT'])
+          out={}
+          for name in ('TradingView.apk','default.apk','S.apk'):
+              p=root/name
+              bad=subprocess.run([str(bt/'aapt2'),'dump','badging',str(p)],capture_output=True,text=True)
+              xml=subprocess.run([str(bt/'aapt2'),'dump','xmltree',str(p),'--file','AndroidManifest.xml'],capture_output=True,text=True)
+              sig=subprocess.run([str(bt/'apksigner'),'verify','--print-certs',str(p)],capture_output=True,text=True)
+              with zipfile.ZipFile(p) as z:
+                  libs=[n for n in z.namelist() if n.startswith('lib/') and n.endswith('.so')]
+              out[name]={'badging_exit':bad.returncode,'manifest_exit':xml.returncode,
+                  'signature_verify_exit':sig.returncode,'certificate_sha256':[l.strip() for l in sig.stdout.splitlines() if 'certificate SHA-256 digest:' in l],
+                  'package_metadata':[l for l in bad.stdout.splitlines() if l.startswith(('package:','sdkVersion:','targetSdkVersion:','native-code:','launchable-activity:'))],
+                  'split_manifest_metadata':[l.strip() for l in xml.stdout.splitlines() if re.search(r'splitTypes|requiredSplitTypes|isSplitRequired|com.android.vending.splits|configForSplit|uses-split',l,re.I)],
+                  'native_library_counts':{abi:sum(n.split('/')[1]==abi for n in libs) for abi in sorted({n.split('/')[1] for n in libs})}}
+          print(json.dumps(out,indent=2,ensure_ascii=False))
+          pathlib.Path(os.environ['GITHUB_WORKSPACE'],'evidence','packaging-input-audit.json').write_text(json.dumps(out,indent=2,ensure_ascii=False))
+          PY
+          echo 'PACKAGING_INPUT_AUDIT_ONLY: no APK assembled or installed'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packaging-input-audit
+          path: |
+            evidence/release-inventory.tsv
+            evidence/packaging-input-audit.json
+          if-no-files-found: warn
