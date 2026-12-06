@@ -1,4 +1,4 @@
-name: Kyobo pair private original multidex link
+name: Kyobo pair split-aware DEX resource link candidate
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
@@ -21,10 +21,14 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kyobo-pair/tools" evidence
           cd "$RUNNER_TEMP/kyobo-pair"
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-0dfc-8209-85ba-9446b6058679/raw?se=2026-12-06T14%3A50%3A41Z&sp=r&sv=2026-06-06&sr=b&scid=26ad84fd-6c3a-5975-b162-2aa6e918ced6&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A04%3A38Z&ske=2026-12-07T01%3A04%3A38Z&sks=b&skv=2026-06-06&sig=sko%2BXUankT2wfuKqqOHwpxwpQHAU1B/LiCR6rURI5FY%3D' -o store.apk
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-4548-8209-81e3-caa7b53e94d0/raw?se=2026-12-06T14%3A50%3A58Z&sp=r&sv=2026-06-06&sr=b&scid=250e592d-a93a-5d8f-b91f-c5b1dbc93a8b&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T22%3A57%3A25Z&ske=2026-12-06T22%3A57%3A25Z&sks=b&skv=2026-06-06&sig=Wv5KJW91/TyqJUjIcUOsU9Y0kXlRJAUutZHRqXYDRWA%3D' -o ebook.apk
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-4438-8209-ad87-6a5a59b0a788/raw?se=2026-12-06T15%3A28%3A27Z&sp=r&sv=2026-06-06&sr=b&scid=9b7b39db-90bb-52b0-8183-501dcd3e0fd7&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T12%3A34%3A23Z&ske=2026-12-07T12%3A34%3A23Z&sks=b&skv=2026-06-06&sig=Tfu/M39Q7eoY8gmsF9ghQU%2Bg4IVy5W72gpM8e9WAv0A%3D' -o store.apk
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprindiasocentral.oaiusercontent.com/files/00000000-6ae8-8211-9513-b95bc0867f0c/raw?se=2026-12-06T15%3A29%3A11Z&sp=r&sv=2026-06-06&sr=b&scid=747d02cd-1af6-5607-98aa-537bdb881f8b&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A54%3A30Z&ske=2026-12-07T01%3A54%3A30Z&sks=b&skv=2026-06-06&sig=6KlVgeYnKmxY7VrE6TLLnNON%2BeUt8hVnRkDIrPGdu0g%3D' -o splits.zip
           echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
+          unzip -p splits.zip base.apk > ebook.apk
           echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook.apk' | sha256sum -c -
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-9f50-8209-bab3-30fc47f051c1/raw?se=2026-12-06T15%3A29%3A16Z&sp=r&sv=2026-06-06&sr=b&scid=e843ce54-8111-5919-9a32-31a6c52d2a55&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T00%3A03%3A24Z&ske=2026-12-07T00%3A03%3A24Z&sks=b&skv=2026-06-06&sig=cu5/en/vRCijF8nYZNPCEi%2BZ0ncbrZITJOEKtBqob/4%3D' -o resources.zip
+          echo '3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733  resources.zip' | sha256sum -c -
           sha256sum store.apk ebook.apk > "$GITHUB_WORKSPACE/evidence/originals.sha256"
       - name: Install pinned Smali tooling
         shell: bash

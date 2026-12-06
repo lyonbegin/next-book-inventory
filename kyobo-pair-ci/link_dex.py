@@ -1,5 +1,7 @@
 """Candidate multidex link. No resource/manifest or native runtime compatibility claim."""
 import pathlib, sys, re, zipfile, subprocess, struct, hashlib, json, collections, shutil
+import resource_relink
+resource_counts=collections.Counter(); unknown_resources=collections.Counter()
 root=pathlib.Path(sys.argv[1]); evidence=pathlib.Path(sys.argv[2]); evidence.mkdir(exist_ok=True,parents=True)
 tools=root/'tools'; work=root/'link'; work.mkdir(exist_ok=True)
 def tool(jar,*args):
@@ -22,6 +24,7 @@ def dex_defs(data):
         p=skip_uleb(u32(so+i*4))
         return data[p:data.index(b'\0',p)].replace(b'\xc0\x80',b'\0').decode('utf-8','surrogatepass')
     return {string(u32(to+u32(co+i*32)*4)) for i in range(cn)}
+resource_ids=resource_relink.load_ids(root/'resources.zip')
 groups=[]; owners={}; report={'stage':'disassemble','groups':[],'runtime_linked':False}
 def save():
     (evidence/'link.json').write_text(json.dumps(report,indent=2))
@@ -87,9 +90,11 @@ try:
                 literal_changes+=v!=m.group(1)
                 return '"'+v+'"'
             t=quoted.sub(lit,pattern.sub(repl,s))
+            t=resource_relink.rewrite(t,resource_ids,resource_counts,unknown_resources)
             if t!=s:p.write_text(t,encoding='utf-8')
             assert descriptor(p)==mapping.get(old,old)
     report.update(stage='assemble',symbolic_descriptor_rewrites=rewrites,exact_class_literal_rewrites=literal_changes,relocated_classes_with_native_methods=native_classes)
+    report.update(resource_literal_candidate_counts=dict(resource_counts),unrecognized_7f_literal_occurrences=sum(unknown_resources.values()),unrecognized_7f_literal_distinct=len(unknown_resources),resource_literal_semantics_verified=False)
     save()
     outdir=work/'combined-dex';outdir.mkdir()
     seen=set()
@@ -104,7 +109,7 @@ try:
         save()
         print('ASSEMBLED',module,name,'->',out.name,len(actual),flush=True)
     assert len(seen)==report['source_classes']
-    report.update(stage='compiled_multidex_candidate',compiled_classes=len(seen),compiled_dex_files=len(groups),compiled_duplicate_classes=0,resource_ids_relinked=False,manifest_merged=False,jni_compatibility_verified=False,apk_built=False)
+    report.update(stage='compiled_multidex_candidate',compiled_classes=len(seen),compiled_dex_files=len(groups),compiled_duplicate_classes=0,resource_ids_relinked_candidate=True,resource_ids_relinked_verified=False,manifest_merged=False,jni_compatibility_verified=False,apk_built=False)
 finally:
     save()
     print(json.dumps(report,indent=2),flush=True)
