@@ -4,15 +4,6 @@ on:
     branches: [feature/trip-naver-original-integration-20261207]
     paths: ['trip-naver-ci/**','.github/workflows/trip-naver.yml']
   workflow_dispatch:
-    inputs:
-      input_run_id:
-        description: 'Authorized existing private artifact run ID containing the six verified input ZIPs'
-        required: true
-        type: string
-      input_artifact:
-        description: 'Exact artifact name containing six ZIPs'
-        required: true
-        type: string
 permissions:
   contents: read
   actions: read
@@ -23,7 +14,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m py_compile trip-naver-ci/*.py
   link:
-    if: github.event_name == 'workflow_dispatch'
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -41,14 +31,16 @@ jobs:
             ${{ runner.temp }}/trip-naver/link/combined-dex
             ${{ runner.temp }}/trip-naver/link/class-address-map.json
             evidence/link.json
-          key: trip-naver-dex-v1-8767c567-daea-045af027-e487cb62-bc695e11-76fa3a9b-${{ hashFiles('trip-naver-ci/*.py') }}
-      - uses: actions/download-artifact@v4
+          key: trip-naver-dex-v2-8920fa56-4985a391-a660a80f-${{ hashFiles('trip-naver-ci/*.py') }}
+      - name: Download authorized original XAPKs directly from private GitHub Release
         if: steps.dex.outputs.cache-hit != 'true'
-        with:
-          run-id: ${{ inputs.input_run_id }}
-          name: ${{ inputs.input_artifact }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/trip-naver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Trip.com_+Book+Flights.+Hotels_8.61.2_APKPure.xapk' --output trip.xapk
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'NAVER+Maps.+Navigation_6.13.1.2_APKPure.xapk' --output naver.xapk
       - name: Verify exact inputs
         if: steps.dex.outputs.cache-hit != 'true'
         run: python3 trip-naver-ci/prepare_inputs.py "$RUNNER_TEMP/trip-naver"
@@ -83,7 +75,7 @@ jobs:
             ${{ runner.temp }}/trip-naver/link/combined-dex
             ${{ runner.temp }}/trip-naver/link/class-address-map.json
             evidence/link.json
-          key: trip-naver-dex-v1-8767c567-daea-045af027-e487cb62-bc695e11-76fa3a9b-${{ hashFiles('trip-naver-ci/*.py') }}
+          key: trip-naver-dex-v2-8920fa56-4985a391-a660a80f-${{ hashFiles('trip-naver-ci/*.py') }}
       - name: Report and clean ephemeral files
         if: always()
         run: |
