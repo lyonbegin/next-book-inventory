@@ -34,6 +34,11 @@ jobs:
             ${{ runner.temp }}/kyobo-pair/candidate.apk
             evidence/candidate.sha256
           key: kyobo-apk-v1-linux-849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977-35f9f23ab992-774c7c1f9746-3d4949105e5f-${{ hashFiles('kyobo-pair-ci/link_dex.py', 'kyobo-pair-ci/resource_relink.py', 'kyobo-pair-ci/package.sh', 'kyobo-pair-ci/PairFactory.java') }}
+      - name: Require existing signed APK for static-only audit
+        if: contains(github.event.head_commit.message || '', '[audit]') && steps.apk_cache.outputs.cache-hit != 'true'
+        run: |
+          echo 'Exact APK cache not available; approved original inputs must be reacquired before continuing.'
+          exit 1
       - name: Restore compiled DEX by original inputs and linker hash
         if: steps.apk_cache.outputs.cache-hit != 'true'
         id: dex_cache
@@ -141,6 +146,19 @@ jobs:
           echo "APK_CACHE_HIT=${{ steps.apk_cache.outputs.cache-hit }}"
           echo "DEX_CACHE_HIT=${{ steps.dex_cache.outputs.cache-hit }}"
           echo "RUN_SMOKE=$RUN_SMOKE"
+      - name: Reverse-inspect signed final APK without emulator
+        if: contains(github.event.head_commit.message || '', '[audit]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || sdkmanager "build-tools;35.0.0"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/kyobo-pair/candidate.apk"
+          python3 -m py_compile kyobo-pair-audit/audit.py
+          python3 kyobo-pair-audit/audit.py "$RUNNER_TEMP/kyobo-pair/candidate.apk" "$BT/aapt2" evidence
+          printf '\n### Static APK audit\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat evidence/static-audit.json >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare ephemeral runner for emulator
         if: env.RUN_SMOKE == 'true'
         shell: bash
