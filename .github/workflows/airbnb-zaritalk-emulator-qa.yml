@@ -6,57 +6,112 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: airbnb-zaritalk-static-audit-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  emulator-readiness:
+  android-environment:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Configure KVM on GitHub-hosted runner
+      - name: Verify Android SDK and configure emulator
+        shell: bash
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          # Only the ephemeral emulator runner is cleaned, not the DEX cache job.
+          df -h "$RUNNER_TEMP"
+          for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
+            if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
+          done
+          sudo apt-get clean
+          df -h "$RUNNER_TEMP"
+          sdkmanager --install 'platform-tools' 'emulator' 'platforms;android-34' 'build-tools;35.0.0' 'system-images;android-34;google_apis;x86_64'
+          adb version
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" version
+          test -x "$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1
+          emulator -version
           test -c /dev/kvm
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          test -r /dev/kvm && test -w /dev/kvm
-          echo "KVM_READY"
-      - name: Configure Android command-line tools
-        uses: android-actions/setup-android@v3
-      - name: Prepare Android SDK and emulator
+          sudo chown "$USER" /dev/kvm
+          emulator -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/airbnb-zaritalk-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          unset ANDROID_SDK_HOME
+          printf 'no\n' | avdmanager create avd --force --name airbnb_zaritalk_api34 --package 'system-images;android-34;google_apis;x86_64' --path "$ANDROID_AVD_HOME/airbnb_zaritalk_api34.avd"
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ['ANDROID_AVD_HOME'])/'airbnb_zaritalk_api34.avd/config.ini'
+          lines=[l for l in p.read_text().splitlines() if not l.startswith('disk.dataPartition.size=')]
+          lines.append('disk.dataPartition.size=4096M')
+          p.write_text('\n'.join(lines)+'\n')
+          print('AVD_DATA_PARTITION=4096M')
+          PY
+          df -h "$ANDROID_AVD_HOME"
+          free_mb=$(df -Pm "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
+          echo "AVD_FREE_MB=$free_mb"
+          test "$free_mb" -ge 6500
+          ls -la "$ANDROID_AVD_HOME"
+          test -s "$ANDROID_AVD_HOME/airbnb_zaritalk_api34.ini"
+          test -s "$ANDROID_AVD_HOME/airbnb_zaritalk_api34.avd/config.ini"
+          emulator -list-avds | tee "$RUNNER_TEMP/airbnb-zaritalk-avds.txt"
+          grep -Fx airbnb_zaritalk_api34 "$RUNNER_TEMP/airbnb-zaritalk-avds.txt"
+      - name: Boot and verify Android installation environment
+        shell: bash
         run: |
           set -euo pipefail
-          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
-          echo "$sdk/emulator" >> "$GITHUB_PATH"
-          command -v sdkmanager
-          command -v avdmanager
-          sdkmanager "platform-tools" "emulator" "platforms;android-34" "system-images;android-34;google_apis;x86_64"
-          echo no | avdmanager create avd --force -n airbnb_zaritalk_qa -k "system-images;android-34;google_apis;x86_64"
-      - name: Boot emulator and verify ADB
-        run: |
-          set -euo pipefail
-          emulator -avd airbnb_zaritalk_qa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 180 adb wait-for-device
+          unset ANDROID_SDK_HOME
+          test -s "$ANDROID_AVD_HOME/airbnb_zaritalk_api34.ini"
+          emulator -list-avds | grep -Fx airbnb_zaritalk_api34
+          adb start-server
+          emulator -avd airbnb_zaritalk_api34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -partition-size 4096 -gpu swiftshader_indirect > "$RUNNER_TEMP/airbnb-zaritalk-emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'adb -s emulator-5554 emu kill || true; kill "$emu_pid" 2>/dev/null || true; tail -100 "$RUNNER_TEMP/airbnb-zaritalk-emulator.log" || true' EXIT
           booted=0
-          for i in $(seq 1 90); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1; break; fi
-            sleep 2
+          for i in $(seq 1 150); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then echo 'Emulator process terminated before boot'; exit 1; fi
+            state="$(timeout 10 adb -s emulator-5554 get-state 2>/dev/null || true)"
+            if [ "$state" = device ]; then
+              ready="$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              if [ "$ready" = 1 ]; then booted=1; break; fi
+            fi
+            sleep 3
           done
           test "$booted" = 1
           adb devices -l
-          adb shell getprop ro.build.version.sdk
-          adb shell getprop ro.product.cpu.abilist
-          adb shell pm list packages > "$RUNNER_TEMP/emulator-packages.txt"
-          echo EMULATOR_BOOT_VERIFIED
-          echo 'API 34 x86_64 emulator boot and ADB verified on GitHub Actions.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Report candidate installation prerequisites
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo 'Installation gate: requires a built, independently verified, authorized integrated QA APK and compatible native/split inputs.' >> "$GITHUB_STEP_SUMMARY"
-          if gh release view airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'; then
-            echo 'Original input asset names listed above; presence is not proof of a complete split set.'
-          fi
-          echo 'APP_INSTALL_NOT_RUN: readiness job does not build or install an integrated APK.'
-          echo 'Integrated APK installation: NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
-          if test -f "$RUNNER_TEMP/emulator.log"; then tail -n 30 "$RUNNER_TEMP/emulator.log"; fi
-          adb emu kill || true
+          sdk="$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')"
+          abi="$(adb -s emulator-5554 shell getprop ro.product.cpu.abilist | tr -d '\r')"
+          bridge="$(adb -s emulator-5554 shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+          test "$sdk" = 34
+          adb -s emulator-5554 shell pm list packages > "$RUNNER_TEMP/airbnb-zaritalk-packages.txt"
+          test -s "$RUNNER_TEMP/airbnb-zaritalk-packages.txt"
+          printf 'ANDROID_QA_READY sdk=%s abi=%s native_bridge=%s\n' "$sdk" "$abi" "$bridge"
+          printf '## Emulator environment\nSDK: %s\nABI: %s\nNative bridge: %s\n' "$sdk" "$abi" "$bridge" >> "$GITHUB_STEP_SUMMARY"
+          # Independent minimal no-code APK: validates packaging, signing and adb only.
+          # It is NOT an integrated Airbnb/Zaritalk APK or a substitute for integration QA.
+          smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke"
+          mkdir -p "$smoke"
+          cat > "$smoke/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="hitel.qa.airbnbzaritalk.environment">
+            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
+            <application android:hasCode="false" android:label="Environment smoke test"/>
+          </manifest>
+          XML
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt2" link -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest "$smoke/AndroidManifest.xml" -o "$smoke/unsigned.apk"
+          "$bt/zipalign" -f -p 4 "$smoke/unsigned.apk" "$smoke/aligned.apk"
+          keytool -genkeypair -keystore "$smoke/test.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=LocalQA
+          "$bt/apksigner" sign --ks "$smoke/test.jks" --ks-pass pass:android --key-pass pass:android --out "$smoke/smoke.apk" "$smoke/aligned.apk"
+          "$bt/apksigner" verify "$smoke/smoke.apk"
+          adb -s emulator-5554 install "$smoke/smoke.apk"
+          adb -s emulator-5554 shell pm path hitel.qa.airbnbzaritalk.environment | grep '^package:'
+          adb -s emulator-5554 uninstall hitel.qa.airbnbzaritalk.environment
+          echo 'ENVIRONMENT_INSTALL_SMOKE_PASSED'
+          printf 'Independent environment APK install: passed. Integrated Airbnb/Zaritalk APK install: NOT performed (not built).\n' >> "$GITHUB_STEP_SUMMARY"
