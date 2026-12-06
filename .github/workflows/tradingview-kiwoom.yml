@@ -1,0 +1,104 @@
+name: TradingView Kiwoom isolated DEX integration
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['tradingview-kiwoom-ci/**','.github/workflows/tradingview-kiwoom.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.inputs.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile tradingview-kiwoom-ci/*.py
+      - name: Check authorized private release inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --json assets > /tmp/input-release.json; then
+            python3 - <<'PY'
+          import json,os
+          names={a['name'] for a in json.load(open('/tmp/input-release.json'))['assets']}
+          required={'TradingView.apk','Kiwoom-S.apk','Kiwoom-Global.apk'}
+          ready=required<=names
+          print('Input assets present:',ready,'Missing:',sorted(required-names))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready='+str(ready).lower()+'\n')
+          PY
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Private input release unavailable; no compilation attempted"
+          fi
+  link:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: mkdir -p "$RUNNER_TEMP/tv-kiwoom/tools" evidence
+      - uses: actions/cache/restore@v4
+        id: dex
+        with:
+          path: |
+            ${{ runner.temp }}/tv-kiwoom/link/combined-dex
+            ${{ runner.temp }}/tv-kiwoom/link/class-address-map.json
+            evidence/link.json
+          key: tv-kiwoom-base-dex-v1-efe883a2-a8ff7bc2-3fc95aca-${{ hashFiles('tradingview-kiwoom-ci/*.py') }}
+      - name: Download original base APKs from private GitHub release
+        if: steps.dex.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tv-kiwoom"
+          gh release download tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --pattern TradingView.apk --output tradingview.apk
+          gh release download tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --pattern Kiwoom-S.apk --output kiwoom_s.apk
+          gh release download tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --pattern Kiwoom-Global.apk --output kiwoom_global.apk
+      - name: Verify APK and resource identity
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: python3 tradingview-kiwoom-ci/prepare_inputs.py "$RUNNER_TEMP/tv-kiwoom"
+      - name: Obtain verified Smali tools
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tv-kiwoom/tools"
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  baksmali.jar' | sha256sum -c -
+          echo '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  smali.jar' | sha256sum -c -
+      - name: Compile static multidex candidate
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: python3 tradingview-kiwoom-ci/link_dex.py "$RUNNER_TEMP/tv-kiwoom" evidence
+      - name: Verify exact output descriptors and hashes
+        run: |
+          python3 - <<'PY'
+          import pathlib,os,json,hashlib
+          r=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert r['compiled_classes']==132125 and r['compiled_duplicate_classes']==0
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-kiwoom/link/combined-dex'
+          assert len(list(root.glob('classes*.dex')))==17
+          for g in r['groups']:
+              assert hashlib.sha256((root/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('DEX_VERIFIED')
+          PY
+      - uses: actions/cache/save@v4
+        if: steps.dex.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/tv-kiwoom/link/combined-dex
+            ${{ runner.temp }}/tv-kiwoom/link/class-address-map.json
+            evidence/link.json
+          key: tv-kiwoom-base-dex-v1-efe883a2-a8ff7bc2-3fc95aca-${{ hashFiles('tradingview-kiwoom-ci/*.py') }}
+      - name: Report and remove ephemeral inputs
+        if: always()
+        run: |
+          if test -f evidence/link.json; then cat evidence/link.json >> "$GITHUB_STEP_SUMMARY"; fi
+          rm -rf "$RUNNER_TEMP/tv-kiwoom"
