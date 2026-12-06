@@ -1,0 +1,78 @@
+name: Pulda Qanda incremental original multidex build
+on:
+  push:
+    branches: [feature/pulda-qanda-original-integration-20261207]
+    paths: ['.github/workflows/pulda-qanda.yml', 'pulda-qanda-ci/**']
+permissions:
+  contents: read
+jobs:
+  link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax preflight
+        run: python3 -m py_compile pulda-qanda-ci/*.py
+      - name: Prepare build directories
+        run: mkdir -p "$RUNNER_TEMP/pulda-qanda/tools" evidence
+      - name: Restore exact previously compiled DEX
+        id: dex
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/pulda-qanda/link/combined-dex
+            evidence/link.json
+          key: pq-dex-v1-4b9382df-b4764e60-a11e3d71-${{ hashFiles('pulda-qanda-ci/*.py') }}
+      - uses: actions/setup-java@v4
+        if: steps.dex.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Transfer exact original DEX and linked resources
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulda-qanda"
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-d270-8209-8c61-f491f0054b1e/raw?se=2026-12-06T16%3A46%3A06Z&sp=r&sv=2026-06-06&sr=b&scid=4daccd9a-5b6e-5afa-8d3b-fc6f4cad9343&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A36%3A50Z&ske=2026-12-06T23%3A36%3A50Z&sks=b&skv=2026-06-06&sig=ooecNd167EqSQLJ0iPS0ds4giAkgp1ad6mVcgPywI3M%3D' -o pulda.apk
+          echo '4b9382dfab1e03be137419e45b2d3397a6a4c472e6da90e808d2d96c9d54f3f3  pulda.apk' | sha256sum -c -
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-a0dc-8209-b2e0-8031f90f2eec/raw?se=2026-12-06T16%3A46%3A18Z&sp=r&sv=2026-06-06&sr=b&scid=4fa04d8e-eaf1-5006-9039-813b4e582398&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T00%3A29%3A33Z&ske=2026-12-07T00%3A29%3A33Z&sks=b&skv=2026-06-06&sig=6wuwoYiQvrXdDjPmzViDSwA3dWk5ZbGm40JOHhKIc1k%3D' -o qanda.apk
+          echo 'b4764e6089a8413128a7e2b42fdc51bf8ebb68610b886f2c814c36ce03b4b662  qanda.apk' | sha256sum -c -
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-3364-8209-99d5-d7dc1326340b/raw?se=2026-12-06T16%3A46%3A31Z&sp=r&sv=2026-06-06&sr=b&scid=6188c1c9-cb1c-57ea-ac8c-a9e516e10a02&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T22%3A22%3A51Z&ske=2026-12-06T22%3A22%3A51Z&sks=b&skv=2026-06-06&sig=PmkwuKljDS6wzhu8VptraZ0OOmGjFiw2LVjDMjoqYTU%3D' -o resources.zip
+          echo 'a11e3d716e6f1bf724b40d24f2140143151e8fe97bbb34573d6850881ee90cd1  resources.zip' | sha256sum -c -
+      - name: Verify pinned Smali toolchain
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulda-qanda/tools"
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  baksmali.jar' | sha256sum -c -
+          echo '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  smali.jar' | sha256sum -c -
+      - name: Compile both original DEX sets
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: python3 pulda-qanda-ci/link_dex.py "$RUNNER_TEMP/pulda-qanda" evidence
+      - name: Validate compiled class count and individual DEX hashes
+        run: |
+          python3 - <<'PY'
+          import pathlib,os,json,hashlib
+          r=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert r['compiled_classes']==67628 and r['compiled_duplicate_classes']==0
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'pulda-qanda/link/combined-dex'
+          assert len(list(root.glob('classes*.dex')))==8
+          for g in r['groups']:
+              assert hashlib.sha256((root/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('DEX_VERIFIED')
+          PY
+      - name: Save verified DEX
+        if: steps.dex.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/pulda-qanda/link/combined-dex
+            evidence/link.json
+          key: pq-dex-v1-4b9382df-b4764e60-a11e3d71-${{ hashFiles('pulda-qanda-ci/*.py') }}
+      - name: Report
+        if: always()
+        run: |
+          if test -f evidence/link.json; then cat evidence/link.json; cat evidence/link.json >> "$GITHUB_STEP_SUMMARY"; fi
+          rm -rf "$RUNNER_TEMP/pulda-qanda"
