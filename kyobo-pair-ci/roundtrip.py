@@ -4,7 +4,7 @@ rows=[]
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def count(p):
     b=p.read_bytes()
-    assert b[:4]==b'dex\\n'
+    assert b[:4]==b'dex\n'
     return dict(zip(('strings','types','protos','fields','methods','classes'),(struct.unpack_from('<I',b,x)[0] for x in (56,64,72,80,88,96))))
 def run(jar,*args):
     subprocess.run(['java','-Xmx2500m','-jar',str(root/'tools'/jar),*map(str,args)],check=True,stdout=subprocess.DEVNULL)
@@ -16,7 +16,7 @@ def catalog(folder):
 try:
     for module,expected in [('store',2),('ebook',6)]:
         with zipfile.ZipFile(root/(module+'.apk')) as z:
-            names=[n for n in z.namelist() if re.fullmatch(r'classes[0-9]*\\.dex',n)]
+            names=[n for n in z.namelist() if re.fullmatch(r'classes[0-9]*\.dex',n)]
             assert len(names)==expected,(module,len(names))
             for name in names:
                 folder=root/module/name;folder.mkdir(parents=True)
