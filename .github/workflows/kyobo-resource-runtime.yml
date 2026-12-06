@@ -24,8 +24,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kyobo-resource" evidence
           cd "$RUNNER_TEMP/kyobo-resource"
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntpreastus3.oaiusercontent.com/files/00000000-758c-8212-8412-01479b785ebe/raw?se=2026-12-06T15%3A26%3A09Z&sp=r&sv=2026-06-06&sr=b&scid=e2b9cc72-c1e1-5ab3-b6e2-25c59cc2aaa7&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A49%3A35Z&ske=2026-12-07T01%3A49%3A35Z&sks=b&skv=2026-06-06&sig=2aGxId2LhqUJDYzRXojy%2BXCGGfblEvYwtbEp4xw7US0%3D' -o input.zip
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-d6b8-8209-89d1-c2000d12ef2d/raw?se=2026-12-06T15%3A26%3A34Z&sp=r&sv=2026-06-06&sr=b&scid=4c4fb4ea-29b8-5edc-9ea7-4c668f6cffe2&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A15%3A35Z&ske=2026-12-06T23%3A15%3A35Z&sks=b&skv=2026-06-06&sig=pJZIjfZ0qNNzDnzGX752fjnYvYlSQb2c365Cd56u1Fg%3D' -o splits.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-574c-8209-9458-fde58ab617d0/raw?se=2026-12-06T15%3A40%3A18Z&sp=r&sv=2026-06-06&sr=b&scid=c798cdaa-c632-52f3-af14-81562100fe2e&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T22%3A10%3A15Z&ske=2026-12-06T22%3A10%3A15Z&sks=b&skv=2026-06-06&sig=tqZ0foOToE9UloBU7kJyBwUl1BRxE0dawzda3LTLGOE%3D' -o input.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-a2a0-8209-96a6-6b28f84ed638/raw?se=2026-12-06T15%3A40%3A33Z&sp=r&sv=2026-06-06&sr=b&scid=009e9921-b1a5-500f-bf3b-e98717fc8dd1&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A09%3A19Z&ske=2026-12-07T01%3A09%3A19Z&sks=b&skv=2026-06-06&sig=1tRbg9jPB2mgulPnX652xW/rJjRTac752fvPvfCcZ0U%3D' -o splits.zip
           echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
           unzip -l splits.zip
           echo '3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733  input.zip' | sha256sum -c -
@@ -64,6 +64,16 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -c /dev/kvm
+      - name: Ensure sufficient ephemeral runner disk for emulator userdata
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$HOME" "$ANDROID_HOME" "$RUNNER_TEMP"
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          rm -f "$RUNNER_TEMP/kyobo-resource/input.zip" "$RUNNER_TEMP/kyobo-resource/splits.zip" "$RUNNER_TEMP/kyobo-resource/unsigned.apk" "$RUNNER_TEMP/kyobo-resource/aligned.apk"
+          df -h "$HOME" "$ANDROID_HOME" "$RUNNER_TEMP"
+          available=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
+          test "$available" -ge 10000
       - name: Verify all original resource names on Android 14
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -71,9 +81,10 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          disk-size: 4096M
+          disk-size: 2048M
+          emulator-boot-timeout: 180
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 4096
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048
           script: bash kyobo-resource-ci/test.sh
       - name: Record results and remove temporary original resource data
         if: always()
