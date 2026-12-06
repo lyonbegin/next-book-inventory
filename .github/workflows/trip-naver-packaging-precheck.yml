@@ -1,0 +1,107 @@
+name: Trip Naver packaging precheck
+on:
+  push:
+    branches: [feature/trip-naver-original-integration-20261207]
+    paths: ['.github/workflows/trip-naver-packaging-precheck.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package-precheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: dex
+        with:
+          path: |
+            ${{ runner.temp }}/trip-naver/link/combined-dex
+            ${{ runner.temp }}/trip-naver/link/class-address-map.json
+            evidence/link.json
+          key: trip-naver-dex-v2-8920fa56-4985a391-a660a80f-${{ hashFiles('trip-naver-ci/*.py') }}
+          fail-on-cache-miss: true
+      - name: Verify cached DEX without recompilation
+        run: |
+          python3 - <<'PY'
+          import pathlib,os,json,hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver/link'
+          r=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert r['compiled_classes']==261389 and r['compiled_duplicate_classes']==0
+          assert r['compiled_dex_files']==51 and len(r['groups'])==51
+          assert (root/'class-address-map.json').is_file()
+          assert len(list((root/'combined-dex').glob('classes*.dex')))==51
+          for g in r['groups']:
+              assert hashlib.sha256((root/'combined-dex'/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('CACHE_DEX_VERIFIED')
+          PY
+      - name: Obtain verified originals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Trip.com_+Book+Flights.+Hotels_8.61.2_APKPure.xapk' --output trip.xapk
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'NAVER+Maps.+Navigation_6.13.1.2_APKPure.xapk' --output naver.xapk
+          echo '8920fa56c174a17eb365db40846ad2244d32f643659c5774aedb4b5cc5c75a0f  trip.xapk' | sha256sum -c -
+          echo '4985a3914c54f11133c3ee29ce1f6cd8d10e5be49d0733439e601430dd4d0637  naver.xapk' | sha256sum -c -
+      - name: Inspect original split manifests and native dependency collisions
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, zipfile, hashlib, json, shutil, subprocess, tempfile, collections
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
+          out=pathlib.Path('evidence/packaging'); out.mkdir(parents=True,exist_ok=True)
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])
+          tools=sorted(sdk.glob('build-tools/*/aapt2'),reverse=True)
+          if not tools: raise RuntimeError('Android build-tools aapt2 missing')
+          aapt=str(tools[0])
+          readelf=shutil.which('readelf')
+          if not readelf: raise RuntimeError('readelf missing')
+          inventory={}
+          with tempfile.TemporaryDirectory(dir=root) as td:
+              tmp=pathlib.Path(td)
+              for mod in ('trip','naver'):
+                  entries=collections.defaultdict(list)
+                  with zipfile.ZipFile(root/(mod+'.xapk')) as x:
+                      for i,info in enumerate(x.infolist()):
+                          if not info.filename.endswith('.apk'): continue
+                          apk=tmp/(mod+str(i)+'.apk')
+                          with x.open(info) as src,apk.open('wb') as dst: shutil.copyfileobj(src,dst)
+                          manifest=subprocess.run([aapt,'dump','xmltree',str(apk),'--file','AndroidManifest.xml'],check=True,capture_output=True,text=True).stdout
+                          (out/(mod+str(i)+'-manifest.txt')).write_text(manifest)
+                          with zipfile.ZipFile(apk) as z:
+                              for f in z.infolist():
+                                  if f.is_dir(): continue
+                                  if f.filename.startswith(('lib/','assets/','res/')) or f.filename=='resources.arsc':
+                                      item={'split':info.filename,'size':f.file_size}
+                                      data=z.read(f)
+                                      item['sha256']=hashlib.sha256(data).hexdigest()
+                                      if f.filename.startswith('lib/') and f.filename.endswith('.so'):
+                                          so=tmp/'current.so'; so.write_bytes(data)
+                                          d=subprocess.run([readelf,'-dW',str(so)],check=True,capture_output=True,text=True).stdout
+                                          syms=subprocess.run([readelf,'--dyn-syms','-W',str(so)],check=True,capture_output=True,text=True).stdout
+                                          item['dynamic']=[line.strip() for line in d.splitlines() if any(s in line for s in ('NEEDED','SONAME','RPATH','RUNPATH'))]
+                                          item['jni_symbols']=[line.split()[-1] for line in syms.splitlines() if 'Java_' in line or 'JNI_OnLoad' in line]
+                                      entries[f.filename].append(item)
+                          apk.unlink()
+                  inventory[mod]=dict(entries)
+              common=set(inventory['trip'])&set(inventory['naver'])
+              collisions=[]
+              for p in sorted(common):
+                  if not p.startswith('lib/'): continue
+                  a,b=inventory['trip'][p],inventory['naver'][p]
+                  collisions.append({'path':p,'identical':{x['sha256'] for x in a}=={x['sha256'] for x in b},'trip':a,'naver':b})
+              report={'cache_dex_verified':True,'native_collisions':collisions,'other_common_paths':sorted(p for p in common if not p.startswith('lib/')),'resource_candidate_reconstructed':False,'manifest_merged':False,'apk_built':False,'installed':False}
+              (out/'inventory.json').write_text(json.dumps(inventory,indent=2))
+              (out/'report.json').write_text(json.dumps(report,indent=2))
+              print('NATIVE_COLLISIONS',len(collisions))
+              for c in collisions: print(c['path'], 'identical' if c['identical'] else 'DIFFERENT')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trip-naver-packaging-precheck
+          path: evidence/packaging/
+          retention-days: 7
+          if-no-files-found: warn
