@@ -347,26 +347,23 @@ jobs:
           echo 'efe883a251ce9ef7d19fbe9838b176e43fe2ce35eba4ac8d6f8554fa216f1118  TradingView.apk' | sha256sum -c -
           echo 'a8ff7bc206ccccff5089226632c7865c9b7120fe7dc244b38502b0d424e0e04a  default.apk' | sha256sum -c -
           echo '3fc95acaeb726bfe0a25c8c55d6d5b1ce0bcda0bb8f3eefeb848a2b9ee26f799  S.apk' | sha256sum -c -
-      - name: Enable runner KVM access and install Android emulator system image
+      - name: Configure Android SDK command line tools
+        uses: android-actions/setup-android@v3
+      - name: Verify SDK commands and enable KVM as in successful reader QA
         run: |
           set -euo pipefail
+          command -v sdkmanager
+          command -v avdmanager
+          command -v adb
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
           test -c /dev/kvm
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-34;google_apis;x86_64'
-          echo no | avdmanager create avd --force --name tv_qa_api34 --package 'system-images;android-34;google_apis;x86_64'
-      - name: Boot emulator and test unmodified originals only
+      - name: Prepare offline original APK install test
         run: |
+          cat > "$RUNNER_TEMP/tv-baseline/test.sh" <<'BASH'
           set -euo pipefail
-          root="$RUNNER_TEMP/tv-baseline"
-          emulator -avd tv_qa_api34 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$root/emulator.log" 2>&1 &
-          emu_pid=$!
-          trap 'tail -40 "$root/emulator.log" || true; adb emu kill >/dev/null 2>&1 || true; kill "$emu_pid" 2>/dev/null || true' EXIT
-          timeout 240 adb wait-for-device
-          for attempt in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
-            sleep 2
-          done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           echo EMULATOR_BOOT_VERIFIED
           adb shell getprop ro.build.version.sdk
@@ -374,15 +371,29 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           python3 - <<'PY'
-          import json, os, pathlib, subprocess
+          import json,os,pathlib,subprocess
           root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-baseline'
-          results=[]
+          rows=[]
           for name,pkg in [('TradingView.apk','com.tradingview.tradingviewapp'),('default.apk','com.kiwoom.heromts'),('S.apk','com.daou.herosw')]:
               p=subprocess.run(['adb','install',str(root/name)],capture_output=True,text=True,timeout=180)
               q=subprocess.run(['adb','shell','pm','path',pkg],capture_output=True,text=True,timeout=30)
-              row={'file':name,'package':pkg,'install_exit':p.returncode,'install_output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines(),'scope':'original base APK, not merged APK'}
+              row={'file':name,'package':pkg,'install_exit':p.returncode,'install_output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines(),'scope':'original base APK only'}
+              rows.append(row)
               print('ORIGINAL_INSTALL_BASELINE',json.dumps(row),flush=True)
-              results.append(row)
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Original APK install baseline (no application launch or trading)\n'+json.dumps(results,indent=2)+'\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Original APK install baseline (no launch or trading)\n'+json.dumps(rows,indent=2)+'\n')
           PY
           echo ORIGINAL_BASELINE_TEST_COMPLETE
+          BASH
+      - name: Boot emulator and test original base APKs in order
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 4096M
+          cores: 2
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 4096
+          script: bash "$RUNNER_TEMP/tv-baseline/test.sh"
