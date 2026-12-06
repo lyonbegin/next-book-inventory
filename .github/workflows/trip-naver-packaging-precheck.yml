@@ -98,10 +98,67 @@ jobs:
               print('NATIVE_COLLISIONS',len(collisions))
               for c in collisions: print(c['path'], 'identical' if c['identical'] else 'DIFFERENT')
           PY
-      - uses: actions/upload-artifact@v4
+      - name: Record packaging evidence in job summary
         if: always()
-        with:
-          name: trip-naver-packaging-precheck
-          path: evidence/packaging/
-          retention-days: 7
-          if-no-files-found: warn
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, os
+          p=pathlib.Path('evidence/packaging/report.json')
+          if not p.exists(): raise SystemExit('Packaging report missing')
+          r=json.loads(p.read_text())
+          lines=['## Packaging precheck','DEX cache verified: '+str(r['cache_dex_verified']),'Native collisions: '+str(len(r['native_collisions']))]
+          for c in r['native_collisions']:
+              lines.append('### '+c['path']+' — '+('identical' if c['identical'] else 'different'))
+              for side in ('trip','naver'):
+                  for x in c[side]:
+                      lines.append(side+' '+x['sha256']+' '+str(x['size'])+' bytes')
+                      lines.extend(x.get('dynamic',[]))
+                      lines.append('Exported JNI symbols: '+str(len(x.get('jni_symbols',[]))))
+          lines.extend(['Resource candidate reconstructed: '+str(r['resource_candidate_reconstructed']),'Manifest merged: '+str(r['manifest_merged']),'APK built: '+str(r['apk_built']),'Installed: '+str(r['installed'])])
+          s='\n'.join(lines)+'\n'
+          print(s)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(s)
+          PY
+  android-environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Verify Android SDK and configure emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          sdkmanager --install 'platform-tools' 'emulator' 'platforms;android-34' 'build-tools;35.0.0' 'system-images;android-34;google_apis;x86_64'
+          adb version
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" version
+          test -x "$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          emulator -version
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          emulator -accel-check
+          echo no | avdmanager create avd --force --name trip_naver_api34 --package 'system-images;android-34;google_apis;x86_64'
+      - name: Boot and verify Android installation environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          emulator -avd trip_naver_api34 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/trip-naver-emulator.log" 2>&1 &
+          trap 'adb emu kill || true; tail -80 "$RUNNER_TEMP/trip-naver-emulator.log" || true' EXIT
+          timeout 300 adb wait-for-device
+          booted=0
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1; break; fi
+            sleep 3
+          done
+          test "$booted" = 1
+          adb devices -l
+          sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          abi="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+          bridge="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+          test "$sdk" = 34
+          adb shell pm list packages > "$RUNNER_TEMP/trip-naver-packages.txt"
+          test -s "$RUNNER_TEMP/trip-naver-packages.txt"
+          printf 'ANDROID_QA_READY sdk=%s abi=%s native_bridge=%s\n' "$sdk" "$abi" "$bridge"
+          printf '## Emulator environment\nSDK: %s\nABI: %s\nNative bridge: %s\nAPK installation: not performed (integrated APK unavailable).\n' "$sdk" "$abi" "$bridge" >> "$GITHUB_STEP_SUMMARY"
