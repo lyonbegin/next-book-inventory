@@ -60,7 +60,7 @@ try:
     mapping={d:'Lhitel/puldaqanda/qanda/'+d[1:] for d in owners['qanda'] if pkg(d) in packages}
     target_qanda={mapping.get(d,d) for d in owners['qanda']}
     assert len(target_qanda)==len(owners['qanda'])
-    assert not target_ebook&set(owners['pulda'])
+    assert not target_qanda&set(owners['pulda'])
     (work/'class-address-map.json').write_text(json.dumps(mapping,indent=2))
     report.update(stage='rewrite',source_classes=sum(map(len,owners.values())),collision_count=len(collision),relocated_packages=len(packages),relocated_classes=len(mapping),candidate_duplicate_classes=0)
     save()
