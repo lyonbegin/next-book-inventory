@@ -131,6 +131,13 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          # Only the ephemeral emulator runner is cleaned, not the DEX cache job.
+          df -h "$RUNNER_TEMP"
+          for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
+            if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
+          done
+          sudo apt-get clean
+          df -h "$RUNNER_TEMP"
           sdkmanager --install 'platform-tools' 'emulator' 'platforms;android-34' 'build-tools;35.0.0' 'system-images;android-34;google_apis;x86_64'
           adb version
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" version
@@ -148,6 +155,18 @@ jobs:
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           unset ANDROID_SDK_HOME
           printf 'no\n' | avdmanager create avd --force --name trip_naver_api34 --package 'system-images;android-34;google_apis;x86_64' --path "$ANDROID_AVD_HOME/trip_naver_api34.avd"
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ['ANDROID_AVD_HOME'])/'trip_naver_api34.avd/config.ini'
+          lines=[l for l in p.read_text().splitlines() if not l.startswith('disk.dataPartition.size=')]
+          lines.append('disk.dataPartition.size=4096M')
+          p.write_text('\n'.join(lines)+'\n')
+          print('AVD_DATA_PARTITION=4096M')
+          PY
+          df -h "$ANDROID_AVD_HOME"
+          free_mb=$(df -Pm "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
+          echo "AVD_FREE_MB=$free_mb"
+          test "$free_mb" -ge 6500
           ls -la "$ANDROID_AVD_HOME"
           test -s "$ANDROID_AVD_HOME/trip_naver_api34.ini"
           test -s "$ANDROID_AVD_HOME/trip_naver_api34.avd/config.ini"
@@ -161,7 +180,7 @@ jobs:
           test -s "$ANDROID_AVD_HOME/trip_naver_api34.ini"
           emulator -list-avds | grep -Fx trip_naver_api34
           adb start-server
-          emulator -avd trip_naver_api34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/trip-naver-emulator.log" 2>&1 &
+          emulator -avd trip_naver_api34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -partition-size 4096 -gpu swiftshader_indirect > "$RUNNER_TEMP/trip-naver-emulator.log" 2>&1 &
           emu_pid=$!
           trap 'adb -s emulator-5554 emu kill || true; kill "$emu_pid" 2>/dev/null || true; tail -100 "$RUNNER_TEMP/trip-naver-emulator.log" || true' EXIT
           booted=0
