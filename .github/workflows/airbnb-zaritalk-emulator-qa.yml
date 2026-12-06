@@ -1,0 +1,58 @@
+name: Airbnb Zaritalk emulator QA readiness
+on:
+  push:
+    branches: [feature/airbnb-zaritalk-original-integration-20261207]
+    paths: ['.github/workflows/airbnb-zaritalk-emulator-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator-readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Configure KVM on GitHub-hosted runner
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          echo "KVM_READY"
+      - name: Prepare Android SDK and emulator
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sdkmanager "platform-tools" "emulator" "platforms;android-34" "system-images;android-34;google_apis;x86_64"
+          echo no | avdmanager create avd --force -n airbnb_zaritalk_qa -k "system-images;android-34;google_apis;x86_64"
+      - name: Boot emulator and verify ADB
+        run: |
+          set -euo pipefail
+          emulator -avd airbnb_zaritalk_qa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 180 adb wait-for-device
+          booted=0
+          for i in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1; break; fi
+            sleep 2
+          done
+          test "$booted" = 1
+          adb devices -l
+          adb shell getprop ro.build.version.sdk
+          adb shell getprop ro.product.cpu.abilist
+          adb shell pm list packages > "$RUNNER_TEMP/emulator-packages.txt"
+          echo EMULATOR_BOOT_VERIFIED
+          echo 'API 34 x86_64 emulator boot and ADB verified on GitHub Actions.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Report candidate installation prerequisites
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo 'Installation gate: requires a built, independently verified, authorized integrated QA APK and compatible native/split inputs.' >> "$GITHUB_STEP_SUMMARY"
+          if gh release view airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'; then
+            echo 'Original input asset names listed above; presence is not proof of a complete split set.'
+          fi
+          echo 'APP_INSTALL_NOT_RUN: readiness job does not build or install an integrated APK.'
+          echo 'Integrated APK installation: NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+          if test -f "$RUNNER_TEMP/emulator.log"; then tail -n 30 "$RUNNER_TEMP/emulator.log"; fi
+          adb emu kill || true
