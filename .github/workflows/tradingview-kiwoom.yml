@@ -235,7 +235,8 @@ jobs:
               vm=DEX(data)
               result={'classes':{c.get_name() for c in vm.get_classes()},
                   'methods':{(m.get_class_name(),m.get_name(),m.get_descriptor().replace(' ','')) for m in vm.get_methods()},
-                  'fields':{(f.get_class_name(),f.get_name(),f.get_type()) for f in vm.get_fields()}}
+                  'fields':{(f.get_class_name(),f.get_name(),f.get_type()) for f in vm.get_fields()},
+                  'defined_methods':{(m.get_class_name(),m.get_name(),m.get_descriptor().replace(' ','')) for cls in vm.get_classes() for m in cls.get_methods()}}
               del vm
               gc.collect()
               return result
@@ -252,7 +253,20 @@ jobs:
               expected={'classes':{mapping.get(c,c) for c in before['classes']}}
               for k in ('methods','fields'):
                   expected[k]={(relocate(c),n,relocate(t)) for c,n,t in before[k]}
+              expected['defined_methods']={(mapping.get(c,c),n,relocate(t)) for c,n,t in before['defined_methods']}
               row={'module':module,'dex':g['output_dex']}
+              for kind in ('methods','fields','defined_methods'):
+                  missing=expected[kind]-after[kind]
+                  unexpected=after[kind]-expected[kind]
+                  if missing or unexpected:
+                      detail={'module':module,'dex':g['output_dex'],'kind':kind,'missing':sorted(missing),'unexpected':sorted(unexpected)}
+                      print('SYMBOL_DIFFERENCE_DETAIL',json.dumps(detail),flush=True)
+                      with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as s:
+                          s.write('\\n' if False else '\n'+ 'SYMBOL_DIFFERENCE_DETAIL '+json.dumps(detail)+'\n')
+              def_missing=expected['defined_methods']-after['defined_methods']
+              def_extra=after['defined_methods']-expected['defined_methods']
+              row['defined_methods']={'original':len(before['defined_methods']),'candidate':len(after['defined_methods']),'expected_missing':len(def_missing),'unexpected':len(def_extra)}
+              for key,value in row['defined_methods'].items():totals['defined_methods_'+key]+=value
               for k in ('classes','methods','fields'):
                   result={'original':len(before[k]),'candidate':len(after[k]),'expected_missing':len(expected[k]-after[k]),'unexpected':len(after[k]-expected[k])}
                   row[k]=result
@@ -265,4 +279,47 @@ jobs:
           pathlib.Path('evidence/androguard-symbols.json').write_text(json.dumps(result,indent=2))
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as s:
               s.write('\n### Androguard DEX symbol audit (not runtime verification)\n\x60\x60\x60json\n'+json.dumps(dict(totals),indent=2)+'\n\x60\x60\x60\n')
+          PY
+
+      - name: Plan base resource and asset address inventory without modifying originals
+        run: |
+          python3 - <<'PY'
+          import collections, hashlib, json, os, pathlib, re, zipfile
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          specs=[('tradingview','TradingView.apk',0x7f,15963),('kiwoom_s','default.apk',0x80,9446),('kiwoom_global','S.apk',0x81,5318)]
+          resource_line=re.compile(r'^\s*resource\s+(0x[0-9a-fA-F]{8})\s+(\S+)')
+          paths=collections.defaultdict(list)
+          names=collections.defaultdict(list)
+          dest_ids=set()
+          rows=[]
+          index=[]
+          for module,apk,pkg,count in specs:
+              table=(root/(apk+'.resources.txt')).read_text(errors='replace')
+              ids={}
+              for line in table.splitlines():
+                  m=resource_line.match(line)
+                  if m:
+                      old=int(m[1],16)
+                      if old>>24==0x7f:ids[old]=m[2]
+              if len(ids)!=count:
+                  raise RuntimeError(f'AAPT2 resource inventory mismatch {module}: {len(ids)} vs {count}; inspect dump syntax')
+              for old,name in sorted(ids.items()):
+                  target=(old&0xffffff)|(pkg<<24)
+                  assert target not in dest_ids
+                  dest_ids.add(target)
+                  names[name.split(':')[-1]].append(module)
+                  index.append((module,hex(old),hex(target),name))
+              with zipfile.ZipFile(root/'tv-kiwoom-audit'/apk) as z:
+                  selected=[i for i in z.infolist() if not i.is_dir() and i.filename.startswith(('res/','assets/','lib/'))]
+                  for i in selected:
+                      with z.open(i) as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+                      paths[i.filename].append((module,digest))
+              rows.append({'module':module,'resource_ids':len(ids),'resource_asset_lib_paths':len(selected),'package_id':hex(pkg)})
+          conflicts=[(p,v) for p,v in paths.items() if len(v)>1]
+          different=[(p,v) for p,v in conflicts if len({x[1] for x in v})>1]
+          result={'modules':rows,'resource_ids_total':len(dest_ids),'candidate_id_collisions':0,'shared_resource_names':sum(len(set(v))>1 for v in names.values()),'shared_paths':len(conflicts),'shared_paths_different_bytes':len(different),'shared_paths_identical_bytes':len(conflicts)-len(different),'resource_table_merged':False,'apk_built':False}
+          pathlib.Path('evidence/base-resource-address-plan.json').write_text(json.dumps({'summary':result,'resource_map':index,'path_conflicts':different},indent=2))
+          print('BASE_RESOURCE_PLAN',json.dumps(result),flush=True)
+          for p,v in different[:40]:print('PATH_CONFLICT_EXAMPLE',json.dumps({'path':p,'modules':[x[0] for x in v]}),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('\n### Base resource address plan (not merged)\n'+json.dumps(result,indent=2)+'\n')
           PY
