@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: airbnb-zaritalk-static-audit-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   dex-audit:
     runs-on: ubuntu-24.04
@@ -126,6 +129,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   resource-audit:
+    needs: dex-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -145,42 +149,7 @@ jobs:
           gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output zaritalk.apk
           cd "$GITHUB_WORKSPACE"
           python3 airbnb-zaritalk-ci/prepare_inputs.py "$RUNNER_TEMP/airbnb-zaritalk"
-      - name: AAPT2 original resource and manifest dumps
-        run: |
-          set -euo pipefail
-          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ ! -x "$sdk/build-tools/35.0.0/aapt2" ]; then
-            sdkmanager "build-tools;35.0.0"
-          fi
-          aapt="$sdk/build-tools/35.0.0/aapt2"
-          "$aapt" version
-          for app in airbnb zaritalk; do
-            apk="$RUNNER_TEMP/airbnb-zaritalk/$app.apk"
-            "$aapt" dump resources "$apk" > "audit/$app-resources.txt"
-            "$aapt" dump xmltree "$apk" --file AndroidManifest.xml > "audit/$app-manifest.txt"
-            "$aapt" dump configurations "$apk" > "audit/$app-configurations.txt"
-            echo "AAPT2_ORIGINAL_DUMP $app $(wc -l < "audit/$app-resources.txt")"
-          done
-      - name: Apktool original resource decoding
-        if: success() || failure()
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/airbnb-zaritalk"
-          curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$dir/apktool.jar"
-          java -jar "$dir/apktool.jar" --version
-          failed=0
-          for app in airbnb zaritalk; do
-            if java -Xmx3g -jar "$dir/apktool.jar" d -s -f "$dir/$app.apk" -o "$dir/$app-decoded" > "audit/$app-apktool.log" 2>&1; then
-              count=$(find "$dir/$app-decoded" -type f -name '*.xml' | wc -l)
-              echo "APKTOOL_XML $app $count" | tee -a audit/apktool-summary.txt
-            else
-              echo "APKTOOL_DECODE_FAILED $app" | tee -a audit/apktool-summary.txt
-              failed=1
-            fi
-          done
-          exit "$failed"
       - name: JADX targeted application initialization decompilation
-        if: success() || failure()
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/airbnb-zaritalk"
@@ -199,6 +168,39 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Apktool original resource decoding
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/airbnb-zaritalk"
+          curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$dir/apktool.jar"
+          java -jar "$dir/apktool.jar" --version
+          failed=0
+          for app in airbnb zaritalk; do
+            if java -Xmx3g -jar "$dir/apktool.jar" d -s -f "$dir/$app.apk" -o "$dir/$app-decoded" > "audit/$app-apktool.log" 2>&1; then
+              count=$(find "$dir/$app-decoded" -type f -name '*.xml' | wc -l)
+              echo "APKTOOL_XML $app $count" | tee -a audit/apktool-summary.txt
+            else
+              echo "APKTOOL_DECODE_FAILED $app" | tee -a audit/apktool-summary.txt
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: AAPT2 original resource and manifest dumps
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ ! -x "$sdk/build-tools/35.0.0/aapt2" ]; then
+            sdkmanager "build-tools;35.0.0"
+          fi
+          aapt="$sdk/build-tools/35.0.0/aapt2"
+          "$aapt" version
+          for app in airbnb zaritalk; do
+            apk="$RUNNER_TEMP/airbnb-zaritalk/$app.apk"
+            "$aapt" dump resources "$apk" > "audit/$app-resources.txt"
+            "$aapt" dump xmltree "$apk" --file AndroidManifest.xml > "audit/$app-manifest.txt"
+            "$aapt" dump configurations "$apk" > "audit/$app-configurations.txt"
+            echo "AAPT2_ORIGINAL_DUMP $app $(wc -l < "audit/$app-resources.txt")"
+          done
       - name: Record missing split and final APK prerequisites
         if: always()
         run: |
@@ -215,6 +217,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   diffoscope-smoke:
+    needs: resource-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
