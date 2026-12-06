@@ -59,7 +59,7 @@ jobs:
               d=DEX(data)
               out={'classes':set(),'method_defs':set(),'field_defs':set(),'method_ids':set(),'field_ids':set()}
               def trans(v,owner_map,type_map):
-                  return (owner_map.get(v[0],v[0]),v[1],normalize(v[2],type_map))
+                  return (normalize(v[0],owner_map),v[1],normalize(v[2],type_map))
               for c in d.get_classes():
                   owner=c.get_name()
                   out['classes'].add(decl.get(owner,owner))
@@ -68,7 +68,15 @@ jobs:
                   for f in c.get_fields():
                       out['field_defs'].add(trans(sig(f),decl,refs))
               for kind,items in [('method_ids',d.get_methods()),('field_ids',d.get_fields())]:
-                  out[kind]={trans(sig(m),refs,refs) for m in items}
+                  out[kind]=set()
+                  for m in items:
+                      v=sig(m)
+                      # A local relocated framework-stub declaration contributes its own method ID.
+                      # Do not redirect ordinary Android framework call references.
+                      owner_map=refs
+                      if kind=='method_ids' and v[1]=='<clinit>' and v[0] in decl and v[0] not in refs and (decl[v[0]],v[1],normalize(v[2],refs)) in out['method_defs']:
+                          owner_map=decl
+                      out[kind].add(trans(v,owner_map,refs))
               del d
               gc.collect()
               return out
