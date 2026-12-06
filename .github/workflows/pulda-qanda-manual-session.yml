@@ -1,0 +1,198 @@
+name: Pulda private manual Play Store session
+on:
+  push:
+    branches: [feature/pulda-qanda-original-integration-20261207]
+    paths: ['.github/workflows/pulda-qanda-manual-session.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: pulda-manual-play-session
+  cancel-in-progress: false
+jobs:
+  manual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Prepare authenticated browser connection on hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify nginx-light apache2-utils xdotool
+          umask 077
+          d="$RUNNER_TEMP/pq-remote"
+          mkdir -p "$d" "$d/access"
+          pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$pass"
+          printf '%s\n' "$pass" > "$d/password"
+          printf '%s\n' "$pass" | htpasswd -B -i -c "$d/htpasswd" pulda >/dev/null
+          printf 'Username: pulda\nOne-time browser access password: %s\nUse only in the browser authentication prompt. Do not share. The session expires when the workflow ends.\n' "$pass" > "$d/access/access.txt"
+          curl --fail --silent --show-error --location --retry 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o "$d/cloudflared"
+          chmod 700 "$d/cloudflared"
+          nohup Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp > "$d/xvfb.log" 2>&1 </dev/null &
+          for i in $(seq 1 20); do DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
+          DISPLAY=:99 xdpyinfo >/dev/null
+          echo DISPLAY=:99 >> "$GITHUB_ENV"
+          echo PRIVATE_BROWSER_SETUP_READY
+      - name: Deliver one-time browser password through private GitHub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulda-manual-access
+          path: ${{ runner.temp }}/pq-remote/access/access.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Prepare manual session script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/pq-manual.sh" <<'SESSION'
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/pq-remote"
+          pass="$(cat "$d/password")"
+          echo "::add-mask::$pass"
+          target=com.filledu.pulda2
+          status() {
+            python3 -c 'import json,sys; print(json.dumps({"state":sys.argv[1],"target_url":sys.argv[2],"description":sys.argv[3],"context":"pulda/manual-browser"}))' "$1" "$2" "$3" | curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' --data-binary @- "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" >/dev/null
+          }
+          cleanup() {
+            for pid in "${tunnel_pid:-}" "${proxy_pid:-}" "${vnc_pid:-}"; do
+              if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+            done
+            nginx -c "$d/nginx.conf" -p "$d/" -s quit >/dev/null 2>&1 || true
+            rm -f "$d/password" "$d/htpasswd" "$d/access/access.txt"
+            status success "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Browser session closed; see workflow result' || true
+          }
+          trap cleanup EXIT
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell pm path com.android.vending
+          adb shell input keyevent 82
+          adb shell am start -W -a android.intent.action.VIEW -d "market://details?id=$target" -p com.android.vending
+          echo PLAY_STORE_READY_FOR_MANUAL_LOGIN
+          DISPLAY=:99 xdotool search --onlyvisible --name 'Android Emulator|Emulator' >/dev/null
+          echo EMULATOR_WINDOW_VISIBLE
+          x11vnc -display :99 -localhost -nopw -forever -shared -rfbport 5901 -quiet >"$d/vnc.log" 2>&1 &
+          vnc_pid=$!
+          websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 >"$d/websockify.log" 2>&1 &
+          proxy_pid=$!
+          cat > "$d/nginx.conf" <<EOF
+          worker_processes 1;
+          pid $d/nginx.pid;
+          error_log $d/nginx-errors.log warn;
+          events { worker_connections 128; }
+          http {
+            access_log off;
+            client_body_temp_path $d/client_body;
+            proxy_temp_path $d/proxy;
+            fastcgi_temp_path $d/fastcgi;
+            uwsgi_temp_path $d/uwsgi;
+            scgi_temp_path $d/scgi;
+            server {
+              listen 127.0.0.1:8080;
+              auth_basic "Pulda temporary browser session";
+              auth_basic_user_file $d/htpasswd;
+              location / {
+                proxy_pass http://127.0.0.1:6080;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade \$http_upgrade;
+                proxy_set_header Connection "upgrade";
+                proxy_set_header Authorization "";
+                proxy_read_timeout 900s;
+                proxy_send_timeout 900s;
+                add_header Cache-Control "no-store" always;
+                add_header Referrer-Policy "no-referrer" always;
+              }
+            }
+          }
+          EOF
+          nginx -t -c "$d/nginx.conf" -p "$d/"
+          nginx -c "$d/nginx.conf" -p "$d/"
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 3 --user "pulda:$pass" http://127.0.0.1:8080/vnc.html >/dev/null; then break; fi
+            sleep 1
+          done
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/vnc.html)" = 401
+          curl -fsS --max-time 5 --user "pulda:$pass" http://127.0.0.1:8080/vnc.html >/dev/null
+          echo LOCAL_BROWSER_AUTH_VERIFIED
+          "$d/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:8080 >"$d/tunnel.log" 2>&1 &
+          tunnel_pid=$!
+          public=''
+          for i in $(seq 1 45); do
+            public="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$d/tunnel.log" | head -1 || true)"
+            if [[ -n "$public" ]]; then break; fi
+            kill -0 "$tunnel_pid" || exit 1
+            sleep 2
+          done
+          test -n "$public"
+          for i in $(seq 1 20); do
+            if test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$public/vnc.html" || true)" = 401; then break; fi
+            sleep 2
+          done
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$public/vnc.html")" = 401
+          curl -fsS --max-time 10 --user "pulda:$pass" "$public/vnc.html" >/dev/null
+          curl -sS --http1.1 --max-time 5 --user "pulda:$pass" -D "$d/ws.headers" -o /dev/null -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$public/websockify" || true
+          grep -Eq '^HTTP/1\.[01] 101' "$d/ws.headers"
+          url="$public/vnc.html?autoconnect=1&resize=scale&path=websockify"
+          status pending "$url" 'Authenticated temporary Android browser ready'
+          echo MANUAL_BROWSER_READY
+          echo "MANUAL_BROWSER_URL=$url"
+          echo "Manual login and install window open for up to 12 minutes; no credentials captured."
+          installed=0
+          for i in $(seq 1 144); do
+            if adb shell pm path "$target" 2>/dev/null | grep -q '^package:'; then installed=1; break; fi
+            sleep 5
+          done
+          if test "$installed" != 1; then echo MANUAL_INSTALL_NOT_CONFIRMED; exit 1; fi
+          echo PULDA_OFFICIAL_PACKAGE_INSTALLED
+          mkdir -p "$RUNNER_TEMP/pulda-export"
+          adb shell pm path "$target" | tr -d '\r' > "$RUNNER_TEMP/pulda-paths"
+          grep -q '^package:' "$RUNNER_TEMP/pulda-paths"
+          while IFS= read -r p; do
+            p="${p#package:}"
+            adb pull "$p" "$RUNNER_TEMP/pulda-export/$(basename "$p")"
+          done < "$RUNNER_TEMP/pulda-paths"
+          python3 - <<'PY'
+          import pathlib,os,zipfile,hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'pulda-export'
+          files=list(root.glob('*.apk'))
+          assert files and (root/'base.apk').exists()
+          for p in files:
+              with zipfile.ZipFile(p) as z: assert z.testzip() is None
+              print(p.name,p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+          with zipfile.ZipFile(root.parent/'Pulda-official-source.zip','w',zipfile.ZIP_STORED) as z:
+              for p in files: z.write(p,p.name)
+          print('PULDA_SOURCE_ARCHIVED')
+          PY
+          SESSION
+          bash -n "$RUNNER_TEMP/pq-manual.sh"
+      - name: Start original Google Play emulator and private browser
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          DISPLAY: ':99'
+          GH_TOKEN: ${{ github.token }}
+        with:
+          api-level: 34
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 2048M
+          emulator-boot-timeout: 240
+          disable-animations: true
+          emulator-options: -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048
+          script: bash "$RUNNER_TEMP/pq-manual.sh"
+      - name: Store installed original APK splits
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulda-official-source-manual
+          path: ${{ runner.temp }}/Pulda-official-source.zip
+          retention-days: 1
+          if-no-files-found: error
+      - name: Delete temporary remote credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pq-remote/password" "$RUNNER_TEMP/pq-remote/htpasswd" "$RUNNER_TEMP/pq-remote/access/access.txt"
