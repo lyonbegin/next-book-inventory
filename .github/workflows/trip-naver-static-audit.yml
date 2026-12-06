@@ -1,0 +1,149 @@
+name: Trip Naver independent static audit
+on:
+  push:
+    branches: [feature/trip-naver-original-integration-20261207]
+    paths: ['.github/workflows/trip-naver-static-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  static-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/trip-naver/link/combined-dex
+            ${{ runner.temp }}/trip-naver/link/class-address-map.json
+            evidence/link.json
+          key: trip-naver-dex-v2-8920fa56-4985a391-a660a80f-${{ hashFiles('trip-naver-ci/*.py') }}
+          fail-on-cache-miss: true
+      - name: Obtain original inputs and check hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Trip.com_+Book+Flights.+Hotels_8.61.2_APKPure.xapk' --output trip.xapk
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'NAVER+Maps.+Navigation_6.13.1.2_APKPure.xapk' --output naver.xapk
+          echo '8920fa56c174a17eb365db40846ad2244d32f643659c5774aedb4b5cc5c75a0f  trip.xapk' | sha256sum -c -
+          echo '4985a3914c54f11133c3ee29ce1f6cd8d10e5be49d0733439e601430dd4d0637  naver.xapk' | sha256sum -c -
+      - name: Install independent DEX analyzer
+        run: python -m pip install 'androguard==4.1.3'
+      - name: Compare original and cached DEX declarations and reference tables
+        run: |
+          python - <<'PY'
+          import os, pathlib, json, zipfile, shutil, hashlib, collections, re, gc
+          from androguard.core.dex import DEX
+          from loguru import logger
+          logger.remove()
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
+          report=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert report['compiled_classes']==261389 and len(report['groups'])==51
+          mapping=json.loads((root/'link/class-address-map.json').read_text())
+          assert len(list((root/'link/combined-dex').glob('classes*.dex')))==51
+          descriptor=re.compile(r'L[^;]+;')
+          refs={k:v for k,v in mapping.items() if not(k.startswith('Landroid/') and not k.startswith('Landroid/support/'))}
+          def rewrite(s, m): return descriptor.sub(lambda a:m.get(a[0],a[0]),s)
+          def key(x,m): return (rewrite(x.get_class_name(),m),x.get_name(),rewrite(str(x.get_descriptor()).replace(' ',''),m))
+          totals=collections.Counter()
+          seen=set()
+          for module,base in [('trip','ctrip.english.apk'),('naver','com.nhn.android.nmap.apk')]:
+              with zipfile.ZipFile(root/(module+'.xapk')) as x, x.open(base) as src, (root/(module+'-base.apk')).open('wb') as dst:
+                  shutil.copyfileobj(src,dst)
+              with zipfile.ZipFile(root/(module+'-base.apk')) as z:
+                  for g in report['groups']:
+                      if g['module']!=module: continue
+                      p=root/'link/combined-dex'/g['output_dex']
+                      b=p.read_bytes()
+                      assert hashlib.sha256(b).hexdigest()==g['output_sha256']
+                      a=DEX(z.read(g['source_dex'])); d=DEX(b)
+                      m=refs if module=='naver' else {}
+                      dm=mapping if module=='naver' else {}
+                      expected={dm.get(c.get_name(),c.get_name()) for c in a.get_classes()}
+                      actual={c.get_name() for c in d.get_classes()}
+                      assert expected==actual and not seen&actual
+                      seen.update(actual)
+                      totals['classes']+=len(actual)
+                      for label, getter in [('method_ids','get_methods'),('field_ids','get_fields')]:
+                          before={key(x,m) for x in getattr(a,getter)()}
+                          after={key(x,{}) for x in getattr(d,getter)()}
+                          totals[label+'_expected']+=len(before)
+                          totals[label+'_actual']+=len(after)
+                          totals[label+'_missing']+=len(before-after)
+                          totals[label+'_extra']+=len(after-before)
+                      for label,getter in [('defined_methods','get_methods'),('defined_fields','get_fields')]:
+                          before={(dm.get(c.get_name(),c.get_name()),x.get_name(),rewrite(str(x.get_descriptor()).replace(' ',''),m)) for c in a.get_classes() for x in getattr(c,getter)()}
+                          after={(c.get_name(),x.get_name(),str(x.get_descriptor()).replace(' ','') ) for c in d.get_classes() for x in getattr(c,getter)()}
+                          totals[label+'_expected']+=len(before)
+                          totals[label+'_actual']+=len(after)
+                          totals[label+'_missing']+=len(before-after)
+                          totals[label+'_extra']+=len(after-before)
+                      print('ANDROGUARD_GROUP',module,g['source_dex'],len(actual),flush=True)
+                      del a,d,b,before,after
+                      gc.collect()
+          assert len(seen)==261389
+          totals['relocated_classes']=len(mapping)
+          result=dict(totals)
+          result.update(scope='DEX candidate; declaration and ID table comparison, not instruction-level cross references',apk_built=False,runtime_verified=False)
+          pathlib.Path('evidence/independent-dex.json').write_text(json.dumps(result,indent=2))
+          s=json.dumps(result,indent=2)
+          print(s)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Androguard DEX audit\n\n```json\n'+s+'\n```\n')
+          PY
+      - name: Install JADX Apktool and Diffoscope
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          curl -fLsS --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o jadx.zip
+          unzip -q jadx.zip -d jadx
+          curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o apktool.jar
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends diffoscope-minimal
+          jadx/bin/jadx --version
+          java -jar apktool.jar --version
+          diffoscope --version
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" version
+      - name: Pilot resource decoding and DEX comparison
+        if: always()
+        run: |
+          python - <<'PY'
+          import os,pathlib,subprocess,zipfile,json,shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
+          aapt=str(pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0/aapt2')
+          report=json.loads(pathlib.Path('evidence/link.json').read_text())
+          results=[]
+          def run(label,cmd,timeout,accepted=(0,)):
+              p=root/(label+'.log')
+              try:
+                  with p.open('wb') as f:
+                      r=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT,timeout=timeout)
+                  item={'test':label,'exit':r.returncode,'passed':r.returncode in accepted,'log_bytes':p.stat().st_size}
+              except (subprocess.TimeoutExpired,OSError) as e: item={'test':label,'passed':False,'error':type(e).__name__}
+              results.append(item);print(json.dumps(item),flush=True)
+          for module,base in [('trip','ctrip.english.apk'),('naver','com.nhn.android.nmap.apk')]:
+              apk=root/(module+'-base.apk')
+              if not apk.exists():
+                  with zipfile.ZipFile(root/(module+'.xapk')) as x,x.open(base) as src,apk.open('wb') as dst:shutil.copyfileobj(src,dst)
+              run(module+'-aapt-resources',[aapt,'dump','resources',str(apk)],180)
+              run(module+'-apktool',['java','-Xmx2500m','-jar',str(root/'apktool.jar'),'d','-s','-f',str(apk),'-o',str(root/(module+'-decoded'))],300)
+              with zipfile.ZipFile(apk) as z:
+                  g=min((g for g in report['groups'] if g['module']==module),key=lambda g:z.getinfo(g['source_dex']).file_size)
+                  raw=root/(module+'-sample.dex');raw.write_bytes(z.read(g['source_dex']))
+              linked=root/'link/combined-dex'/g['output_dex']
+              run(module+'-jadx',[str(root/'jadx/bin/jadx'),'-j','2','-d',str(root/(module+'-java')),str(linked)],300)
+              run(module+'-diffoscope',['diffoscope','--max-report-size','100000','--text',str(root/(module+'-diff.txt')),str(raw),str(linked)],180,(0,1))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Tool pilot (base APKs and one DEX per app)\n\n```json\n'+json.dumps(results,indent=2)+'\n```\n')
+          if not all(r['passed'] for r in results): raise SystemExit('One or more pilot tools failed; inspect summary')
+          PY
