@@ -34,9 +34,19 @@ jobs:
           sdkmanager --install platform-tools 'platforms;android-34' >/dev/null
           sdkmanager --install emulator --channel=0 >/dev/null
           sdkmanager --install 'system-images;android-34;google_apis_playstore;x86_64' --channel=0 >/dev/null
-          echo no | avdmanager create avd --force -n pq-play --package 'system-images;android-34;google_apis_playstore;x86_64' --device pixel_2
-          avd_home="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
-          printf '\nhw.cpu.ncore=2\ndisk.dataPartition.size=2048M\n' >> "$avd_home/pq-play.avd/config.ini"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/pq-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_AVD_HOME=%s\n' "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          avd_path="$ANDROID_AVD_HOME/pq-play.avd"
+          echo no | avdmanager create avd --force -n pq-play --package 'system-images;android-34;google_apis_playstore;x86_64' --device pixel_2 --path "$avd_path"
+          if ! test -f "$avd_path/config.ini"; then
+            echo AVD_CONFIG_MISSING
+            avdmanager list avd
+            find "$ANDROID_AVD_HOME" -maxdepth 3 -type f -name config.ini
+            exit 1
+          fi
+          printf '\nhw.cpu.ncore=2\ndisk.dataPartition.size=2048M\n' >> "$avd_path/config.ini"
+          echo AVD_CONFIG_READY
           emulator -version
           emulator -accel-check
           log="$RUNNER_TEMP/pq-emulator.log"
