@@ -100,6 +100,10 @@ jobs:
           # Reference table differences are retained for diagnosis, including framework stub ownership.
           bad=[r for r in results if any(r['checks'][k]['missing'] or r['checks'][k]['unexpected'] for k in ('classes','method_defs','field_defs','method_ids','field_ids'))]
           print('DEX_ADDRESS_AUDIT_MISMATCH_GROUPS',len(bad))
+          for row in bad:
+              for kind, check in row['checks'].items():
+                  if check['missing'] or check['unexpected']:
+                      print('AUDIT_DIFFERENCE',row['module'],row['original'],kind,json.dumps(check,ensure_ascii=True),flush=True)
           if bad:
               raise SystemExit('DEX identity/reference differences require review before installation')
           print('DEX_ADDRESS_AUDIT_PASS')
@@ -107,6 +111,7 @@ jobs:
       - name: Preserve private audit evidence
         if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: airbnb-zaritalk-dex-address-audit
           path: audit/
@@ -191,9 +196,11 @@ jobs:
         run: |
           printf '%s\n' 'scope=original base APKs only' 'required ABI and density split inputs not verified' 'merged resources and manifest not built' 'final APK audit and installation NOT RUN' > audit/scope.txt
           cat audit/scope.txt >> "$GITHUB_STEP_SUMMARY"
+          for f in audit/apktool-summary.txt audit/jadx-summary.txt; do if test -f "$f"; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi; done
       - name: Preserve private audit evidence
         if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: airbnb-zaritalk-resource-audit
           path: audit/
@@ -241,6 +248,7 @@ jobs:
           echo 'Scope: two DEX pairs; differences expected; not a complete APK comparison.' >> audit/diffoscope-summary.txt
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: airbnb-zaritalk-diffoscope-smoke
           path: audit/
