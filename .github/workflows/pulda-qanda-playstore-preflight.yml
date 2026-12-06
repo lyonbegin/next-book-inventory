@@ -1,0 +1,44 @@
+name: Pulda Qanda Play Store emulator preflight
+on:
+  push:
+    branches: [feature/pulda-qanda-original-integration-20261207]
+    paths: ['.github/workflows/pulda-qanda-playstore-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  playstore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check KVM and disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          free_mb=$(df -Pm / | awk 'NR==2 {print $4}')
+          test "$free_mb" -ge 10000
+      - name: Boot Google Play emulator and inspect official listings
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 2048M
+          emulator-boot-timeout: 240
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048
+          disable-animations: true
+          script: |
+            set -e
+            adb devices -l
+            adb shell getprop sys.boot_completed
+            adb shell getprop ro.product.cpu.abilist
+            adb shell pm path com.android.vending
+            adb shell pm path com.google.android.gms
+            adb shell am start -W -a android.intent.action.VIEW -d 'market://details?id=com.filledu.pulda2' -p com.android.vending
+            adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
+            echo 'Play Store intent launched; login, download, installation and app compatibility are NOT yet verified.'
+            echo 'No credentials requested, captured or stored. No remote ADB/VNC port exposed.'
