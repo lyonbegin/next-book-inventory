@@ -1,0 +1,178 @@
+name: Pulda official Play Store acquisition
+on:
+  push:
+    branches: [feature/pulda-qanda-original-integration-20261207]
+    paths: ['.github/workflows/pulda-qanda-play-acquire.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check configured Google Play secrets without revealing values
+        env:
+          PLAY_EMAIL: ${{ secrets.GOOGLE_PLAY_EMAIL }}
+          PLAY_PASSWORD: ${{ secrets.GOOGLE_PLAY_PASSWORD }}
+        run: |
+          set +x
+          test -n "$PLAY_EMAIL" && test -n "$PLAY_PASSWORD" || { echo 'GOOGLE_PLAY_SECRETS_MISSING'; exit 1; }
+          echo GOOGLE_PLAY_SECRETS_PRESENT
+      - name: Boot isolated Google Play emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          test "$(df -Pm / | awk 'NR==2 {print $4}')" -ge 10000
+          sdkmanager --install 'system-images;android-34;google_apis_playstore;x86_64' >/dev/null
+          echo no | avdmanager create avd --force -n pq-play --package 'system-images;android-34;google_apis_playstore;x86_64' --device pixel_2
+          nohup emulator -avd pq-play -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048 >"$RUNNER_TEMP/pq-emulator.log" 2>&1 </dev/null &
+          timeout 240 adb wait-for-device
+          for i in $(seq 1 120); do
+            if test "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell pm path com.android.vending
+          adb shell getprop ro.product.cpu.abilist
+          adb shell input keyevent 82
+          echo PLAY_EMULATOR_READY
+      - name: Attempt normal Google sign-in and free app installation
+        env:
+          PLAY_EMAIL: ${{ secrets.GOOGLE_PLAY_EMAIL }}
+          PLAY_PASSWORD: ${{ secrets.GOOGLE_PLAY_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, time, re, shlex, xml.etree.ElementTree as ET
+          email = os.environ.pop('PLAY_EMAIL')
+          password = os.environ.pop('PLAY_PASSWORD')
+          target = 'com.filledu.pulda2'
+          allowed = {'com.android.vending','com.google.android.gms','com.google.android.gsf.login'}
+          def adb(*args, **kw):
+              return subprocess.run(['adb',*args],capture_output=True,text=True,timeout=30,**kw)
+          def stop(code):
+              print(code,flush=True)
+              raise SystemExit(1)
+          def shell(*args):
+              return adb('shell',*args)
+          def dump():
+              if shell('uiautomator','dump','/sdcard/pq-ui.xml').returncode: return []
+              r=adb('exec-out','cat','/sdcard/pq-ui.xml')
+              try: return [n.attrib for n in ET.fromstring(r.stdout).iter('node')]
+              except ET.ParseError: return []
+          def label(n):
+              return ' '.join((n.get('text',''), n.get('content-desc',''), n.get('resource-id',''))).lower()
+          def find_label(nodes, labels):
+              for n in nodes:
+                  if n.get('package') not in allowed: continue
+                  if n.get('text','').strip().casefold() in labels or n.get('content-desc','').strip().casefold() in labels:
+                      if n.get('enabled')=='true': return n
+              return None
+          def tap(n):
+              p=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+              if len(p)!=4 or p[2]<=p[0] or p[3]<=p[1]: stop('UI_TARGET_UNAVAILABLE')
+              if shell('input','tap',str((p[0]+p[2])//2),str((p[1]+p[3])//2)).returncode: stop('UI_TAP_FAILED')
+          def enter(n,value):
+              if not value or any(ord(c)<32 or ord(c)>126 for c in value) or '%s' in value: stop('INPUT_FORMAT_REQUIRES_MANUAL_LOGIN')
+              tap(n)
+              command='input text '+shlex.quote(value.replace(' ','%s'))+'\n'
+              r=subprocess.run(['adb','shell'],input=command,text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+              if r.returncode: stop('UI_INPUT_FAILED')
+          def launch():
+              r=shell('am','start','-W','-a','android.intent.action.VIEW','-d','market://details?id='+target,'-p','com.android.vending')
+              if r.returncode: stop('PLAY_STORE_LAUNCH_FAILED')
+          def installed():
+              return 'package:' in shell('pm','path',target).stdout
+          signin=False
+          email_sent=False
+          password_sent=False
+          pending_next=None
+          install_sent=False
+          try:
+              launch()
+              for _ in range(75):
+                  time.sleep(5)
+                  if installed():
+                      print('PULDA_OFFICIAL_PACKAGE_INSTALLED',flush=True)
+                      break
+                  nodes=dump()
+                  if not nodes: continue
+                  nodes=[n for n in nodes if n.get('package') in allowed]
+                  if not nodes: continue
+                  words=' '.join(label(n) for n in nodes)
+                  if any(x in words for x in ('captcha','verify it’s you','verify it\'s you','2-step verification','two-step verification','enter the code','check your phone','couldn’t sign in','could not sign in','wrong password','verify your identity')):
+                      stop('GOOGLE_AUTH_CHALLENGE_MANUAL_ACTION_REQUIRED')
+                  if any(x in words for x in ('terms of service','i agree','privacy and terms')) and password_sent:
+                      stop('GOOGLE_TERMS_REVIEW_REQUIRED')
+                  if pending_next:
+                      n=find_label(nodes,{'next'})
+                      if n:
+                          tap(n)
+                          print(pending_next+'_SUBMITTED',flush=True)
+                          pending_next=None
+                      continue
+                  pw=next((n for n in nodes if n.get('class')=='android.widget.EditText' and (n.get('password')=='true' or 'password' in label(n))),None)
+                  if pw is not None and email_sent and not password_sent:
+                      enter(pw,password); password_sent=True; pending_next='GOOGLE_PASSWORD'
+                      continue
+                  em=next((n for n in nodes if n.get('class')=='android.widget.EditText' and n.get('password')!='true' and any(x in label(n) for x in ('email or phone','identifier','email address'))),None)
+                  if em is not None and not email_sent:
+                      enter(em,email); email_sent=True; pending_next='GOOGLE_EMAIL'
+                      continue
+                  n=find_label(nodes,{'sign in'})
+                  if n and not signin and not email_sent:
+                      tap(n); signin=True; print('GOOGLE_SIGN_IN_OPENED',flush=True)
+                      continue
+                  if not install_sent and ('풀다' in words or 'pulda' in words):
+                      n=find_label(nodes,{'install','설치'})
+                      if n:
+                          tap(n); install_sent=True; print('PULDA_INSTALL_REQUESTED',flush=True)
+              else:
+                  stop('PLAY_SIGNIN_OR_INSTALL_UNCONFIRMED')
+          except SystemExit:
+              raise
+          except Exception:
+              stop('PLAY_UI_AUTOMATION_FAILED_NO_CREDENTIAL_DETAILS')
+          finally:
+              try: shell('rm','-f','/sdcard/pq-ui.xml')
+              except Exception: pass
+          PY
+      - name: Export installed APK splits and verify original input DEX
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pulda-export"
+          adb shell pm path com.filledu.pulda2 | tr -d '\r' > "$RUNNER_TEMP/pulda-paths"
+          grep -q '^package:' "$RUNNER_TEMP/pulda-paths"
+          while IFS= read -r p; do
+            p="${p#package:}"
+            adb pull "$p" "$RUNNER_TEMP/pulda-export/$(basename "$p")"
+          done < "$RUNNER_TEMP/pulda-paths"
+          python3 - <<'PY'
+          import pathlib,os,zipfile,hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'pulda-export'
+          files=list(root.glob('*.apk'))
+          assert files and (root/'base.apk').exists()
+          with zipfile.ZipFile(root/'base.apk') as z:
+              assert z.testzip() is None
+              for n in z.namelist():
+                  if n.startswith('classes') and n.endswith('.dex'):
+                      print(n,hashlib.sha256(z.read(n)).hexdigest())
+          for p in files:
+              with zipfile.ZipFile(p) as z: assert z.testzip() is None
+              print(p.name,p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+          with zipfile.ZipFile(root.parent/'Pulda-official-source.zip','w',zipfile.ZIP_STORED) as z:
+              for p in files: z.write(p,p.name)
+          print('PULDA_SOURCE_ARCHIVED; compare DEX against pinned original before using existing cache')
+          PY
+      - name: Store APK archive in private repository action
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulda-official-source
+          path: ${{ runner.temp }}/Pulda-official-source.zip
+          retention-days: 1
+          if-no-files-found: error
+      - name: End isolated session
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
