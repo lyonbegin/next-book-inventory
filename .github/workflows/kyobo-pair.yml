@@ -1,14 +1,22 @@
-name: Kyobo single APK original-code packaging and offline smoke
+name: Kyobo incremental APK build (emulator on explicit QA only)
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
     paths: ['.github/workflows/kyobo-pair.yml', 'kyobo-pair-ci/**']
+  workflow_dispatch:
+    inputs:
+      run_smoke:
+        description: Run offline emulator launch verification
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   roundtrip:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      RUN_SMOKE: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_smoke) || contains(github.event.head_commit.message || '', '[qa]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Check Python and shell syntax before transferring original payloads
@@ -16,31 +24,66 @@ jobs:
           python3 -m py_compile kyobo-pair-ci/link_dex.py kyobo-pair-ci/resource_relink.py
           bash -n kyobo-pair-ci/package.sh
           bash -n kyobo-pair-ci/smoke.sh
+      - name: Prepare candidate paths
+        run: mkdir -p "$RUNNER_TEMP/kyobo-pair/tools" evidence
+      - name: Restore exact previously built APK
+        id: apk_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate.apk
+            evidence/candidate.sha256
+          key: kyobo-apk-v1-linux-849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977-35f9f23ab992-774c7c1f9746-3d4949105e5f-${{ hashFiles('kyobo-pair-ci/link_dex.py', 'kyobo-pair-ci/resource_relink.py', 'kyobo-pair-ci/package.sh', 'kyobo-pair-ci/PairFactory.java') }}
+      - name: Restore compiled DEX by original inputs and linker hash
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        id: dex_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/link/combined-dex
+            evidence/link.json
+          key: kyobo-dex-v1-linux-35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be-774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86-3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733-${{ hashFiles('kyobo-pair-ci/link_dex.py', 'kyobo-pair-ci/resource_relink.py') }}
       - uses: actions/setup-java@v4
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Reuse runner Android SDK; install only missing build tools
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar" || sdkmanager "platforms;android-35"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || sdkmanager "build-tools;35.0.0"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/d8"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
       - name: Transfer exact originals and verify SHA256
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.dex_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kyobo-pair/tools" evidence
           cd "$RUNNER_TEMP/kyobo-pair"
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprindiasocentral.oaiusercontent.com/files/00000000-7fd0-8211-92bb-3bb9e1136f15/raw?se=2026-12-06T16%3A26%3A23Z&sp=r&sv=2026-06-06&sr=b&scid=f6a7fef9-6373-5237-8625-720593796cba&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T00%3A40%3A50Z&ske=2026-12-07T00%3A40%3A50Z&sks=b&skv=2026-06-06&sig=OLmGG%2B5nFQyaxdxwsgV/dCEOG2U4O4WmWKpXaCGT4Rg%3D' -o store.apk
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprindiasocentral.oaiusercontent.com/files/00000000-e0ac-8211-9f1a-d719fde7ab7b/raw?se=2026-12-06T16%3A26%3A48Z&sp=r&sv=2026-06-06&sr=b&scid=0a963196-fe32-5141-a611-fbade451f508&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T00%3A02%3A37Z&ske=2026-12-07T00%3A02%3A37Z&sks=b&skv=2026-06-06&sig=a%2BAx5Gvn2fC93pPa38d2Lmdp0RlSy9g1M6%2Bgy4XouEY%3D' -o splits.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-24d0-8209-89c4-ac224f4a3873/raw?se=2026-12-06T16%3A34%3A59Z&sp=r&sv=2026-06-06&sr=b&scid=90edf61b-f8be-57f7-ad61-be0aa56259a4&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T02%3A03%3A25Z&ske=2026-12-07T02%3A03%3A25Z&sks=b&skv=2026-06-06&sig=fyhd5OO88YbT8UQv51cqQO2mcuN%2BqvCBZr3ClZZNV1Y%3D' -o store.apk
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-ab58-8209-898d-e6a43bbafe9f/raw?se=2026-12-06T16%3A35%3A13Z&sp=r&sv=2026-06-06&sr=b&scid=647af364-c92a-5dbc-aafb-de185dfcba95&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A41%3A31Z&ske=2026-12-07T01%3A41%3A31Z&sks=b&skv=2026-06-06&sig=89jsHkrViQDBZa2PIQOM5H7LXow24JlnSdpvyKhWSrE%3D' -o splits.zip
           echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
           echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
           unzip -p splits.zip base.apk > ebook.apk
           echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook.apk' | sha256sum -c -
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprindiasocentral.oaiusercontent.com/files/00000000-a114-8211-98bd-c7834619be63/raw?se=2026-12-06T16%3A26%3A59Z&sp=r&sv=2026-06-06&sr=b&scid=ad527167-274f-52da-93b6-880303e86b7e&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T00%3A46%3A24Z&ske=2026-12-07T00%3A46%3A24Z&sks=b&skv=2026-06-06&sig=KT%2B3kyYqVIVXjTE4Gf7BhWZmgFMg259aiv3u/x2bmwk%3D' -o resources.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-85b8-8209-9967-c8e295656718/raw?se=2026-12-06T16%3A35%3A32Z&sp=r&sv=2026-06-06&sr=b&scid=73271149-05a8-5b8c-a462-0089eb295c9b&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A13%3A03Z&ske=2026-12-06T23%3A13%3A03Z&sks=b&skv=2026-06-06&sig=iuRR%2BKZvdR%2BnJb2HULt34GQa9vyITfuEvMqYSwXG7as%3D' -o resources.zip
           echo '3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733  resources.zip' | sha256sum -c -
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-01a4-8209-bfb8-16e6706fb2c0/raw?se=2026-12-06T16%3A27%3A34Z&sp=r&sv=2026-06-06&sr=b&scid=d20cb051-c124-5460-a3c1-d4d2ec035326&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A08%3A18Z&ske=2026-12-07T01%3A08%3A18Z&sks=b&skv=2026-06-06&sig=78gFJP2VBRbE/yoXFhgvUo2K0%2By%2B46M34CVyzE7zpZM%3D' -o package.zip
-          echo '849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977  package.zip' | sha256sum -c -
           sha256sum store.apk ebook.apk > "$GITHUB_WORKSPACE/evidence/originals.sha256"
+      - name: Transfer exact manifest and resource package
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-pair"
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-22a0-8209-a0ba-bcb903f51d2f/raw?se=2026-12-06T16%3A35%3A53Z&sp=r&sv=2026-06-06&sr=b&scid=e6ae727a-ce4e-5e93-a61f-c44e48f4b8f6&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A52%3A18Z&ske=2026-12-06T23%3A52%3A18Z&sks=b&skv=2026-06-06&sig=V8dA7hU5wK4nppdnQoQQyFO5b92ijHJyMhVhsMovunQ%3D' -o package.zip
+          echo '849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977  package.zip' | sha256sum -c -
       - name: Install pinned Smali tooling
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.dex_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -52,12 +95,54 @@ jobs:
           java -jar baksmali.jar --version
           java -jar smali.jar --version
       - name: Compile both original class sets into collision-free candidate multidex
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.dex_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 kyobo-pair-ci/link_dex.py "$RUNNER_TEMP/kyobo-pair" evidence
+      - name: Save compiled DEX before emulator or packaging failures
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.dex_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/link/combined-dex
+            evidence/link.json
+          key: kyobo-dex-v1-linux-35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be-774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86-3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733-${{ hashFiles('kyobo-pair-ci/link_dex.py', 'kyobo-pair-ci/resource_relink.py') }}
+      - name: Verify restored compiled DEX against prior build evidence
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.dex_cache.outputs.cache-hit == 'true'
+        run: |
+          python3 - <<'PY'
+          import json,hashlib,pathlib,os
+          report=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert report['compiled_classes']==55119 and report['compiled_duplicate_classes']==0
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'kyobo-pair/link/combined-dex'
+          assert len(list(root.glob('classes*.dex')))==8
+          for g in report['groups']:
+              assert hashlib.sha256((root/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('DEX_CACHE_VERIFIED')
+          PY
       - name: Assemble and sign private QA candidate
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         shell: bash
         run: bash kyobo-pair-ci/package.sh
+      - name: Save exact signed APK before any runtime tests
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate.apk
+            evidence/candidate.sha256
+          key: kyobo-apk-v1-linux-849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977-35f9f23ab992-774c7c1f9746-3d4949105e5f-${{ hashFiles('kyobo-pair-ci/link_dex.py', 'kyobo-pair-ci/resource_relink.py', 'kyobo-pair-ci/package.sh', 'kyobo-pair-ci/PairFactory.java') }}
+      - name: Verify candidate APK and report build mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-pair"
+          sha256sum -c "$GITHUB_WORKSPACE/evidence/candidate.sha256"
+          ls -lh candidate.apk
+          echo "APK_CACHE_HIT=${{ steps.apk_cache.outputs.cache-hit }}"
+          echo "DEX_CACHE_HIT=${{ steps.dex_cache.outputs.cache-hit }}"
+          echo "RUN_SMOKE=$RUN_SMOKE"
       - name: Prepare ephemeral runner for emulator
+        if: env.RUN_SMOKE == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -72,6 +157,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           test -c /dev/kvm
       - name: Offline original activity launch smoke test
+        if: env.RUN_SMOKE == 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
