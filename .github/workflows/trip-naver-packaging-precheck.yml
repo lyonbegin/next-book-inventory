@@ -141,26 +141,67 @@ jobs:
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
           emulator -accel-check
-          echo no | avdmanager create avd --force --name trip_naver_api34 --package 'system-images;android-34;google_apis;x86_64'
+          export ANDROID_USER_HOME="$RUNNER_TEMP/trip-naver-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          unset ANDROID_SDK_HOME
+          printf 'no\n' | avdmanager create avd --force --name trip_naver_api34 --package 'system-images;android-34;google_apis;x86_64' --path "$ANDROID_AVD_HOME/trip_naver_api34.avd"
+          ls -la "$ANDROID_AVD_HOME"
+          test -s "$ANDROID_AVD_HOME/trip_naver_api34.ini"
+          test -s "$ANDROID_AVD_HOME/trip_naver_api34.avd/config.ini"
+          emulator -list-avds | tee "$RUNNER_TEMP/trip-naver-avds.txt"
+          grep -Fx trip_naver_api34 "$RUNNER_TEMP/trip-naver-avds.txt"
       - name: Boot and verify Android installation environment
         shell: bash
         run: |
           set -euo pipefail
-          emulator -avd trip_naver_api34 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/trip-naver-emulator.log" 2>&1 &
-          trap 'adb emu kill || true; tail -80 "$RUNNER_TEMP/trip-naver-emulator.log" || true' EXIT
-          timeout 300 adb wait-for-device
+          unset ANDROID_SDK_HOME
+          test -s "$ANDROID_AVD_HOME/trip_naver_api34.ini"
+          emulator -list-avds | grep -Fx trip_naver_api34
+          adb start-server
+          emulator -avd trip_naver_api34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/trip-naver-emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'adb -s emulator-5554 emu kill || true; kill "$emu_pid" 2>/dev/null || true; tail -100 "$RUNNER_TEMP/trip-naver-emulator.log" || true' EXIT
           booted=0
-          for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1; break; fi
+          for i in $(seq 1 150); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then echo 'Emulator process terminated before boot'; exit 1; fi
+            state="$(timeout 10 adb -s emulator-5554 get-state 2>/dev/null || true)"
+            if [ "$state" = device ]; then
+              ready="$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              if [ "$ready" = 1 ]; then booted=1; break; fi
+            fi
             sleep 3
           done
           test "$booted" = 1
           adb devices -l
-          sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-          abi="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
-          bridge="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+          sdk="$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')"
+          abi="$(adb -s emulator-5554 shell getprop ro.product.cpu.abilist | tr -d '\r')"
+          bridge="$(adb -s emulator-5554 shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
           test "$sdk" = 34
-          adb shell pm list packages > "$RUNNER_TEMP/trip-naver-packages.txt"
+          adb -s emulator-5554 shell pm list packages > "$RUNNER_TEMP/trip-naver-packages.txt"
           test -s "$RUNNER_TEMP/trip-naver-packages.txt"
           printf 'ANDROID_QA_READY sdk=%s abi=%s native_bridge=%s\n' "$sdk" "$abi" "$bridge"
-          printf '## Emulator environment\nSDK: %s\nABI: %s\nNative bridge: %s\nAPK installation: not performed (integrated APK unavailable).\n' "$sdk" "$abi" "$bridge" >> "$GITHUB_STEP_SUMMARY"
+          printf '## Emulator environment\nSDK: %s\nABI: %s\nNative bridge: %s\n' "$sdk" "$abi" "$bridge" >> "$GITHUB_STEP_SUMMARY"
+          # Independent minimal no-code APK: validates packaging, signing and adb only.
+          # It is NOT an integrated Trip/Naver APK or a substitute for integration QA.
+          smoke="$RUNNER_TEMP/trip-naver-install-smoke"
+          mkdir -p "$smoke"
+          cat > "$smoke/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="hitel.qa.tripnaver.environment">
+            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
+            <application android:hasCode="false" android:label="Environment smoke test"/>
+          </manifest>
+          XML
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt2" link -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest "$smoke/AndroidManifest.xml" -o "$smoke/unsigned.apk"
+          "$bt/zipalign" -f -p 4 "$smoke/unsigned.apk" "$smoke/aligned.apk"
+          keytool -genkeypair -keystore "$smoke/test.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=LocalQA
+          "$bt/apksigner" sign --ks "$smoke/test.jks" --ks-pass pass:android --key-pass pass:android --out "$smoke/smoke.apk" "$smoke/aligned.apk"
+          "$bt/apksigner" verify "$smoke/smoke.apk"
+          adb -s emulator-5554 install "$smoke/smoke.apk"
+          adb -s emulator-5554 shell pm path hitel.qa.tripnaver.environment | grep '^package:'
+          adb -s emulator-5554 uninstall hitel.qa.tripnaver.environment
+          echo 'ENVIRONMENT_INSTALL_SMOKE_PASSED'
+          printf 'Independent environment APK install: passed. Integrated Trip/Naver APK install: NOT performed (not built).\n' >> "$GITHUB_STEP_SUMMARY"
