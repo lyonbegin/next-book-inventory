@@ -11,6 +11,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Check Python and shell syntax before transferring original payloads
+        run: |
+          python3 -m py_compile kyobo-pair-ci/link_dex.py kyobo-pair-ci/resource_relink.py
+          bash -n kyobo-pair-ci/package.sh
+          bash -n kyobo-pair-ci/smoke.sh
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -24,15 +29,15 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kyobo-pair/tools" evidence
           cd "$RUNNER_TEMP/kyobo-pair"
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-0430-8209-ab13-3beb07156279/raw?se=2026-12-06T16%3A09%3A13Z&sp=r&sv=2026-06-06&sr=b&scid=bef5b3f7-c1ae-5773-922e-0c8c0c590062&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A04%3A40Z&ske=2026-12-07T01%3A04%3A40Z&sks=b&skv=2026-06-06&sig=I4a0BCefFHAdIKJvhe7KnQEdvBc2KO/SeDYs46OHXvk%3D' -o store.apk
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-9820-8209-b75e-5fbf70e39ac7/raw?se=2026-12-06T16%3A09%3A40Z&sp=r&sv=2026-06-06&sr=b&scid=8e718e0f-a090-5e40-8e9a-d04aab9eec89&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T02%3A03%3A25Z&ske=2026-12-07T02%3A03%3A25Z&sks=b&skv=2026-06-06&sig=D/G7kv/l%2BdYlAsjva3bP0zG%2BYjJUQNRa8sDdxsAeU1A%3D' -o splits.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-2c7c-8209-9fe3-82d66ec55bf4/raw?se=2026-12-06T16%3A16%3A55Z&sp=r&sv=2026-06-06&sr=b&scid=d34a928d-9af9-51f7-8895-a66150799f7b&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T22%3A24%3A25Z&ske=2026-12-06T22%3A24%3A25Z&sks=b&skv=2026-06-06&sig=mOJUKpbbhY7NVuYf0SVdZ3yBXNuL3Suzl9F/vtwCWVk%3D' -o store.apk
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-8ec8-8209-8e18-7bc46aa1b36b/raw?se=2026-12-06T16%3A17%3A12Z&sp=r&sv=2026-06-06&sr=b&scid=919c0c8a-e451-55f7-8c04-281c74dc9eff&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A17%3A32Z&ske=2026-12-07T01%3A17%3A32Z&sks=b&skv=2026-06-06&sig=QePvOOIsh5a%2BGd1a7Okc7UwozONH%2Bvdn14YAKozy8S0%3D' -o splits.zip
           echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
           echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
           unzip -p splits.zip base.apk > ebook.apk
           echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook.apk' | sha256sum -c -
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-a9fc-8209-a30d-b9ff11c9a218/raw?se=2026-12-06T16%3A09%3A46Z&sp=r&sv=2026-06-06&sr=b&scid=f7c59ae1-c98f-55d0-8cd5-21bd0c24ead2&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A04%3A39Z&ske=2026-12-07T01%3A04%3A39Z&sks=b&skv=2026-06-06&sig=CP8HdI1gmG8/ya5uIJkfIhH/G8EwulR2zs4RD5/Y6lY%3D' -o resources.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-71dc-8209-be6e-b071e9b4e4b9/raw?se=2026-12-06T16%3A17%3A17Z&sp=r&sv=2026-06-06&sr=b&scid=5e9f9bcb-79a6-5da1-9f6a-d9d379a18d54&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A03%3A18Z&ske=2026-12-06T23%3A03%3A18Z&sks=b&skv=2026-06-06&sig=4s4bV70dbUm066RNfBcjaUJJETyRS4kNxUxYJ443vQE%3D' -o resources.zip
           echo '3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733  resources.zip' | sha256sum -c -
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-74e0-8209-9334-977e1799e724/raw?se=2026-12-06T16%3A10%3A11Z&sp=r&sv=2026-06-06&sr=b&scid=6e75800b-b032-5f61-8048-8efd3c5d30f2&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A15%3A53Z&ske=2026-12-06T23%3A15%3A53Z&sks=b&skv=2026-06-06&sig=1YTGKIpUAFDz84il32e3YmCXlX8HnYuEZdnwxDCfAwc%3D' -o package.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-b36c-8209-9455-e6678ff84b93/raw?se=2026-12-06T16%3A17%3A45Z&sp=r&sv=2026-06-06&sr=b&scid=f436eada-c2f9-5edc-af18-e9a488b1ae76&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A32%3A26Z&ske=2026-12-07T01%3A32%3A26Z&sks=b&skv=2026-06-06&sig=xUmdgJbdSiQ6soeArAznIdVcOMZbH2BWBlIwhrx4o2A%3D' -o package.zip
           echo 'ed3045efe4ba36815cfdd8898c0fa72f7200f12f70147e33856dabab57e77692  package.zip' | sha256sum -c -
           sha256sum store.apk ebook.apk > "$GITHUB_WORKSPACE/evidence/originals.sha256"
       - name: Install pinned Smali tooling

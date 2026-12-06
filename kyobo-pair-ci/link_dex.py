@@ -96,33 +96,7 @@ try:
                 return '"'+v+'"'
             t=quoted.sub(lit,pattern.sub(repl,s))
             if old in platform_stubs:
-                t,n=re.subn(r'^(\.class [^\n]* )'+re.escape(old)+r'
-            t=resource_relink.rewrite(t,resource_ids,resource_counts,unknown_resources)
-            if t!=s:p.write_text(t,encoding='utf-8')
-            assert descriptor(p)==mapping.get(old,old)
-    assert glide_scope_changes==1
-    report['ebook_glide_marker_changes']=glide_scope_changes
-    report.update(stage='assemble',symbolic_descriptor_rewrites=rewrites,exact_class_literal_rewrites=literal_changes,relocated_classes_with_native_methods=native_classes)
-    report.update(resource_literal_candidate_counts=dict(resource_counts),unrecognized_7f_literal_occurrences=sum(unknown_resources.values()),unrecognized_7f_literal_distinct=len(unknown_resources),resource_literal_semantics_verified=False)
-    save()
-    outdir=work/'combined-dex';outdir.mkdir()
-    seen=set()
-    for i,(module,name,folder,classes) in enumerate(groups):
-        out=outdir/('classes.dex' if i==0 else f'classes{i+1}.dex')
-        tool('smali.jar','assemble','--api',34,'--jobs',2,'--output',out,folder/'smali')
-        actual=dex_defs(out.read_bytes());expected={mapping.get(d,d) if module=='ebook' else d for d in classes}
-        assert actual==expected, 'Compiled descriptor set mismatch'
-        assert not actual&seen, 'Duplicate compiled class descriptor'
-        seen|=actual
-        report['groups'][i].update(status='assembled',output_dex=out.name,output_sha256=hashlib.sha256(out.read_bytes()).hexdigest(),compiled_classes=len(actual),compiled_bytes=out.stat().st_size)
-        save()
-        print('ASSEMBLED',module,name,'->',out.name,len(actual),flush=True)
-    assert len(seen)==report['source_classes']
-    report.update(stage='compiled_multidex_candidate',compiled_classes=len(seen),compiled_dex_files=len(groups),compiled_duplicate_classes=0,resource_ids_relinked_candidate=True,resource_ids_relinked_verified=False,manifest_merged=False,jni_compatibility_verified=False,apk_built=False)
-finally:
-    save()
-    print(json.dumps(report,indent=2),flush=True)
-,lambda m:m[1]+mapping[old],t,count=1,flags=re.M)
+                t,n=re.subn(r'^(\.class [^\n]* )'+re.escape(old)+r'$',lambda m:m[1]+mapping[old],t,count=1,flags=re.M)
                 assert n==1,old
             if old=='LV1/d;':
                 t,n=re.subn(r'(^\s*const-string(?:/jumbo)?\s+[vp]\d+,\s*)"GlideModule"(\s*(?:#.*)?$)',r'\1"KyoboPairEbookGlideModule"\2',t,flags=re.M)
@@ -133,6 +107,8 @@ finally:
             t=resource_relink.rewrite(t,resource_ids,resource_counts,unknown_resources)
             if t!=s:p.write_text(t,encoding='utf-8')
             assert descriptor(p)==mapping.get(old,old)
+    assert glide_scope_changes==1
+    report['ebook_glide_marker_changes']=glide_scope_changes
     report.update(stage='assemble',symbolic_descriptor_rewrites=rewrites,exact_class_literal_rewrites=literal_changes,relocated_classes_with_native_methods=native_classes)
     report.update(resource_literal_candidate_counts=dict(resource_counts),unrecognized_7f_literal_occurrences=sum(unknown_resources.values()),unrecognized_7f_literal_distinct=len(unknown_resources),resource_literal_semantics_verified=False)
     save()
