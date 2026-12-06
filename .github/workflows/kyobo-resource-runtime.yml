@@ -24,8 +24,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kyobo-resource" evidence
           cd "$RUNNER_TEMP/kyobo-resource"
-          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-a650-8209-a54f-7bf15ef12482/raw?se=2026-12-06T15%3A04%3A38Z&sp=r&sv=2026-06-06&sr=b&scid=91b6613c-683d-5d1c-a946-7483de8b250c&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A33%3A29Z&ske=2026-12-07T01%3A33%3A29Z&sks=b&skv=2026-06-06&sig=fRRQdINS0/QYvc%2BdvGtEy%2BBl5Lr7fBuNJUxZVQU5oVI%3D' -o input.zip
-          echo '1e0c3466642784e0281b8544d0fc4a714e6f3b120bbca19f9da69f87b50918ba  input.zip' | sha256sum -c -
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntpreastus3.oaiusercontent.com/files/00000000-758c-8212-8412-01479b785ebe/raw?se=2026-12-06T15%3A26%3A09Z&sp=r&sv=2026-06-06&sr=b&scid=e2b9cc72-c1e1-5ab3-b6e2-25c59cc2aaa7&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A49%3A35Z&ske=2026-12-07T01%3A49%3A35Z&sks=b&skv=2026-06-06&sig=2aGxId2LhqUJDYzRXojy%2BXCGGfblEvYwtbEp4xw7US0%3D' -o input.zip
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-d6b8-8209-89d1-c2000d12ef2d/raw?se=2026-12-06T15%3A26%3A34Z&sp=r&sv=2026-06-06&sr=b&scid=4c4fb4ea-29b8-5edc-9ea7-4c668f6cffe2&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A15%3A35Z&ske=2026-12-06T23%3A15%3A35Z&sks=b&skv=2026-06-06&sig=pJZIjfZ0qNNzDnzGX752fjnYvYlSQb2c365Cd56u1Fg%3D' -o splits.zip
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
+          unzip -l splits.zip
+          echo '3d4949105e5f38dec6c8fdb84898d4fa22fa91891ccb429e8bdaabb65c33c733  input.zip' | sha256sum -c -
       - name: Compile disposable resource validation APK with exact merged ARSC and resources
         shell: bash
         run: |

@@ -13,7 +13,7 @@ public final class Probe extends android.app.Activity {
  br.close();
  android.util.Log.i("KY_RES_PROBE","STORE matched="+good[0]+" notFound="+bad[0]+" mismatch="+mismatch[0]);
  android.util.Log.i("KY_RES_PROBE","EBOOK matched="+good[1]+" notFound="+bad[1]+" mismatch="+mismatch[1]);
- android.util.Log.i("KY_RES_PROBE","RESULT="+(good[0]==3972&&good[1]==12093&&bad[0]+bad[1]+mismatch[0]+mismatch[1]==0?"PASS":"FAIL"));
+ android.util.Log.i("KY_RES_PROBE","RESULT="+(good[0]==3972&&good[1]==12367&&bad[0]+bad[1]+mismatch[0]+mismatch[1]==0?"PASS":"FAIL"));
  }catch(Throwable e){android.util.Log.e("KY_RES_PROBE","FAILED",e);}finally{finish();}
  }
 }
