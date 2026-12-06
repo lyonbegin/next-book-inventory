@@ -1,0 +1,91 @@
+name: Trip Naver isolated integration
+on:
+  push:
+    branches: [feature/trip-naver-original-integration-20261207]
+    paths: ['trip-naver-ci/**','.github/workflows/trip-naver.yml']
+  workflow_dispatch:
+    inputs:
+      input_run_id:
+        description: 'Authorized existing private artifact run ID containing the six verified input ZIPs'
+        required: true
+        type: string
+      input_artifact:
+        description: 'Exact artifact name containing six ZIPs'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile trip-naver-ci/*.py
+  link:
+    if: github.event_name == 'workflow_dispatch'
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: mkdir -p "$RUNNER_TEMP/trip-naver/tools" evidence
+      - uses: actions/cache/restore@v4
+        id: dex
+        with:
+          path: |
+            ${{ runner.temp }}/trip-naver/link/combined-dex
+            ${{ runner.temp }}/trip-naver/link/class-address-map.json
+            evidence/link.json
+          key: trip-naver-dex-v1-8767c567-daea-045af027-e487cb62-bc695e11-76fa3a9b-${{ hashFiles('trip-naver-ci/*.py') }}
+      - uses: actions/download-artifact@v4
+        if: steps.dex.outputs.cache-hit != 'true'
+        with:
+          run-id: ${{ inputs.input_run_id }}
+          name: ${{ inputs.input_artifact }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/trip-naver
+      - name: Verify exact inputs
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: python3 trip-naver-ci/prepare_inputs.py "$RUNNER_TEMP/trip-naver"
+      - name: Obtain verified Smali tooling
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver/tools"
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  baksmali.jar' | sha256sum -c -
+          echo '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  smali.jar' | sha256sum -c -
+      - name: Compile original DEX
+        if: steps.dex.outputs.cache-hit != 'true'
+        run: python3 trip-naver-ci/link_dex.py "$RUNNER_TEMP/trip-naver" evidence
+      - name: Verify DEX count, class count and output hashes
+        run: |
+          python3 - <<'PY'
+          import pathlib,os,json,hashlib
+          r=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert r['compiled_classes']==261389 and r['compiled_duplicate_classes']==0
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver/link/combined-dex'
+          assert len(list(root.glob('classes*.dex')))==51
+          for g in r['groups']:
+              assert hashlib.sha256((root/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('DEX_VERIFIED')
+          PY
+      - uses: actions/cache/save@v4
+        if: steps.dex.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/trip-naver/link/combined-dex
+            ${{ runner.temp }}/trip-naver/link/class-address-map.json
+            evidence/link.json
+          key: trip-naver-dex-v1-8767c567-daea-045af027-e487cb62-bc695e11-76fa3a9b-${{ hashFiles('trip-naver-ci/*.py') }}
+      - name: Report and clean ephemeral files
+        if: always()
+        run: |
+          if test -f evidence/link.json; then cat evidence/link.json; cat evidence/link.json >> "$GITHUB_STEP_SUMMARY"; fi
+          rm -rf "$RUNNER_TEMP/trip-naver"
