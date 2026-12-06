@@ -105,7 +105,7 @@ try:
                 return '"'+v+'"'
             t=quoted.sub(lit,pattern.sub(repl,s))
             if old in platform_stubs:
-                t,n=re.subn(r'^(\.class [^\n]* )'+re.escape(old)+r'$',lambda m:m[1]+mapping[old],t,count=1,flags=re.M)
+                t,n=re.subn(r'^(\.class[ \t]+(?:[^\r\n]*[ \t]+)?)'+re.escape(old)+r'(?=[ \t]*\r?$)',lambda m:m[1]+mapping[old],t,count=1,flags=re.M)
                 assert n==1,old
             if old=='Landroidx/core/app/CoreComponentFactory;':
                 assert '.super Landroid/app/AppComponentFactory;' in t,'Platform factory superclass changed'
