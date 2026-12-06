@@ -1,0 +1,102 @@
+name: Trip Naver split resource reconstruction
+on:
+  push:
+    branches: [feature/trip-naver-original-integration-20261207]
+    paths: ['.github/workflows/trip-naver-resource-rebuild.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split-rebuild:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/trip-naver/link/combined-dex
+            ${{ runner.temp }}/trip-naver/link/class-address-map.json
+            evidence/link.json
+          key: trip-naver-dex-v2-8920fa56-4985a391-a660a80f-${{ hashFiles('trip-naver-ci/*.py') }}
+          fail-on-cache-miss: true
+      - name: Download exact originals and obtain resource inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Trip.com_+Book+Flights.+Hotels_8.61.2_APKPure.xapk' --output trip.xapk
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'NAVER+Maps.+Navigation_6.13.1.2_APKPure.xapk' --output naver.xapk
+          echo '8920fa56c174a17eb365db40846ad2244d32f643659c5774aedb4b5cc5c75a0f  trip.xapk' | sha256sum -c -
+          echo '4985a3914c54f11133c3ee29ce1f6cd8d10e5be49d0733439e601430dd4d0637  naver.xapk' | sha256sum -c -
+      - name: Reconstruct each original split set independently
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          mkdir -p resource-rebuild
+          curl -fLsS --retry 3 https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar -o apkeditor.jar
+          sha256sum apkeditor.jar
+          for module in trip naver; do
+            java -Xmx4g -jar apkeditor.jar m -i "$module.xapk" -o "resource-rebuild/$module-merged.apk"
+            test -s "resource-rebuild/$module-merged.apk"
+          done
+      - name: Verify resource identities and file preservation
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, zipfile, io, json, hashlib, collections, runpy, sys, subprocess
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
+          # Reuse the established binary ARSC identity parser without changing its source or DEX cache key.
+          sys.argv=['trip-naver-ci/prepare_inputs.py',str(root)]
+          ns=runpy.run_path('trip-naver-ci/prepare_inputs.py')
+          entries=ns['entries']
+          out=root/'resource-rebuild'
+          r={}
+          for module in ('trip','naver'):
+              ids={}; paths=collections.defaultdict(set); dex={}; split_count=0
+              with zipfile.ZipFile(root/(module+'.xapk')) as z:
+                  for name in z.namelist():
+                      if not name.endswith('.apk'): continue
+                      split_count+=1
+                      with zipfile.ZipFile(io.BytesIO(z.read(name))) as a:
+                          if 'resources.arsc' in a.namelist():
+                              for k,v in entries(a.read('resources.arsc')).items():
+                                  assert ids.get(k,v)==v
+                                  ids[k]=v
+                          for f in a.infolist():
+                              if not f.is_dir() and f.filename.startswith(('res/','assets/','lib/')):
+                                  paths[f.filename].add(hashlib.sha256(a.read(f)).hexdigest())
+              merged=out/(module+'-merged.apk')
+              with zipfile.ZipFile(merged) as a:
+                  actual=entries(a.read('resources.arsc'))
+                  files=set(a.namelist())
+                  missing=set(paths)-files
+                  changed=[p for p in paths.keys()&files if hashlib.sha256(a.read(p)).hexdigest() not in paths[p]]
+                  missing_ids={k:v for k,v in ids.items() if actual.get(k)!=v}
+                  extra_ids={k:v for k,v in actual.items() if ids.get(k)!=v}
+                  all_conflicts=sorted(p for p,v in paths.items() if len(v)>1)
+                  r[module]={'split_count':split_count,'original_resource_ids':len(ids),'merged_resource_ids':len(actual),'missing_or_changed_ids':len(missing_ids),'extra_or_changed_ids':len(extra_ids),'original_unique_paths':len(paths),'missing_paths':len(missing),'changed_paths':len(changed),'original_conflicting_paths':len(all_conflicts),'missing_path_examples':sorted(missing)[:20],'changed_path_examples':sorted(changed)[:20],'merged_sha256':ns['sha'](merged)}
+              aapt=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0/aapt2'
+              with (out/(module+'-resources.txt')).open('wb') as f: subprocess.run([str(aapt),'dump','resources',str(merged)],stdout=f,check=True)
+              with (out/(module+'-manifest.txt')).open('wb') as f: subprocess.run([str(aapt),'dump','xmltree',str(merged),'--file','AndroidManifest.xml'],stdout=f,check=True)
+              print(module,json.dumps(r[module],ensure_ascii=True),flush=True)
+          r['scope']='Independent split reconstruction for offline analysis only; not the combined APK.'
+          r['combined_resource_table']=False
+          r['apk_installed']=False
+          (out/'report.json').write_text(json.dumps(r,indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Independent split reconstruction\n\n```json\n'+json.dumps(r,indent=2)+'\n```\n')
+          assert sum(r[m]['original_resource_ids'] for m in ('trip','naver'))==152395
+          assert all(r[m]['missing_or_changed_ids']==0 and r[m]['extra_or_changed_ids']==0 for m in ('trip','naver')), 'Resource identity mismatch'
+          assert all(r[m]['missing_paths']==0 for m in ('trip','naver')), 'Some original paths not preserved'
+          print('SPLIT_RESOURCE_IDENTITIES_VERIFIED')
+          PY
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/trip-naver/resource-rebuild
+          key: trip-naver-resource-splits-v1-8920fa56-4985a391-${{ hashFiles('.github/workflows/trip-naver-resource-rebuild.yml') }}
