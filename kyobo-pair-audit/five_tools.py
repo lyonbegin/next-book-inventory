@@ -1,4 +1,4 @@
-import sys, pathlib, json, re, zipfile, subprocess, os, hashlib, collections, concurrent.futures, time
+import sys, pathlib, json, re, zipfile, subprocess, os, hashlib, collections, time
 root=pathlib.Path(sys.argv[1]); ev=pathlib.Path(sys.argv[2]); ev.mkdir(exist_ok=True,parents=True)
 apk=root/'candidate.apk'; tools=root/'audit-tools'; tools.mkdir(exist_ok=True); bt=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
 def run(args, log, timeout=300, env=None):
@@ -73,14 +73,12 @@ def diffoscope():
     rc=run(['diffoscope','--exclude-directory-metadata','yes','--text',ev/'diffoscope.txt',prev,cur],'diffoscope.log',300)
     return {'status':'completed' if rc in (0,1) else 'failed','exit':rc,'comparison':'previous compiled 8 DEX vs 8 final packaged DEX; NOT original APKs','identical':rc==0,'log_tail':tail('diffoscope.log',5)}
 funcs={'AAPT2':aapt,'Androguard':andro,'Apktool':apktool,'JADX':jadx,'Diffoscope':diffoscope}
-results={}
-def execute(name,fn):
-    try:return name,fn()
-    except Exception as e:return name,{'status':'failed','error':str(e)}
-with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-    for f in concurrent.futures.as_completed([pool.submit(execute,k,v) for k,v in funcs.items()]):
-        k,v=f.result();results[k]=v
-        print('TOOL_RESULT '+k+' '+json.dumps(v,ensure_ascii=True),flush=True)
-report={'apk_sha256':hashlib.sha256(apk.read_bytes()).hexdigest(),'tools':results,'original_apk_comparison':'not performed: original bytes unavailable in this runner; only cached compiled DEX comparison','emulator_started':False}
-(ev/'five-tool-report.json').write_text(json.dumps(report,indent=2))
-print('FIVE_TOOL_STATUS '+json.dumps({k:v['status'] for k,v in results.items()}),flush=True)
+stage=sys.argv[3]
+if stage not in funcs:raise ValueError('Select a single named tool')
+try:
+    result=funcs[stage]()
+except Exception as e:
+    result={'status':'failed','error':str(e)}
+(ev/(stage.lower()+'-stage.json')).write_text(json.dumps(result,indent=2,ensure_ascii=True))
+print('TOOL_RESULT '+stage+' '+json.dumps(result,ensure_ascii=True),flush=True)
+if result.get('status')!='completed':sys.exit(1)
