@@ -18,12 +18,16 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
           echo "KVM_READY"
+      - name: Configure Android command-line tools
+        uses: android-actions/setup-android@v3
       - name: Prepare Android SDK and emulator
         run: |
           set -euo pipefail
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           echo "$sdk/emulator" >> "$GITHUB_PATH"
+          command -v sdkmanager
+          command -v avdmanager
           sdkmanager "platform-tools" "emulator" "platforms;android-34" "system-images;android-34;google_apis;x86_64"
           echo no | avdmanager create avd --force -n airbnb_zaritalk_qa -k "system-images;android-34;google_apis;x86_64"
       - name: Boot emulator and verify ADB
