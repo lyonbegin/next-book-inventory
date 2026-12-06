@@ -26,6 +26,11 @@ jobs:
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
           test "$(df -Pm / | awk 'NR==2 {print $4}')" -ge 10000
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)"
+          test -x "$sdk_bin"
+          export PATH="$(dirname "$sdk_bin"):$sdk_root/platform-tools:$sdk_root/emulator:$PATH"
+          printf '%s\n' "$(dirname "$sdk_bin")" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           sdkmanager --install 'system-images;android-34;google_apis_playstore;x86_64' >/dev/null
           echo no | avdmanager create avd --force -n pq-play --package 'system-images;android-34;google_apis_playstore;x86_64' --device pixel_2
           nohup emulator -avd pq-play -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048 >"$RUNNER_TEMP/pq-emulator.log" 2>&1 </dev/null &
