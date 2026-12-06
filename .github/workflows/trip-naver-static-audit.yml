@@ -1,8 +1,8 @@
-name: Trip Naver independent static audit
+name: Trip Naver sequential static audit
 on:
   push:
     branches: [feature/trip-naver-original-integration-20261207]
-    paths: ['.github/workflows/trip-naver-static-audit.yml']
+    paths: ['trip-naver-ci/audit-request.txt']
   workflow_dispatch:
 permissions:
   contents: read
@@ -100,50 +100,75 @@ jobs:
           s=json.dumps(result,indent=2)
           print(s)
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Androguard DEX audit\n\n```json\n'+s+'\n```\n')
+          mismatches={k:v for k,v in totals.items() if (k.endswith('_missing') or k.endswith('_extra')) and v}
+          if mismatches: raise SystemExit('Androguard declaration/ID differences: '+json.dumps(mismatches))
+          print('STAGE_1_ANDROGUARD_PASSED',flush=True)
           PY
-      - name: Install JADX Apktool and Diffoscope
-        if: always()
+      - name: Stage 2 - JADX linked DEX pilot
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/trip-naver"
           curl -fLsS --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o jadx.zip
           unzip -q jadx.zip -d jadx
+          jadx/bin/jadx --version
+          cd "$GITHUB_WORKSPACE"
+          python - <<'PY'
+          import os,pathlib,subprocess,zipfile,json
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
+          report=json.loads(pathlib.Path('evidence/link.json').read_text())
+          for module in ('trip','naver'):
+              with zipfile.ZipFile(root/(module+'-base.apk')) as z:
+                  g=min((g for g in report['groups'] if g['module']==module),key=lambda g:z.getinfo(g['source_dex']).file_size)
+                  (root/(module+'-sample.dex')).write_bytes(z.read(g['source_dex']))
+              linked=root/'link/combined-dex'/g['output_dex']
+              (root/(module+'-sample-linked.txt')).write_text(str(linked))
+              subprocess.run([str(root/'jadx/bin/jadx'),'-j','2','-d',str(root/(module+'-java')),str(linked)],timeout=300,check=True)
+              print('JADX_PILOT',module,g['source_dex'],flush=True)
+          print('STAGE_2_JADX_PILOT_PASSED')
+          PY
+      - name: Stage 3 - Apktool original base resource pilot
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
           curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o apktool.jar
+          java -jar apktool.jar --version
+          for module in trip naver; do
+            timeout 300 java -Xmx2500m -jar apktool.jar d -s -f "$module-base.apk" -o "$module-decoded"
+            test -s "$module-decoded/AndroidManifest.xml"
+            echo "APKTOOL_BASE_PILOT $module"
+          done
+          echo STAGE_3_APKTOOL_PILOT_PASSED
+      - name: Stage 4 - AAPT2 original base resource pilot
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          "$aapt" version
+          for module in trip naver; do
+            timeout 180 "$aapt" dump resources "$module-base.apk" > "$module-aapt-resources.txt"
+            test -s "$module-aapt-resources.txt"
+            echo "AAPT2_BASE_PILOT $module"
+          done
+          echo STAGE_4_AAPT2_PILOT_PASSED
+      - name: Stage 5 - Diffoscope linked DEX pilot and difference gate
+        run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends diffoscope-minimal
-          jadx/bin/jadx --version
-          java -jar apktool.jar --version
           diffoscope --version
-          "$ANDROID_HOME/build-tools/35.0.0/aapt2" version
-      - name: Pilot resource decoding and DEX comparison
-        if: always()
-        run: |
-          python - <<'PY'
-          import os,pathlib,subprocess,zipfile,json,shutil
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
-          aapt=str(pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0/aapt2')
-          report=json.loads(pathlib.Path('evidence/link.json').read_text())
-          results=[]
-          def run(label,cmd,timeout,accepted=(0,)):
-              p=root/(label+'.log')
-              try:
-                  with p.open('wb') as f:
-                      r=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT,timeout=timeout)
-                  item={'test':label,'exit':r.returncode,'passed':r.returncode in accepted,'log_bytes':p.stat().st_size}
-              except (subprocess.TimeoutExpired,OSError) as e: item={'test':label,'passed':False,'error':type(e).__name__}
-              results.append(item);print(json.dumps(item),flush=True)
-          for module,base in [('trip','ctrip.english.apk'),('naver','com.nhn.android.nmap.apk')]:
-              apk=root/(module+'-base.apk')
-              if not apk.exists():
-                  with zipfile.ZipFile(root/(module+'.xapk')) as x,x.open(base) as src,apk.open('wb') as dst:shutil.copyfileobj(src,dst)
-              run(module+'-aapt-resources',[aapt,'dump','resources',str(apk)],180)
-              run(module+'-apktool',['java','-Xmx2500m','-jar',str(root/'apktool.jar'),'d','-s','-f',str(apk),'-o',str(root/(module+'-decoded'))],300)
-              with zipfile.ZipFile(apk) as z:
-                  g=min((g for g in report['groups'] if g['module']==module),key=lambda g:z.getinfo(g['source_dex']).file_size)
-                  raw=root/(module+'-sample.dex');raw.write_bytes(z.read(g['source_dex']))
-              linked=root/'link/combined-dex'/g['output_dex']
-              run(module+'-jadx',[str(root/'jadx/bin/jadx'),'-j','2','-d',str(root/(module+'-java')),str(linked)],300)
-              run(module+'-diffoscope',['diffoscope','--max-report-size','100000','--text',str(root/(module+'-diff.txt')),str(raw),str(linked)],180,(0,1))
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Tool pilot (base APKs and one DEX per app)\n\n```json\n'+json.dumps(results,indent=2)+'\n```\n')
-          if not all(r['passed'] for r in results): raise SystemExit('One or more pilot tools failed; inspect summary')
-          PY
+          cd "$RUNNER_TEMP/trip-naver"
+          differences=0
+          for module in trip naver; do
+            linked="$(cat "$module-sample-linked.txt")"
+            rc=0
+            timeout 180 diffoscope --max-report-size 100000 --text "$module-diff.txt" "$module-sample.dex" "$linked" || rc=$?
+            echo "DIFFOSCOPE_PILOT $module exit=$rc"
+            case "$rc" in
+              0) ;;
+              1) differences=$((differences+1));;
+              *) exit "$rc";;
+            esac
+          done
+          printf '## Sequential audit scope\nAndroguard: all 51 DEX declaration/ID tables. JADX/Diffoscope: one DEX per original. Apktool/AAPT2: original base APKs only. No combined APK or runtime validation.\nDiffoscope differing samples: %s (require review, not automatically accepted).\n' "$differences" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$differences" -ne 0 ]; then echo 'REVIEW_REQUIRED: binary differences have not been classified'; exit 1; fi
+          echo STAGE_5_DIFFOSCOPE_PILOT_PASSED
