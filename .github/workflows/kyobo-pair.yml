@@ -1,0 +1,50 @@
+name: Kyobo pair private original DEX roundtrip
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-pair.yml', 'kyobo-pair-ci/**']
+permissions:
+  contents: read
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Transfer exact originals and verify SHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kyobo-pair/tools" evidence
+          cd "$RUNNER_TEMP/kyobo-pair"
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-d9e4-8209-b10c-1360a1618fa5/raw?se=2026-12-06T14%3A45%3A00Z&sp=r&sv=2026-06-06&sr=b&scid=23d8e668-2fca-57e5-924f-73e752a664e4&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T23%3A31%3A03Z&ske=2026-12-06T23%3A31%3A03Z&sks=b&skv=2026-06-06&sig=EqhId9Q2vIsamRsF%2BYJb%2B3akgS7bqgQgfTlGlbpP5vs%3D' -o store.apk
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-d81c-8209-9e80-087ec7e8bcf1/raw?se=2026-12-06T14%3A45%3A30Z&sp=r&sv=2026-06-06&sr=b&scid=a8e043e9-f821-5d90-a7ec-56aaa4323874&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T02%3A09%3A30Z&ske=2026-12-07T02%3A09%3A30Z&sks=b&skv=2026-06-06&sig=AUEdwkzQGmnKY1Efdvrjb74b8IArCK%2BDe7Pwfngl9Gk%3D' -o ebook.apk
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
+          echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook.apk' | sha256sum -c -
+          sha256sum store.apk ebook.apk > "$GITHUB_WORKSPACE/evidence/originals.sha256"
+      - name: Install pinned Smali tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-pair/tools"
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fLsS --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  baksmali.jar' | sha256sum -c -
+          echo '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  smali.jar' | sha256sum -c -
+          java -jar baksmali.jar --version
+          java -jar smali.jar --version
+      - name: Disassemble and reassemble all eight original DEX files
+        shell: bash
+        run: python3 kyobo-pair-ci/roundtrip.py "$RUNNER_TEMP/kyobo-pair" evidence/roundtrip.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-pair-verification
+          path: evidence/
+      - name: Remove temporary original and intermediate files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/kyobo-pair"
