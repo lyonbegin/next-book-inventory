@@ -3,6 +3,9 @@ on:
   push:
     branches: [feature/tradingview-kiwoom-original-integration-20261207]
     paths: ['tradingview-kiwoom-ci/**','.github/workflows/tradingview-kiwoom.yml']
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -192,16 +195,6 @@ jobs:
             cat evidence/packaging-input-audit.json >> "$GITHUB_STEP_SUMMARY"
             printf '\n\x60\x60\x60\n' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Dump original resource tables with AAPT2
-        run: |
-          set -euo pipefail
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          "$bt/aapt2" version
-          for name in TradingView.apk default.apk S.apk; do
-            "$bt/aapt2" dump resources "$RUNNER_TEMP/tv-kiwoom-audit/$name" > "$RUNNER_TEMP/$name.resources.txt"
-            printf 'AAPT2_RESOURCE_DUMP %s lines=%s sha256=%s\n' "$name" "$(wc -l < "$RUNNER_TEMP/$name.resources.txt")" "$(sha256sum "$RUNNER_TEMP/$name.resources.txt" | cut -d' ' -f1)"
-          done
       - uses: actions/cache/restore@v4
         id: dex-audit-cache
         with:
@@ -281,6 +274,16 @@ jobs:
               s.write('\n### Androguard DEX symbol audit (not runtime verification)\n\x60\x60\x60json\n'+json.dumps(dict(totals),indent=2)+'\n\x60\x60\x60\n')
           PY
 
+      - name: Dump original resource tables with AAPT2
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$bt/aapt2" version
+          for name in TradingView.apk default.apk S.apk; do
+            "$bt/aapt2" dump resources "$RUNNER_TEMP/tv-kiwoom-audit/$name" > "$RUNNER_TEMP/$name.resources.txt"
+            printf 'AAPT2_RESOURCE_DUMP %s lines=%s sha256=%s\n' "$name" "$(wc -l < "$RUNNER_TEMP/$name.resources.txt")" "$(sha256sum "$RUNNER_TEMP/$name.resources.txt" | cut -d' ' -f1)"
+          done
       - name: Plan base resource and asset address inventory without modifying originals
         run: |
           python3 - <<'PY'
@@ -325,8 +328,8 @@ jobs:
           PY
 
   emulator-original-baseline:
-    needs: preflight
-    if: needs.preflight.outputs.ready == 'true'
+    needs: packaging-input-audit
+    if: needs.packaging-input-audit.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
