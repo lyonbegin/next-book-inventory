@@ -1,0 +1,248 @@
+name: Airbnb Zaritalk independent static audit
+on:
+  push:
+    branches: [feature/airbnb-zaritalk-original-integration-20261207]
+    paths: ['.github/workflows/airbnb-zaritalk-static-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  dex-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache/restore@v4
+        id: dex
+        with:
+          path: |
+            ${{ runner.temp }}/airbnb-zaritalk/link/combined-dex
+            ${{ runner.temp }}/airbnb-zaritalk/link/class-address-map.json
+            evidence/link.json
+          key: airbnb-zaritalk-base-dex-v1-955ff999-ad8ccb82-${{ hashFiles('airbnb-zaritalk-ci/*.py') }}
+          fail-on-cache-miss: true
+      - name: Download and verify original APK inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/airbnb-zaritalk" audit
+          cd "$RUNNER_TEMP/airbnb-zaritalk"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern default.apk --output airbnb.apk
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output zaritalk.apk
+          cd "$GITHUB_WORKSPACE"
+          python airbnb-zaritalk-ci/prepare_inputs.py "$RUNNER_TEMP/airbnb-zaritalk"
+      - name: Install independent DEX parser
+        run: python -m pip install 'androguard==4.1.3'
+      - name: Compare DEX class and member identities and reference tables
+        run: |
+          python - <<'PY'
+          import gc,hashlib,json,os,pathlib,re,zipfile
+          from androguard.core.dex import DEX
+          from loguru import logger
+          logger.remove()
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'airbnb-zaritalk'
+          link=json.loads(pathlib.Path('evidence/link.json').read_text())
+          mapping=json.loads((root/'link/class-address-map.json').read_text())
+          assert len(mapping)==9746 and len(set(mapping.values()))==len(mapping)
+          platform={x for x in mapping if x.startswith('Landroid/') and not x.startswith('Landroid/support/')}
+          pattern=re.compile(r'L[^;\s]+;')
+          def normalize(s,rename):
+              return pattern.sub(lambda m:rename.get(m.group(),m.group()),s)
+          def sig(m):
+              return (m.get_class_name(),m.get_name(),m.get_descriptor().replace(' ',''))
+          def snapshot(data,decl,refs):
+              d=DEX(data)
+              out={'classes':set(),'method_defs':set(),'field_defs':set(),'method_ids':set(),'field_ids':set()}
+              def trans(v,owner_map,type_map):
+                  return (owner_map.get(v[0],v[0]),v[1],normalize(v[2],type_map))
+              for c in d.get_classes():
+                  owner=c.get_name()
+                  out['classes'].add(decl.get(owner,owner))
+                  for m in c.get_methods():
+                      out['method_defs'].add(trans(sig(m),decl,refs))
+                  for f in c.get_fields():
+                      out['field_defs'].add(trans(sig(f),decl,refs))
+              for kind,items in [('method_ids',d.get_methods()),('field_ids',d.get_fields())]:
+                  out[kind]={trans(sig(m),refs,refs) for m in items}
+              del d
+              gc.collect()
+              return out
+          results=[]
+          seen=set()
+          for g in link['groups']:
+              module=g['module']
+              with zipfile.ZipFile(root/(module+'.apk')) as z:
+                  original=z.read(g['source_dex'])
+              target=root/'link/combined-dex'/g['output_dex']
+              actual=target.read_bytes()
+              assert hashlib.sha256(actual).hexdigest()==g['output_sha256']
+              decl=mapping if module=='zaritalk' else {}
+              refs={k:v for k,v in decl.items() if k not in platform}
+              before=snapshot(original,decl,refs)
+              after=snapshot(actual,{}, {})
+              row={'module':module,'original':g['source_dex'],'candidate':g['output_dex'],'checks':{}}
+              for kind in before:
+                  missing=before[kind]-after[kind]; extra=after[kind]-before[kind]
+                  row['checks'][kind]={'expected':len(before[kind]),'actual':len(after[kind]),'missing':len(missing),'unexpected':len(extra),'missing_sample':sorted(missing)[:100],'unexpected_sample':sorted(extra)[:100]}
+              row['duplicate_classes']=len(seen&after['classes'])
+              seen.update(after['classes'])
+              results.append(row)
+              pathlib.Path('audit/dex-address-audit.json').write_text(json.dumps({'groups':results,'unique_classes':len(seen),'scope':'DEX identity and reference ID tables; not call-site xrefs or runtime resolution'},indent=2))
+              print('AUDITED',module,g['source_dex'],json.dumps({k:{a:v[a] for a in ('expected','actual','missing','unexpected')} for k,v in row['checks'].items()}),flush=True)
+              del before,after,original,actual
+              gc.collect()
+          assert len(results)==27 and len(seen)==202715 and not any(r['duplicate_classes'] for r in results)
+          # Reference table differences are retained for diagnosis, including framework stub ownership.
+          bad=[r for r in results if any(r['checks'][k]['missing'] or r['checks'][k]['unexpected'] for k in ('classes','method_defs','field_defs','method_ids','field_ids'))]
+          print('DEX_ADDRESS_AUDIT_MISMATCH_GROUPS',len(bad))
+          if bad:
+              raise SystemExit('DEX identity/reference differences require review before installation')
+          print('DEX_ADDRESS_AUDIT_PASS')
+          PY
+      - name: Preserve private audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airbnb-zaritalk-dex-address-audit
+          path: audit/
+          retention-days: 7
+          if-no-files-found: warn
+  resource-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download and verify original APK inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/airbnb-zaritalk" audit
+          cd "$RUNNER_TEMP/airbnb-zaritalk"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern default.apk --output airbnb.apk
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output zaritalk.apk
+          cd "$GITHUB_WORKSPACE"
+          python3 airbnb-zaritalk-ci/prepare_inputs.py "$RUNNER_TEMP/airbnb-zaritalk"
+      - name: AAPT2 original resource and manifest dumps
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ ! -x "$sdk/build-tools/35.0.0/aapt2" ]; then
+            sdkmanager "build-tools;35.0.0"
+          fi
+          aapt="$sdk/build-tools/35.0.0/aapt2"
+          "$aapt" version
+          for app in airbnb zaritalk; do
+            apk="$RUNNER_TEMP/airbnb-zaritalk/$app.apk"
+            "$aapt" dump resources "$apk" > "audit/$app-resources.txt"
+            "$aapt" dump xmltree "$apk" --file AndroidManifest.xml > "audit/$app-manifest.txt"
+            "$aapt" dump configurations "$apk" > "audit/$app-configurations.txt"
+            echo "AAPT2_ORIGINAL_DUMP $app $(wc -l < "audit/$app-resources.txt")"
+          done
+      - name: Apktool original resource decoding
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/airbnb-zaritalk"
+          curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$dir/apktool.jar"
+          java -jar "$dir/apktool.jar" --version
+          failed=0
+          for app in airbnb zaritalk; do
+            if java -Xmx3g -jar "$dir/apktool.jar" d -s -f "$dir/$app.apk" -o "$dir/$app-decoded" > "audit/$app-apktool.log" 2>&1; then
+              count=$(find "$dir/$app-decoded" -type f -name '*.xml' | wc -l)
+              echo "APKTOOL_XML $app $count" | tee -a audit/apktool-summary.txt
+            else
+              echo "APKTOOL_DECODE_FAILED $app" | tee -a audit/apktool-summary.txt
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: JADX targeted application initialization decompilation
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/airbnb-zaritalk"
+          curl -fLsS --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o "$dir/jadx.zip"
+          unzip -q "$dir/jadx.zip" -d "$dir/jadx"
+          chmod +x "$dir/jadx/bin/jadx"
+          "$dir/jadx/bin/jadx" --version
+          failed=0
+          for spec in 'airbnb:com.airbnb.android.ApplicationProxy' 'zaritalk:com.callbus.zaritalk.MainApplication'; do
+            app="${spec%%:*}"; cls="${spec#*:}"
+            if timeout 600 "$dir/jadx/bin/jadx" --no-res --threads-count 2 --single-class "$cls" --single-class-output "$dir/$app-application.java" "$dir/$app.apk" > "audit/$app-jadx.log" 2>&1 && test -s "$dir/$app-application.java"; then
+              echo "JADX_APPLICATION $app $(wc -l < "$dir/$app-application.java")" | tee -a audit/jadx-summary.txt
+            else
+              echo "JADX_APPLICATION_FAILED $app" | tee -a audit/jadx-summary.txt
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Record missing split and final APK prerequisites
+        if: always()
+        run: |
+          printf '%s\n' 'scope=original base APKs only' 'required ABI and density split inputs not verified' 'merged resources and manifest not built' 'final APK audit and installation NOT RUN' > audit/scope.txt
+          cat audit/scope.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve private audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airbnb-zaritalk-resource-audit
+          path: audit/
+          retention-days: 7
+          if-no-files-found: warn
+  diffoscope-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/airbnb-zaritalk/link/combined-dex
+            ${{ runner.temp }}/airbnb-zaritalk/link/class-address-map.json
+            evidence/link.json
+          key: airbnb-zaritalk-base-dex-v1-955ff999-ad8ccb82-${{ hashFiles('airbnb-zaritalk-ci/*.py') }}
+          fail-on-cache-miss: true
+      - name: Download and verify original APK inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/airbnb-zaritalk" audit
+          cd "$RUNNER_TEMP/airbnb-zaritalk"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern default.apk --output airbnb.apk
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output zaritalk.apk
+          cd "$GITHUB_WORKSPACE"
+          python3 airbnb-zaritalk-ci/prepare_inputs.py "$RUNNER_TEMP/airbnb-zaritalk"
+      - name: Install Diffoscope and compare one DEX per original
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends diffoscope-minimal
+          diffoscope --version
+          dir="$RUNNER_TEMP/airbnb-zaritalk"
+          for spec in 'airbnb:classes14.dex:classes14.dex' 'zaritalk:classes5.dex:classes19.dex'; do
+            IFS=: read -r app source target <<< "$spec"
+            unzip -p "$dir/$app.apk" "$source" > "$dir/$app-original.dex"
+            rc=0
+            timeout 180 diffoscope --text "audit/$app-dex-diff.txt" --max-text-report-size 2097152 "$dir/$app-original.dex" "$dir/link/combined-dex/$target" || rc=$?
+            echo "DIFFOSCOPE_SMOKE $app exit=$rc" | tee -a audit/diffoscope-summary.txt
+            if [ "$rc" -gt 1 ]; then exit "$rc"; fi
+          done
+          echo 'Scope: two DEX pairs; differences expected; not a complete APK comparison.' >> audit/diffoscope-summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: airbnb-zaritalk-diffoscope-smoke
+          path: audit/
+          retention-days: 7
+          if-no-files-found: warn
