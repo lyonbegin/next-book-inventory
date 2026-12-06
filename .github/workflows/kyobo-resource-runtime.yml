@@ -1,0 +1,81 @@
+name: Kyobo merged resource table runtime validation
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-resource-runtime.yml', 'kyobo-resource-ci/**']
+permissions:
+  contents: read
+jobs:
+  validate-resources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Obtain exact merged resource payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kyobo-resource" evidence
+          cd "$RUNNER_TEMP/kyobo-resource"
+          curl -fLsS --retry 2 --max-time 300 'https://sdmntprjapaneast.oaiusercontent.com/files/00000000-a650-8209-a54f-7bf15ef12482/raw?se=2026-12-06T15%3A04%3A38Z&sp=r&sv=2026-06-06&sr=b&scid=91b6613c-683d-5d1c-a946-7483de8b250c&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T01%3A33%3A29Z&ske=2026-12-07T01%3A33%3A29Z&sks=b&skv=2026-06-06&sig=fRRQdINS0/QYvc%2BdvGtEy%2BBl5Lr7fBuNJUxZVQU5oVI%3D' -o input.zip
+          echo '1e0c3466642784e0281b8544d0fc4a714e6f3b120bbca19f9da69f87b50918ba  input.zip' | sha256sum -c -
+      - name: Compile disposable resource validation APK with exact merged ARSC and resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-resource"
+          SDK="$ANDROID_HOME/platforms/android-35/android.jar"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p classes dex
+          cat > AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.hitel.kyoboresourceprobe"><uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/><application android:label="Resource validation only" android:theme="@android:style/Theme.Material.Light.NoActionBar"><activity android:name=".Probe" android:exported="true"/></application></manifest>
+          XML
+          javac --release 8 -cp "$SDK" -d classes "$GITHUB_WORKSPACE/kyobo-resource-ci/Probe.java"
+          "$BT/d8" --lib "$SDK" --min-api 23 --output dex classes/kr/hitel/kyoboresourceprobe/Probe.class
+          "$BT/aapt2" link -I "$SDK" --manifest AndroidManifest.xml -o shell.apk
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('shell.apk') as shell, zipfile.ZipFile('input.zip') as src, zipfile.ZipFile('unsigned.apk','w') as out:
+              out.writestr('AndroidManifest.xml',shell.read('AndroidManifest.xml'))
+              out.write('dex/classes.dex','classes.dex')
+              for n in src.namelist():
+                  dst='assets/resource-index.tsv' if n=='resource-index.tsv' else n
+                  out.writestr(dst,src.read(n),compress_type=zipfile.ZIP_STORED if n=='resources.arsc' else zipfile.ZIP_DEFLATED)
+          PY
+          "$BT/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore probe.jks -storepass android -keypass android -alias probe -dname 'CN=Resource QA' -keyalg RSA -keysize 2048 -validity 7
+          "$BT/apksigner" sign --ks probe.jks --ks-pass pass:android --key-pass pass:android --out probe.apk aligned.apk
+          "$BT/apksigner" verify probe.apk
+          "$BT/aapt2" dump resources probe.apk > "$GITHUB_WORKSPACE/evidence/resources.txt"
+          wc -l "$GITHUB_WORKSPACE/evidence/resources.txt"
+      - name: Enable verified KVM configuration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Verify all original resource names on Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 4096
+          script: bash kyobo-resource-ci/test.sh
+      - name: Record results and remove temporary original resource data
+        if: always()
+        run: |
+          for f in evidence/boot.txt evidence/abi.txt evidence/install.txt evidence/launch.txt evidence/runtime.txt; do
+            if test -f "$f"; then cat "$f"; fi
+          done
+          rm -rf "$RUNNER_TEMP/kyobo-resource"
