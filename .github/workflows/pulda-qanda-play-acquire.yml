@@ -31,15 +31,26 @@ jobs:
           test -x "$sdk_bin"
           export PATH="$(dirname "$sdk_bin"):$sdk_root/platform-tools:$sdk_root/emulator:$PATH"
           printf '%s\n' "$(dirname "$sdk_bin")" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
-          sdkmanager --install 'system-images;android-34;google_apis_playstore;x86_64' >/dev/null
+          sdkmanager --install platform-tools 'platforms;android-34' >/dev/null
+          sdkmanager --install emulator --channel=0 >/dev/null
+          sdkmanager --install 'system-images;android-34;google_apis_playstore;x86_64' --channel=0 >/dev/null
           echo no | avdmanager create avd --force -n pq-play --package 'system-images;android-34;google_apis_playstore;x86_64' --device pixel_2
-          nohup emulator -avd pq-play -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048 >"$RUNNER_TEMP/pq-emulator.log" 2>&1 </dev/null &
-          timeout 240 adb wait-for-device
-          for i in $(seq 1 120); do
-            if test "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then break; fi
+          avd_home="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+          printf '\nhw.cpu.ncore=2\ndisk.dataPartition.size=2048M\n' >> "$avd_home/pq-play.avd/config.ini"
+          emulator -version
+          emulator -accel-check
+          log="$RUNNER_TEMP/pq-emulator.log"
+          adb start-server
+          nohup "$sdk_root/emulator/emulator" -port 5554 -avd pq-play -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048 >"$log" 2>&1 </dev/null &
+          emu_pid=$!
+          booted=0
+          for i in $(seq 1 150); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then echo EMULATOR_PROCESS_EXITED; tail -100 "$log"; exit 1; fi
+            if test "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then booted=1; break; fi
+            if (( i % 15 == 0 )); then adb devices -l; tail -8 "$log"; fi
             sleep 2
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          if test "$booted" != 1; then echo EMULATOR_BOOT_TIMEOUT; adb devices -l; tail -100 "$log"; exit 1; fi
           adb shell pm path com.android.vending
           adb shell getprop ro.product.cpu.abilist
           adb shell input keyevent 82
