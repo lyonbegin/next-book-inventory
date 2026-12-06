@@ -135,6 +135,8 @@ jobs:
           adb version
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" version
           test -x "$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1
           emulator -version
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
