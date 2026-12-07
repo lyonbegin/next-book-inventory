@@ -90,7 +90,14 @@ jobs:
               a=attr(doc.element,android,'requiredSplitTypes')
               if a is not None:original_required.update(x.strip() for x in a.value.split(',') if x.strip())
           assert original_required=={'base__abi','base__density'},original_required
-          doc=pb.XmlNode.FromString((package/'manifest-candidate.pb').read_bytes())
+          # Recover the exact compiled merged manifest from the verified cached APK.
+          # Earlier cache glob did not include manifest-candidate.pb.
+          recovered=root/'tv-recovered-manifest.proto.apk'
+          aapt=str(pathlib.Path(os.environ['BT'])/'aapt2')
+          subprocess.run([aapt,'convert','--output-format','proto','-o',str(recovered),str(src)],check=True)
+          with zipfile.ZipFile(recovered) as z:
+              doc=pb.XmlNode.FromString(z.read('AndroidManifest.xml'))
+          recovered.unlink()
           identity=attr(doc.element,'','package')
           assert identity is not None
           update_string(identity,qa)
