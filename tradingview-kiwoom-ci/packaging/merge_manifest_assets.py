@@ -1,7 +1,7 @@
 """Build a component/asset-preserving static packaging intermediate.
 Keep required split declarations and original security settings. Do not claim runnable.
 """
-import collections,copy,hashlib,json,os,pathlib,re,sys,zipfile
+import collections,copy,hashlib,json,os,pathlib,re,struct,sys,zipfile
 from frameworks.base.tools.aapt2 import Resources_pb2 as pb
 root=pathlib.Path(sys.argv[1])
 res=root/'tv-resource-merged'
@@ -78,14 +78,31 @@ for module,name,pkgid in specs:
     count=collections.Counter(n.element.name for n in elements(app))
     stats.append({'module':module,'package':package,'application':get(app,'name'),'components':{k:count[k] for k in sorted(component_tags)},'root_elements':dict(collections.Counter(n.element.name for n in elements(e)))})
     manifests.append((module,doc,app,package))
+# Preserve each relocated source manifest before mutating the primary.
+for mod,doc,_,_ in manifests:
+    (out/(mod+'.relocated-manifest.pb')).write_bytes(doc.SerializeToString())
 # Use primary root and app. All secondary application attributes are tracked, not silently overwritten.
 module,main,app,package=manifests[0]
 conflicts=[]
 def record(kind,**fields):
     conflicts.append({'kind':kind,**fields})
+def canonical_value(a):
+    # Source position, lexical spelling and attribute order are not runtime semantics.
+    if a.HasField('compiled_item'):
+        item=type(a.compiled_item)()
+        item.CopyFrom(a.compiled_item)
+        clean_source(item)
+        return ('typed',item.SerializeToString(deterministic=True))
+    return ('raw',a.value)
+def canonical_attribute(a):
+    return (a.namespace_uri,a.name,a.resource_id,canonical_value(a))
 def semantic(n):
-    c=pb.XmlNode();c.CopyFrom(n);clean_source(c)
-    return c.SerializeToString(deterministic=True)
+    if not n.HasField('element'):
+        return ('text',n.text)
+    e=n.element
+    return ('element',e.namespace_uri,e.name,
+            tuple(sorted(canonical_attribute(a) for a in e.attribute)),
+            tuple(semantic(child) for child in e.child))
 def keyed(n):
     e=n.element
     tag=e.name
@@ -115,20 +132,18 @@ for mod,doc,secondary,oldpkg in manifests[1:]:
         if current is None:
             # Global application attribute changes need explicit compatibility review.
             record('secondary_application_attribute',module=mod,name=a.name,value=a.value)
-        elif current.SerializeToString()!=a.SerializeToString():
+        elif canonical_attribute(current)!=canonical_attribute(a):
             record('application_attribute_conflict',module=mod,name=a.name,primary=current.value,secondary=a.value)
     for a in doc.element.attribute:
         k=(a.namespace_uri,a.name)
         current=attrs(main.element).get(k)
-        if current is None or current.SerializeToString()!=a.SerializeToString():
+        if current is None or canonical_attribute(current)!=canonical_attribute(a):
             record('root_attribute_difference',module=mod,name=a.name,primary=value(current),secondary=a.value)
     append_children(main.element,doc.element,'root',mod)
     append_children(app,secondary,'application',mod)
 # Preserve the original primary package and split requirements. This is not an installable final manifest.
 # Every source manifest retained for subsequent resolution.
 (out/'manifest-candidate.pb').write_bytes(main.SerializeToString())
-for mod,doc,_,_ in manifests:
-    (out/(mod+'.relocated-manifest.pb')).write_bytes(doc.SerializeToString())
 providers=collections.defaultdict(list)
 for node in elements(app):
     if node.element.name=='provider':
@@ -136,6 +151,36 @@ for node in elements(app):
             if authority:providers[authority].append(get(node.element,'name'))
 for auth,names in providers.items():
     if len(names)>1:record('provider_authority_collision',authority=auth,components=names)
+# Check actual component classes against every compiled DEX; no class is fabricated.
+def dex_descriptors(data):
+    def u32(p):return struct.unpack_from('<I',data,p)[0]
+    def string(i):
+        pos=u32(u32(60)+i*4)
+        while data[pos]&0x80:pos+=1
+        pos+=1
+        return data[pos:data.index(b'\0',pos)].decode('utf-8','surrogatepass')
+    assert data[:4]==b'dex\n'
+    types_off=u32(68)
+    classes=u32(96)
+    classes_off=u32(100)
+    return {string(u32(types_off+u32(classes_off+i*32)*4)) for i in range(classes)}
+compiled_classes=set()
+for p in sorted((root/'tv-kiwoom/link/combined-dex').glob('classes*.dex')):
+    compiled_classes.update(dex_descriptors(p.read_bytes()))
+assert len(compiled_classes)==132125
+component_resolution=collections.Counter()
+for node in elements(app):
+    if node.element.name not in component_tags:continue
+    name=get(node.element,'name')
+    if not name:record('component_name_missing',tag=node.element.name);continue
+    descriptor='L'+name.replace('.','/')+';'
+    if descriptor in compiled_classes:
+        component_resolution['in_compiled_dex']+=1
+    elif name.startswith('android.'):
+        component_resolution['platform_class_requires_runtime_check']+=1
+    else:
+        component_resolution['missing']+=1
+        record('component_class_missing',tag=node.element.name,name=name)
 counts=collections.Counter(n.element.name for n in elements(app))
 expected=sum(sum(s['components'].values()) for s in stats)
 actual=sum(counts[k] for k in component_tags)
@@ -160,7 +205,7 @@ with zipfile.ZipFile(out/'assets-native.zip','w',zipfile.ZIP_DEFLATED) as target
                 assets[path]={'module':mod,'sha256':digest}
                 target.writestr(path,raw)
 summary={'modules':stats,'component_count_original':expected,'component_count_candidate':actual,
-         'candidate_components':{k:counts[k] for k in sorted(component_tags)},
+         'candidate_components':{k:counts[k] for k in sorted(component_tags)},'component_resolution':dict(component_resolution),
          'asset_native_files_original':asset_count,'asset_native_files_preserved':len(assets),
          'unresolved':len(conflicts),'conflict_kinds':dict(collections.Counter(x['kind'] for x in conflicts)),
          'primary_application':get(app,'name'),'runtime_ready':False,'apk_built':False}
