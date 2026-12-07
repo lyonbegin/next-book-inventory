@@ -83,10 +83,19 @@ jobs:
           root="$RUNNER_TEMP/airbnb-zaritalk"
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export PATH="$sdk/cmdline-tools/latest/bin:$PATH"
-          aapt="$sdk/build-tools/35.0.0/aapt2"
-          if ! test -x "$aapt"; then sdkmanager --install 'build-tools;35.0.0'; fi
+          # Apktool ships a compatibility-patched AAPT2 for original generated resource names.
+          python3 - "$root/apktool.jar" "$root/aapt2" <<'PY'
+          import sys,zipfile,pathlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              matches=[n for n in z.namelist() if n.startswith("prebuilt/linux/") and n.rsplit("/",1)[-1] in ("aapt2_64","aapt2_64.elf","aapt2")]
+              assert len(matches)==1,matches
+              pathlib.Path(sys.argv[2]).write_bytes(z.read(matches[0]))
+          pathlib.Path(sys.argv[2]).chmod(0o755)
+          print("APKTOOL_BUNDLED_AAPT2",matches[0])
+          PY
+          aapt="$root/aapt2"
           "$aapt" version
-          "$aapt" compile --dir "$root/zaritalk-decoded/res" -o "$root/zaritalk-compiled.zip" > "$root/aapt2-compile.log" 2>&1 || { tail -100 "$root/aapt2-compile.log"; exit 1; }
+          "$aapt" compile --legacy --dir "$root/zaritalk-decoded/res" -o "$root/zaritalk-compiled.zip" > "$root/aapt2-compile.log" 2>&1 || { tail -100 "$root/aapt2-compile.log"; exit 1; }
           unzip -tq "$root/zaritalk-compiled.zip"
           echo RESOURCE_XML_COMPILE_PASS
       - name: Link actual relocated resource package
@@ -95,9 +104,9 @@ jobs:
           root="$RUNNER_TEMP/airbnb-zaritalk"
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export PATH="$sdk/cmdline-tools/latest/bin:$PATH"
-          aapt="$sdk/build-tools/35.0.0/aapt2"
+          aapt="$root/aapt2"
           if ! test -s "$sdk/platforms/android-35/android.jar"; then sdkmanager --install 'platforms;android-35'; fi
-          "$aapt" link -I "$sdk/platforms/android-35/android.jar" --manifest "$root/zaritalk-decoded/AndroidManifest.xml" --package-id 0x80 --stable-ids "$root/zaritalk-stable-ids.txt" --emit-ids "$root/zaritalk-linked-ids.txt" --auto-add-overlay -o "$root/zaritalk-resource-candidate.apk" "$root/zaritalk-compiled.zip" > "$root/aapt2-link.log" 2>&1 || { tail -100 "$root/aapt2-link.log"; exit 1; }
+          "$aapt" link -I "$sdk/platforms/android-35/android.jar" --manifest "$root/zaritalk-decoded/AndroidManifest.xml" --package-id 0x80 --stable-ids "$root/zaritalk-stable-ids.txt" --emit-ids "$root/zaritalk-linked-ids.txt" --no-auto-version --no-version-vectors --no-version-transitions --no-resource-deduping --auto-add-overlay -o "$root/zaritalk-resource-candidate.apk" "$root/zaritalk-compiled.zip" > "$root/aapt2-link.log" 2>&1 || { tail -100 "$root/aapt2-link.log"; exit 1; }
           "$aapt" dump resources "$root/zaritalk-resource-candidate.apk" > "$root/zaritalk-linked-resource-dump.txt"
           echo RESOURCE_LINK_PASS
       - name: Verify every relocated identity against original resource table
