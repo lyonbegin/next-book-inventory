@@ -103,11 +103,10 @@ jobs:
           echo 'Synthetic fixture only; original Kyobo app launch, resources, storage, JNI and functionality are not verified.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Preserve fixture APK and runtime evidence
-        if: always()
-        continue-on-error: true
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: kyobo-hub-fixture-${{ github.sha }}
           path: evidence/
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
