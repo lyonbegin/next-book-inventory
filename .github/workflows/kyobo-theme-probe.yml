@@ -1,0 +1,37 @@
+name: Kyobo APK theme failure - targeted resource analysis
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-theme-probe.yml', 'kyobo-pair-audit/theme_bag_probe.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-theme-static-only
+  cancel-in-progress: false
+jobs:
+  theme_probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - uses: actions/checkout@v4
+      - name: Restore exact signed DB compatibility candidate
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate-db.apk
+            evidence/candidate-db.sha256
+            evidence/db-incremental.json
+          key: kyobo-private-db-qa-v1-c3cdc7523743-1f8cb383b05da0c9dff40a123d35bd429a17d0074cdba1c09298e648cc2931c6
+          fail-on-cache-miss: true
+      - name: Inspect exact failing theme and binary XML
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$BT/aapt2"
+          python3 -m py_compile kyobo-pair-audit/theme_bag_probe.py
+          python3 kyobo-pair-audit/theme_bag_probe.py "$RUNNER_TEMP/kyobo-pair/candidate-db.apk" "$BT/aapt2"
