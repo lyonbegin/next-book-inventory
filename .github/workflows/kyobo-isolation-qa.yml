@@ -70,7 +70,79 @@ jobs:
           sudo chown "$USER" /dev/kvm
           emulator -accel-check
           echo SDK_CACHE_READY
-      - name: Build and exercise isolated fixture APK
+      - name: Calculate incremental DEX cache keys from source and toolchain
+        id: dex
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          toolchain=$({ java -version 2>&1; javac -version 2>&1; sha256sum "$bt/d8" "$bt/lib/d8.jar" "$sdk"; } | sha256sum | cut -d' ' -f1)
+          recipe=$(sha256sum kyobo-isolation-qa/build_test.sh | cut -d' ' -f1)
+          host=$(find kyobo-isolation-qa/src -name '*.java' -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          echo "store=kyobo-incremental-dex-v1-store-$toolchain-$recipe" >> "$GITHUB_OUTPUT"
+          echo "ebook=kyobo-incremental-dex-v1-ebook-$toolchain-$recipe" >> "$GITHUB_OUTPUT"
+          echo "host=kyobo-incremental-dex-v1-host-$toolchain-$recipe-$host" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/incremental-dex"/{store,ebook,host}
+      - name: Restore or save Store compiled DEX
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/incremental-dex/store
+          key: ${{ steps.dex.outputs.store }}
+      - name: Restore or save eBook compiled DEX
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/incremental-dex/ebook
+          key: ${{ steps.dex.outputs.ebook }}
+      - name: Restore or save hub compiled DEX
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/incremental-dex/host
+          key: ${{ steps.dex.outputs.host }}
+      - name: Prepare incremental compiler wrapper without modifying checked-out source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          original=Path("kyobo-isolation-qa/build_test.sh").read_text()
+          helper=r'''
+          compile_module() {
+            local module="$1" dest="$2"
+            shift 2
+            local cache="$RUNNER_TEMP/incremental-dex/$module"
+            mkdir -p "$cache" "$dest"
+            if [ -s "$cache/classes.dex" ] && [ -s "$cache/SHA256SUMS" ] && (cd "$cache" && sha256sum -c SHA256SUMS); then
+              cp "$cache"/classes*.dex "$dest/"
+              echo "INCREMENTAL_HIT $module"
+            else
+              echo "INCREMENTAL_COMPILE $module"
+              "$@"
+              rm -f "$cache"/classes*.dex "$cache/SHA256SUMS"
+              cp "$dest"/classes*.dex "$cache/"
+              (cd "$cache" && sha256sum classes*.dex > SHA256SUMS)
+            fi
+          }
+          compile_fixture() {
+            javac --release 8 -d "$dir/classes" "$dir"/src/fixture/*.java
+            jar cf "$dir/classes.jar" -C "$dir/classes" .
+            "$bt/d8" --lib "$sdk" --min-api 28 --output "$dir/dex" "$dir/classes.jar"
+          }
+          compile_host() {
+            javac --release 8 -cp "$sdk" -d "$root/host-classes" kyobo-isolation-qa/src/kr/hitel/isolation/*.java
+            jar cf "$root/host.jar" -C "$root/host-classes" .
+            "$bt/d8" --lib "$sdk" --min-api 28 --output "$root/host-dex" "$root/host.jar"
+          }
+          '''
+          fixture='  javac --release 8 -d "$dir/classes" "$dir"/src/fixture/*.java\n  jar cf "$dir/classes.jar" -C "$dir/classes" .\n  "$bt/d8" --lib "$sdk" --min-api 28 --output "$dir/dex" "$dir/classes.jar"'
+          host='javac --release 8 -cp "$sdk" -d "$root/host-classes" kyobo-isolation-qa/src/kr/hitel/isolation/*.java\njar cf "$root/host.jar" -C "$root/host-classes" .\n"$bt/d8" --lib "$sdk" --min-api 28 --output "$root/host-dex" "$root/host.jar"'
+          assert original.count(fixture)==1 and original.count(host)==1
+          updated=original.replace(fixture,'  compile_module "$owner" "$dir/dex" compile_fixture').replace(host,'compile_module host "$root/host-dex" compile_host')
+          updated=updated.replace('set -euo pipefail\n','set -euo pipefail\n'+helper+'\n',1)
+          Path(os.environ["RUNNER_TEMP"],"incremental-build-test.sh").write_text(updated)
+          PY
+          bash -n "$RUNNER_TEMP/incremental-build-test.sh"
+          git diff --exit-code
+      - name: Build incrementally and exercise APK on emulator
         run: |
           set -euo pipefail
           mkdir -p evidence
@@ -98,7 +170,8 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
-          bash kyobo-isolation-qa/build_test.sh
+          bash "$RUNNER_TEMP/incremental-build-test.sh"
+          git diff --exit-code
       - name: Record test evidence
         if: always()
         run: |
