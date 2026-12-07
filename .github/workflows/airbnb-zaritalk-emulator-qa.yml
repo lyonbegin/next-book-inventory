@@ -13,6 +13,7 @@ concurrency:
 env:
   SMOKE_CACHE_KEY: airbnb-zaritalk-environment-smoke-apk-v1
   IMAGE_CACHE_KEY: airbnb-zaritalk-ubuntu24-api34-googleapis-x86_64-image-v1
+  EMULATOR_CACHE_KEY: airbnb-zaritalk-ubuntu24-emulator-linux-x64-v1
 jobs:
   live-emulator-qa:
     runs-on: ubuntu-24.04
@@ -27,6 +28,7 @@ jobs:
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+          echo "emulator=$ANDROID_HOME/emulator" >> "$GITHUB_OUTPUT"
           df -h "$RUNNER_TEMP"
           # Ephemeral runner only; preserve all repository caches.
           for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
@@ -66,6 +68,37 @@ jobs:
         with:
           path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
           key: ${{ env.SMOKE_CACHE_KEY }}
+      - name: Restore emulator executable cache
+        uses: actions/cache/restore@v4
+        id: emulator-bin
+        with:
+          path: ${{ steps.sdk.outputs.emulator }}
+          key: ${{ env.EMULATOR_CACHE_KEY }}
+      - name: Install missing emulator executable with bounded retry
+        run: |
+          set -euo pipefail
+          emulator_bin="$ANDROID_HOME/emulator/emulator"
+          if test -x "$emulator_bin" && "$emulator_bin" -version; then
+            echo EMULATOR_BINARY_READY
+          else
+            for attempt in 1 2 3; do
+              echo "EMULATOR_DOWNLOAD_ATTEMPT=$attempt"
+              if sdkmanager --install emulator && test -x "$emulator_bin" && "$emulator_bin" -version; then
+                break
+              fi
+              echo "EMULATOR_INSTALL_RETRY=$attempt"
+              sleep 10
+            done
+            test -x "$emulator_bin"
+            "$emulator_bin" -version
+            echo EMULATOR_BINARY_READY
+          fi
+      - name: Save working emulator executable cache
+        if: steps.emulator-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.sdk.outputs.emulator }}
+          key: ${{ env.EMULATOR_CACHE_KEY }}
       - name: Verify tools and configure AVD once
         run: |
           set -euo pipefail
@@ -74,7 +107,7 @@ jobs:
           echo SYSTEM_IMAGE_READY
           missing=()
           test -x "$ANDROID_HOME/platform-tools/adb" || missing+=('platform-tools')
-          test -x "$ANDROID_HOME/emulator/emulator" || missing+=('emulator')
+          test -x "$ANDROID_HOME/emulator/emulator"
           test -s "$ANDROID_HOME/platforms/android-34/android.jar" || missing+=('platforms;android-34')
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || missing+=('build-tools;35.0.0')
           if (( ${#missing[@]} )); then sdkmanager --install "${missing[@]}"; fi
