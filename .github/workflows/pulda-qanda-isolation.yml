@@ -1,0 +1,100 @@
+name: Pulda Qanda original-byte isolation QA
+on:
+  push:
+    branches: [feature/pulda-qanda-original-integration-20261207]
+    paths: ['.github/workflows/pulda-qanda-isolation.yml','pulda-qanda-isolation/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pulda-manual-play-session
+  cancel-in-progress: false
+jobs:
+  original_isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify private source scope and wait for the exact source bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate --jq .isPrivate)" = true
+          root="$RUNNER_TEMP/pq-original-isolation"
+          mkdir -p "$root/bundles" evidence
+          tag=pulda-qanda-original-input-20261207
+          ready=0
+          for i in $(seq 1 30); do
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > "$root/release.json" 2>/dev/null; then
+              if jq -e 'any(.assets[]; .name=="Pulda.zip" and .size==303775641) and any(.assets[]; .name=="Qanda.zip" and .size==51177730)' "$root/release.json" >/dev/null; then
+                ready=1; break
+              fi
+            fi
+            echo "ORIGINAL_INPUT_BLOCKED_PRIVATE_RELEASE_MISSING poll=$i/30"
+            sleep 60
+          done
+          if test "$ready" != 1; then
+            echo "::error::Exact original APK ZIP bundles not available in the private runner input release. No environment installation attempted."
+            exit 2
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern Pulda.zip --pattern Qanda.zip --dir "$root/bundles"
+          cd "$root/bundles"
+          printf '%s\n' 'c77730b6a522087b5a9983508b11b6e0152e31cafac36cd4863d6045582eec1c  Pulda.zip' '8f7ee14a1bb9b7ecc8c985feacca4d06685711a80af0b8ec5a83e9463f7a04fa  Qanda.zip' | sha256sum -c -
+          echo ORIGINAL_SOURCE_TRANSFER_PASS
+      - name: Inventory unmodified code and split hashes
+        run: |
+          python3 pulda-qanda-isolation/inventory.py "$RUNNER_TEMP/pq-original-isolation/bundles" "$RUNNER_TEMP/pq-original-isolation/input"
+          cp "$RUNNER_TEMP/pq-original-isolation/input/ownership-report.json" evidence/
+          python3 -m py_compile pulda-qanda-isolation/inventory.py
+      - name: Locate existing Android SDK
+        id: sdk
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-ubuntu-24.04}" >> "$GITHUB_OUTPUT"
+      - name: Restore existing Android image and emulator
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.sdk.outputs.sdk }}/emulator
+            ${{ steps.sdk.outputs.sdk }}/system-images/android-34/google_apis_playstore/x86_64
+          key: pq-android34-play-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.sdk.outputs.image }}
+          restore-keys: |
+            pq-android34-play-sdk-v1-Linux-X64-
+      - name: Check cached SDK and install only missing host libraries
+        run: |
+          set -euo pipefail
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/d8"
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          pkgs=()
+          for p in libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1; do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || pkgs+=("$p")
+          done
+          if (( ${#pkgs[@]} )); then sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends "${pkgs[@]}"; fi
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          bash -n pulda-qanda-isolation/build_test.sh
+      - name: Boot cached emulator, build and verify actual original-byte host
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 4096M
+          emulator-boot-timeout: 300
+          disable-animations: true
+          emulator-options: -gpu swiftshader_indirect -no-window -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 4096
+          script: bash pulda-qanda-isolation/build_test.sh
+      - name: Report actual source and runtime gates
+        if: always()
+        run: |
+          for f in evidence/ownership-report.json evidence/emulator-abi.txt evidence/*-install.txt evidence/*-start.txt evidence/ownership-runtime.txt; do
+            if test -f "$f"; then echo "=== $f ==="; cat "$f"; fi
+          done
+          echo "This is original-byte ownership QA, not original UI integration or a final APK." >> "$GITHUB_STEP_SUMMARY"
