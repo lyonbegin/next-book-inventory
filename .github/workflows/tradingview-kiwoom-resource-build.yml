@@ -1,0 +1,78 @@
+name: TradingView Kiwoom resource compilation prerequisites
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['.github/workflows/tradingview-kiwoom-resource-build.yml']
+  workflow_dispatch:
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  resource-compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/cache/restore@v4
+        id: inputs
+        with:
+          path: ${{ runner.temp }}/tv-baseline-inputs
+          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
+          fail-on-cache-miss: true
+      - name: Verify preserved original inputs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tv-baseline-inputs"
+          echo 'efe883a251ce9ef7d19fbe9838b176e43fe2ce35eba4ac8d6f8554fa216f1118  TradingView.apk' | sha256sum -c -
+          echo 'a8ff7bc206ccccff5089226632c7865c9b7120fe7dc244b38502b0d424e0e04a  default.apk' | sha256sum -c -
+          echo '3fc95acaeb726bfe0a25c8c55d6d5b1ce0bcda0bb8f3eefeb848a2b9ee26f799  S.apk' | sha256sum -c -
+      - name: Convert original compiled resources to structured protobuf and verify binary conversion
+        run: |
+          set -euo pipefail
+          sdk="$(printenv ANDROID_SDK_ROOT || printenv ANDROID_HOME || echo /usr/local/lib/android/sdk)"
+          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$bt/aapt2"
+          export AAPT2="$bt/aapt2"
+          "$AAPT2" version
+          python3 -u - <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,zipfile
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          src=root/'tv-baseline-inputs'
+          out=root/'tv-resource-proto'
+          out.mkdir(exist_ok=True)
+          aapt2=os.environ['AAPT2']
+          rx=re.compile(r'^\s*resource\s+(0x[0-9a-fA-F]{8})\s+(\S+)')
+          def inventory(p):
+              result=subprocess.run([aapt2,'dump','resources',str(p)],check=True,capture_output=True,text=True)
+              return {(m[1],m[2]) for l in result.stdout.splitlines() if (m:=rx.match(l))}
+          def command(args):
+              print('RESOURCE_COMPILER_COMMAND',json.dumps(args),flush=True)
+              subprocess.run(args,check=True)
+          rows=[]
+          for name,expected in [('TradingView.apk',15963),('default.apk',9446),('S.apk',5318)]:
+              original=src/name
+              proto=out/(name+'.proto.apk')
+              binary=root/(name+'.roundtrip.apk')
+              before=inventory(original)
+              assert len(before)==expected, (name,len(before),expected)
+              command([aapt2,'convert','--output-format','proto','-o',str(proto),str(original)])
+              with zipfile.ZipFile(proto) as z:
+                  assert 'resources.pb' in z.namelist() and 'AndroidManifest.xml' in z.namelist()
+              command([aapt2,'convert','--output-format','binary','-o',str(binary),str(proto)])
+              after=inventory(binary)
+              row={'module':name,'original_ids':len(before),'compiled_roundtrip_ids':len(after),'missing':len(before-after),'unexpected':len(after-before),'proto_bytes':proto.stat().st_size}
+              print('RESOURCE_COMPILATION_ROUNDTRIP',json.dumps(row),flush=True)
+              rows.append(row)
+              binary.unlink()
+              assert before==after, 'Resource identity change during conversion'
+          report={'modules':rows,'scope':'three individual compiled resource tables; not merged or installable APK','resource_table_merged':False,'manifest_merged':False,'apk_built':False}
+          (out/'report.json').write_text(json.dumps(report,indent=2))
+          print('RESOURCE_PROTO_INPUTS_VERIFIED',json.dumps(report),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Resource compilation prerequisites\n'+json.dumps(report,indent=2)+'\n')
+          PY
+      - name: Save verified intermediate resource compiler output
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tv-resource-proto
+          key: tv-kiwoom-resource-proto-v1-efe883a2-a8ff7bc2-3fc95aca
