@@ -1,0 +1,89 @@
+name: TradingView Kiwoom source component origin audit
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['.github/workflows/tradingview-kiwoom-component-audit.yml']
+  workflow_dispatch:
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  component-origin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tv-baseline-inputs
+          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/tv-kiwoom/link/combined-dex
+            ${{ runner.temp }}/tv-kiwoom/link/class-address-map.json
+            evidence/link.json
+          key: tv-kiwoom-base-dex-v1-efe883a2-a8ff7bc2-3fc95aca-${{ hashFiles('tradingview-kiwoom-ci/*.py') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/tv-package-intermediate/merged-static-intermediate.unsigned.apk
+            ${{ runner.temp }}/tv-package-intermediate/report.json
+            ${{ runner.temp }}/tv-package-intermediate/package-validation.json
+            ${{ runner.temp }}/tv-package-intermediate/compiled-manifest.txt
+            ${{ runner.temp }}/tv-package-intermediate/*manifest.pb
+          key: tv-kiwoom-package-intermediate-v1-532d7d8e4de49cd270f85c877b9905d12e7b9555e28cdccd43e67e2b45740df2
+          fail-on-cache-miss: true
+      - name: Trace unresolved components to original class definitions and exact relocated names
+        run: |
+          python3 -u - <<'PY'
+          import collections,hashlib,json,os,pathlib,re,struct,zipfile
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          src=root/'tv-baseline-inputs'
+          link=root/'tv-kiwoom/link'
+          out=root/'tv-package-intermediate'
+          report=json.loads((out/'report.json').read_text())
+          maps=json.loads((link/'class-address-map.json').read_text())
+          expected_sha=['efe883a251ce9ef7d19fbe9838b176e43fe2ce35eba4ac8d6f8554fa216f1118','a8ff7bc206ccccff5089226632c7865c9b7120fe7dc244b38502b0d424e0e04a','3fc95acaeb726bfe0a25c8c55d6d5b1ce0bcda0bb8f3eefeb848a2b9ee26f799']
+          def defs(data):
+              def u32(p):return struct.unpack_from('<I',data,p)[0]
+              def s(i):
+                  pos=u32(u32(60)+i*4)
+                  while data[pos]&128:pos+=1
+                  pos+=1
+                  return data[pos:data.index(b'\0',pos)].decode('utf-8','surrogatepass')
+              assert data[:4]==b'dex\n'
+              return {s(u32(u32(68)+u32(u32(100)+i*32)*4)) for i in range(u32(96))}
+          sources={}
+          for (module,name),sha in zip([('tradingview','TradingView.apk'),('kiwoom_s','default.apk'),('kiwoom_global','S.apk')],expected_sha):
+              with (src/name).open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==sha
+              with zipfile.ZipFile(src/name) as z:
+                  sources[module]=set().union(*(defs(z.read(n)) for n in z.namelist() if re.fullmatch(r'classes[0-9]*\.dex',n)))
+          candidate=set().union(*(defs(p.read_bytes()) for p in (link/'combined-dex').glob('classes*.dex')))
+          assert [len(s) for s in sources.values()]==[75013,41135,15977]
+          assert len(candidate)==132125
+          targets=[{'kind':'component','name':r['name']} for r in report['conflicts'] if r['kind']=='component_class_missing']
+          targets.extend({'kind':'application','name':r['application'],'module':r['module']} for r in report['summary']['modules'])
+          rows=[]
+          for item in targets:
+              d='L'+item['name'].replace('.','/')+';'
+              # Candidate manifest may already contain a relocated name.
+              hits=[]
+              for mod,s in sources.items():
+                  mapping=maps.get(mod,{})
+                  original={x for x,v in mapping.items() if v==d}|{d}
+                  for old in sorted(original&s):
+                      new=mapping.get(old,old)
+                      hits.append({'module':mod,'candidate':new,'candidate_present':new in candidate})
+              row={**item,'exact_source_hits':hits,'manifest_descriptor_in_candidate':d in candidate,
+                   'status':'SOURCE_CLASS_ABSENT' if not hits else 'CANDIDATE_PRESENT' if d in candidate else 'ADDRESS_REVIEW'}
+              rows.append(row)
+              print('COMPONENT_ORIGIN',json.dumps(row),flush=True)
+          summary={'source_classes':{m:len(s) for m,s in sources.items()},'candidate_classes':len(candidate),'status_counts':dict(collections.Counter(x['status'] for x in rows)),'rows_checked':len(rows),'note':'Only exact source DEX declarations verified; no assumptions about absent split classes or protected code.'}
+          print('COMPONENT_ORIGIN_TOTALS',json.dumps(summary),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Component origin verification\n'+json.dumps(summary,indent=2)+'\n')
+          PY
