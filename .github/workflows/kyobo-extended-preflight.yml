@@ -1,0 +1,87 @@
+name: Kyobo extended preflight - XML and DEX consistency
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-extended-preflight.yml', 'kyobo-pair-audit/xml_dex_crosscheck.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Restore exact known failing signed private candidate
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate-theme.apk
+            evidence/candidate-theme.sha256
+            evidence/theme-map.json
+            evidence/static-audit.json
+          key: kyobo-private-theme-qa-v1-4b55c61ddd37-908d6ff54fe6eb139e2742d7330cce61eef511c5d7d66a4ee3f2a1b2bd2df721
+          fail-on-cache-miss: true
+      - name: Verify baseline identity
+        run: |
+          cd "$RUNNER_TEMP/kyobo-pair"
+          echo '17a626739422d55df05e67b92ea0001692ee34aedf0aea73e2fe925f25ef474f  candidate-theme.apk' | sha256sum -c -
+      - name: Stage 1 - XML and DEX ownership cross-check
+        run: |
+          set -euo pipefail
+          python3 -m py_compile kyobo-pair-audit/xml_dex_crosscheck.py
+          python3 kyobo-pair-audit/xml_dex_crosscheck.py "$RUNNER_TEMP/kyobo-pair/candidate-theme.apk" "$ANDROID_HOME/build-tools/35.0.0" evidence
+      - name: Stage 2 - Dexlib2 backed Baksmali cast inspection
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/kyobo-pair"
+          curl -fLsS --retry 2 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o "$root/baksmali.jar"
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  '$root'/baksmali.jar' | sha256sum -c -
+          python3 - <<'PY'
+          import os,pathlib,zipfile,re,subprocess
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'kyobo-pair'
+          target=b'Lhitel/kyobopair/ebook/androidx/appcompat/app/g;'
+          with zipfile.ZipFile(root/'candidate-theme.apk') as z:
+              for n in z.namelist():
+                  if re.fullmatch(r'classes\d*\.dex',n) and target in z.read(n):
+                      p=root/n;p.write_bytes(z.read(n))
+                      dest=root/('smali-'+n)
+                      subprocess.run(['java','-Xmx2500m','-jar',str(root/'baksmali.jar'),'disassemble','--api','34','--jobs','2','--output',str(dest),str(p)],check=True)
+                      f=dest/'hitel/kyobopair/ebook/androidx/appcompat/app/g.smali'
+                      if f.is_file():
+                          s=f.read_text()
+                          m=re.search(r'^\.method[^\n]*\ba0\([^\n]*\n.*?^\.end method',s,re.M|re.S)
+                          assert m,'a0 not found'
+                          hits=[l.strip() for l in m[0].splitlines() if 'check-cast' in l and 'ContentFrameLayout' in l]
+                          assert hits,'known cast missing'
+                          print('DEXLIB2_BACKED_CAST_EVIDENCE',n,hits,flush=True)
+                          break
+              else:raise RuntimeError('known class definition missing')
+          PY
+      - name: Stage 3 - Android Lint capability check
+        run: |
+          set -euo pipefail
+          lint="$ANDROID_HOME/cmdline-tools/latest/bin/lint"
+          test -x "$lint"
+          "$lint" --version
+          "$lint" --show WrongViewCast | tee evidence/lint-wrongviewcast.txt
+          grep -q WrongViewCast evidence/lint-wrongviewcast.txt
+          echo 'LINT_RULE_AVAILABLE; APK is not a complete Gradle source project; no whole-app lint pass claimed.'
+      - name: Record report
+        if: always()
+        run: |
+          if test -f evidence/xml-dex-crosscheck.json; then
+            python3 -c "import json; x=json.load(open('evidence/xml-dex-crosscheck.json')); print({k:v for k,v in x.items() if k not in ('findings','xml_parse_failures')}); print('findings',len(x['findings'])); print('parse_failures',len(x['xml_parse_failures']))" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo 'Read-only preflight; not an APK runtime pass.' >> "$GITHUB_STEP_SUMMARY"
