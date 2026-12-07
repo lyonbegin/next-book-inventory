@@ -1,0 +1,5 @@
+{
+  "action": "idle",
+  "revision": "initial",
+  "note": "Use action=install with revision, release_tag, asset_name, sha256 and package_name; action=stop ends the session. No arbitrary commands."
+}
