@@ -1,0 +1,52 @@
+name: Kyobo DB incremental QA compile
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-db-incremental.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore verified previous QA APK
+        id: base
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate.apk
+            evidence/candidate.sha256
+          key: kyobo-apk-v1-linux-849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977-35f9f23ab992-774c7c1f9746-3d4949105e5f-d077d802ecbe006658bd55b40de3175662a0719abb31ac34ff472610b67a6629
+      - name: Verify previous candidate identity
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-pair"
+          echo 'c3cdc7523743e94a5dab69750fe7a8f751afff952c82c821b5c46316eaa46311  candidate.apk' | sha256sum -c -
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Smali tooling
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-pair"
+          curl -fLsS --retry 2 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fLsS --retry 2 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  baksmali.jar' | sha256sum -c -
+          echo '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  smali.jar' | sha256sum -c -
+      - name: Compile one changed DEX and check full roundtrip
+        run: |
+          python3 -m py_compile kyobo-pair-audit/db_incremental.py
+          python3 kyobo-pair-audit/db_incremental.py "$RUNNER_TEMP/kyobo-pair" evidence
+      - name: Record compile evidence
+        if: always()
+        run: |
+          if test -f evidence/db-incremental.json; then
+            cat evidence/db-incremental.json >> "$GITHUB_STEP_SUMMARY"
+          fi
