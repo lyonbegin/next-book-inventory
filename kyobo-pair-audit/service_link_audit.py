@@ -56,7 +56,10 @@ for d,strings in dex_strings.items():
     for x in sorted(strings):
         if x.startswith(('kotlinx.coroutines.','hitel.kyobopair.ebook.kotlinx.coroutines.')) and ('DispatcherFactory' in x or 'services/' in x):
             dynamic.append({'dex':d,'literal':x,'defined':x in defs,'relocated_defined':prefix+x in defs})
-report={'classes':len(defs),'service_file_count':len(svc),'unreadable_service_files':bad,'registrations':rows,'dispatcher_class_definitions':{x:defs[x] for x in factory},'direct_factory_implementors':implementors,'dispatcher_name_literals':dynamic,'limitations':['Class name strings are candidates, not proof of call sites.','Obfuscated interfaces may not contain DispatcherFactory in their names.','Missing registration alone is not proof when R8 optimizes service loading.','No runtime code executed.']}
+known_interfaces=[prefix+'kotlinx.coroutines.internal.q',prefix+'kotlinx.coroutines.I']
+known_implementors={i:[{'name':n,**d} for n,d in defs.items() if n!=i and not d['flags']&0x600 and subtype(n,i)=='yes'] for i in known_interfaces}
+assert all(i in defs and defs[i]['flags']&0x200 for i in known_interfaces)
+report={'known_obfuscated_interfaces':known_interfaces,'known_concrete_implementors':known_implementors,'known_service_file_present':{i:i in svc for i in known_interfaces},'classes':len(defs),'service_file_count':len(svc),'unreadable_service_files':bad,'registrations':rows,'dispatcher_class_definitions':{x:defs[x] for x in factory},'direct_factory_implementors':implementors,'dispatcher_name_literals':dynamic,'limitations':['Class name strings are candidates, not proof of call sites.','Obfuscated interfaces may not contain DispatcherFactory in their names.','Missing registration alone is not proof when R8 optimizes service loading.','No runtime code executed.']}
 assert len(defs)==55120
 (ev/'service-link-audit.json').write_text(json.dumps(report,indent=2))
 print('SERVICE_LINK_AUDIT',json.dumps(report),flush=True)
