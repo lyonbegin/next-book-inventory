@@ -101,7 +101,7 @@ def patch(d):
     assert len(owners)>=2,owners
     cls='kr.hitel.kyobopair.qa.HubActivity'
     assert not any(str(c['name']).startswith(cls) for c in components)
-    additions=element('activity',{'name':cls,'process':':hub','exported':True},element('intent-filter',{},element('action',{'name':'android.intent.action.MAIN'})+element('category',{'name':'android.intent.category.LAUNCHER'})))
+    additions=element('activity',{'name':cls,'process':':hub','exported':True},element('intent-filter',{},element('action',{'name':'android.intent.action.MAIN'})+element('category',{'name':'android.intent.category.LAUNCHER'})+element('category',{'name':'android.intent.category.DEFAULT'})))
     additions+=element('service',{'name':cls+'$StoreReady','exported':False})
     additions+=element('service',{'name':cls+'$EbookReady','process':':ebook','exported':False})
     nh=bytearray(pool[:ph]);n=len(strings)-count
@@ -114,7 +114,7 @@ def patch(d):
         if j==application['end']:result.extend(additions)
         result.extend(np if t==1 else x)
     put(result,4,len(result));list(chunks(result,h,len(result)))
-    return bytes(result),{'former_launchers':owners,'removed_chunks':len(drop),'new_launcher':cls,'module_processes_retained':True,'original_components':len(components),'added_components':3}
+    return bytes(result),{'former_launchers':owners,'removed_chunks':len(drop),'new_launcher':cls,'launcher_categories':['android.intent.category.LAUNCHER','android.intent.category.DEFAULT'],'module_processes_retained':True,'original_components':len(components),'added_components':3}
 def sig(n):
     s=n.upper();return s.startswith('META-INF/') and (s.endswith(('.SF','.RSA','.DSA','.EC')) or s=='META-INF/MANIFEST.MF')
 with zipfile.ZipFile(src) as a,zipfile.ZipFile(out,'w') as b:
