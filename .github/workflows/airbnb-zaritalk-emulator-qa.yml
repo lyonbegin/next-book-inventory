@@ -60,7 +60,7 @@ jobs:
               <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
               <application android:hasCode="false" android:label="Environment smoke test"/>
             </manifest>
-            XML
+          XML
             bt="$ANDROID_HOME/build-tools/35.0.0"
             "$bt/aapt2" link -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest "$smoke/AndroidManifest.xml" -o "$smoke/unsigned.apk"
             "$bt/zipalign" -f -p 4 "$smoke/unsigned.apk" "$smoke/aligned.apk"
