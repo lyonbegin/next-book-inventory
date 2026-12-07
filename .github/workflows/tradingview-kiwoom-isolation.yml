@@ -1,0 +1,157 @@
+name: TradingView Kiwoom original capsule isolation QA
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['.github/workflows/tradingview-kiwoom-isolation.yml','tradingview-kiwoom-ci/isolation/**']
+  workflow_dispatch:
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  original-capsule-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - name: Require private repository
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: test "$PRIVATE" = true
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 17b0d6c43920c6eec6f866e6926aeb246ff22abb
+          path: kyobo-reference
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        id: originals
+        with:
+          path: ${{ runner.temp }}/tv-baseline-inputs
+          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
+      - name: Recover original private release inputs if cache missed
+        if: steps.originals.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tv-baseline-inputs"
+          mkdir -p "$root"
+          for name in TradingView.apk default.apk S.apk; do
+            gh release download tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --pattern "$name" --output "$root/$name"
+          done
+      - name: Prepare exact original base capsules and owners
+        run: python3 tradingview-kiwoom-ci/isolation/prepare_capsules.py "$RUNNER_TEMP"
+      - name: Compile and sign actual original capsule QA APK first
+        run: bash tradingview-kiwoom-ci/isolation/build_probe.sh
+      - name: Preserve signed QA APK before emulator testing
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/tv-isolation-build/capsule-qa.apk
+            ${{ runner.temp }}/tv-isolation-build/inventory.json
+          key: tv-original-capsule-qa-v1-${{ github.sha }}
+      - name: Discover preinstalled SDK
+        run: |
+          set -euo pipefail
+          sdk="$(printenv ANDROID_HOME || printenv ANDROID_SDK_ROOT || echo /usr/local/lib/android/sdk)"
+          echo "SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          test -x "$sdk/cmdline-tools/latest/bin/sdkmanager"
+          df -h "$RUNNER_TEMP"
+      - name: Restore existing Android image
+        uses: actions/cache/restore@v4
+        id: image
+        with:
+          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
+          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
+      - name: Restore existing emulator
+        uses: actions/cache/restore@v4
+        id: emu
+        with:
+          path: ${{ env.SDK_ROOT }}/emulator
+          key: tv-kiwoom-ubuntu24-emulator-v1
+      - name: Install only missing SDK and host dependencies
+        run: |
+          set -euo pipefail
+          if ! test -x "$SDK_ROOT/emulator/emulator"; then sdkmanager --install emulator; fi
+          if ! test -x "$SDK_ROOT/platform-tools/adb"; then sdkmanager --install platform-tools; fi
+          if ! test -s "$SDK_ROOT/system-images/android-34/google_apis/x86_64/system.img"; then sdkmanager --install 'system-images;android-34;google_apis;x86_64'; fi
+          for p in libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1; do
+            if ! dpkg -s "$p" 2>/dev/null | grep -q 'Status: install ok installed'; then
+              echo "MISSING_HOST_DEPENDENCY=$p"
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends "$p"
+            fi
+          done
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          emulator -accel-check
+          emulator -version
+      - name: Save installed emulator if new
+        if: steps.emu.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/emulator
+          key: tv-kiwoom-ubuntu24-emulator-v1
+      - name: Save installed system image if new
+        if: steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
+          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
+      - name: Boot once, install and probe actual original capsules sequentially
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tv-isolation-build"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/tv-isolation-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force --name tv_capsule_qa --package 'system-images;android-34;google_apis;x86_64' --path "$ANDROID_AVD_HOME/tv_capsule_qa.avd"
+          cfg="$ANDROID_AVD_HOME/tv_capsule_qa.avd/config.ini"
+          sed -i '/^disk.dataPartition.size=/d' "$cfg"
+          echo 'disk.dataPartition.size=4096M' >> "$cfg"
+          test "$(df -Pm "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')" -ge 6500
+          adb start-server
+          emulator -avd tv_capsule_qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -partition-size 4096 -gpu swiftshader_indirect > "$root/emulator.log" 2>&1 &
+          pid=$!
+          trap 'adb emu kill || true; kill "$pid" 2>/dev/null || true; tail -60 "$root/emulator.log" || true' EXIT
+          booted=0
+          for i in $(seq 1 150); do
+            kill -0 "$pid" || exit 1
+            if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then booted=1; break; fi
+            sleep 3
+          done
+          test "$booted" = 1
+          echo EMULATOR_BOOT_VERIFIED
+          adb shell getprop ro.product.cpu.abilist
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install --no-incremental "$root/capsule-qa.apk"
+          echo QA_HOST_INSTALL_PASS
+          adb logcat -b all -c
+          adb shell am start -W -n com.hitel.tradingviewkiwoom.isolationqa/kr.hitel.isolation.ProbeActivity
+          for i in $(seq 1 150); do
+            adb logcat -d -s TV_CAPSULE:I HUB_QA:I AndroidRuntime:E > "$root/probe.log"
+            if grep -qE 'BASE_PROBE_END|BASE_PROBE_TIMEOUT' "$root/probe.log"; then break; fi
+            sleep 5
+          done
+          cat "$root/probe.log"
+          grep -q 'BASE_PROBE_END passed=3 failed=0' "$root/probe.log"
+          for owner in tradingview kiwoom_s kiwoom_global; do grep -q "OWNER_BASE_LOAD_PASS $owner " "$root/probe.log"; done
+          echo ORIGINAL_BASE_CLASS_LOADING_PASS
+          echo 'NOT FINAL: actual original UI, Application initialization, resources, DB and native runtime not verified; missing required splits remain BLOCKED.'
+      - name: Record truthful scope and logs
+        if: always()
+        run: |
+          echo 'This APK contains byte-identical original bases; it is a class loading QA host, not a final integrated trading app.' >> "$GITHUB_STEP_SUMMARY"
+          if test -f "$RUNNER_TEMP/tv-isolation-build/probe.log"; then cat "$RUNNER_TEMP/tv-isolation-build/probe.log"; fi
