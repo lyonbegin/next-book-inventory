@@ -130,7 +130,23 @@ jobs:
           assert not missing and not extra
           print('RELOCATED_RESOURCE_PACKAGE_VERIFIED')
           PY
+      - name: Merge both real resource tables and preserve colliding file bytes
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          python3 airbnb-zaritalk-ci/resource-merge/merge_tables.py "$root"
+          "$root/aapt2" dump resources "$root/merged-resource-candidate.zip" > "$root/merged-resource-dump.txt"
+          grep -E 'Package name=|Package name:|Package Groups' "$root/merged-resource-dump.txt" | head -10 || true
+          cat "$root/merged-resource-report.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Cache validated resource-only candidate for next integration stage
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/airbnb-zaritalk/merged-resource-candidate.zip
+            ${{ runner.temp }}/airbnb-zaritalk/merged-resource-report.json
+            ${{ runner.temp }}/airbnb-zaritalk/zaritalk-resource-candidate.apk
+          key: airbnb-zaritalk-resource-merge-v1-${{ hashFiles('airbnb-zaritalk-ci/resource-merge/merge_tables.py') }}
       - name: Record scope and remaining integration gates
         if: always()
         run: |
-          echo 'Resource package build only. Not an installable integrated APK. No original split requirements removed. Airbnb resource merge, binary XML cross-reference validation, manifest/application integration, native splits, JNI and installation remain outstanding.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Resource-only candidate; not installable. Original split requirements unchanged. Binary XML cross-reference validation, manifest/application integration, native splits, JNI and installation remain outstanding.' >> "$GITHUB_STEP_SUMMARY"
