@@ -1,4 +1,4 @@
-name: Kyobo owner isolation fixture APK build and test
+name: Kyobo hub IPC lifecycle fixture APK build and test
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
@@ -101,3 +101,13 @@ jobs:
           done
           echo "QA status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
           echo 'Synthetic fixture only; original Kyobo app launch, resources, storage, JNI and functionality are not verified.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve fixture APK and runtime evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-hub-fixture-${{ github.sha }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error

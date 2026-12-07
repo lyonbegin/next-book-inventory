@@ -1,56 +1,63 @@
 package kr.hitel.isolation;
 import android.app.Activity;
-import android.os.Bundle;
+import android.os.*;
 import android.util.Log;
 import android.widget.TextView;
-import android.content.Intent;
-import android.content.Context;
-import java.io.*;
-import java.util.*;
-import java.security.MessageDigest;
 
-public class ProbeActivity extends Activity {
-    private static final String TAG="CAPSULE_QA";
-    private static String hash(File f) throws Exception {
-        MessageDigest d=MessageDigest.getInstance("SHA-256");
-        try(InputStream in=new FileInputStream(f)){byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)d.update(buf,0,n);}
-        StringBuilder s=new StringBuilder();for(byte x:d.digest())s.append(String.format("%02x",x&255));return s.toString();
+/** Event-driven end-to-end fixture test, keeps hub UI in the main process. */
+public final class ProbeActivity extends Activity {
+    private HubController hub; private TextView text;
+    private int stage=0, storePid, ebookPid;
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private boolean done;
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b); text=new TextView(this);setContentView(text);
+        text.setText("Hub IPC fixture tests running — original Kyobo UI not tested");
+        hub=new HubController(this,this::event);
+        main.postDelayed(()->{if(!done)fail("suite deadline stage="+stage);},90000);
+        hub.start("store"); hub.start("store"); // duplicate start must be idempotent
     }
-    static void copy(InputStream in,File dst) throws Exception {
-        try(InputStream src=in;FileOutputStream out=new FileOutputStream(dst)){byte[] b=new byte[8192];int n;while((n=src.read(b))!=-1)out.write(b,0,n);}
-    }
-    @Override public void onCreate(Bundle b){
-        super.onCreate(b);
-        TextView v=new TextView(this);setContentView(v);
-        if(getClass()==ProbeActivity.class){
-            v.setText("Owner isolation test");
-            startActivity(new Intent(this,Store.class));return;
-        }
-        String owner=getClass()==Store.class?"store":"ebook";
+    private void event(String owner,HubController.State state,Bundle evidence) {
+        if(done)return;
+        text.setText("Fixture stage "+stage+"\n"+owner+": "+state+"\n"+evidence.getString("error",""));
         try {
-            File dir=new File(getFilesDir(),"capsules/"+owner);if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("mkdir");
-            File apk=new File(dir,"base.apk");
-            String expected;
-            try(InputStream in=getAssets().open(owner+".sha256")) {
-                ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[256];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);expected=out.toString("UTF-8").trim();
+            if(state==HubController.State.FAILED && !((stage==4||stage==6||stage==7)&&owner.equals("ebook")))throw new IllegalStateException(evidence.toString());
+            if(stage==0 && owner.equals("store") && state==HubController.State.READY) {
+                storePid=hub.pid("store"); stage=1;hub.startFixture("ebook","stale",15000);
+            } else if(stage==1 && owner.equals("ebook") && state==HubController.State.READY) {
+                ebookPid=hub.pid("ebook");
+                if(storePid==ebookPid || storePid==android.os.Process.myPid() || ebookPid==android.os.Process.myPid())throw new IllegalStateException("PID isolation");
+                Log.i("HUB_QA","ISOLATION_PASS hub="+android.os.Process.myPid()+" store="+storePid+" ebook="+ebookPid);
+                stage=2;hub.stop("ebook");
+            } else if(stage==2 && owner.equals("ebook") && state==HubController.State.STOPPED) {
+                if(hub.state("store")!=HubController.State.READY)throw new IllegalStateException("sibling affected by stop");
+                Log.i("HUB_QA","STOP_ACK_PASS"); stage=3;hub.start("ebook");
+            } else if(stage==3 && owner.equals("ebook") && state==HubController.State.READY) {
+                Log.i("HUB_QA","RESTART_PASS");stage=4;hub.killFixture("ebook");
+            } else if(stage==4 && owner.equals("ebook") && state==HubController.State.FAILED) {
+                if(!evidence.getString("error","").contains("disconnected"))throw new IllegalStateException("wrong death reason");
+                if(hub.state("store")!=HubController.State.READY)throw new IllegalStateException("sibling affected by death");
+                Log.i("HUB_QA","PROCESS_DEATH_PASS");stage=5;hub.start("ebook");
+            } else if(stage==5 && owner.equals("ebook") && state==HubController.State.READY) {
+                Log.i("HUB_QA","RECOVERY_PASS");stage=51;hub.stop("ebook");
+            } else if(stage==51 && owner.equals("ebook") && state==HubController.State.STOPPED) {
+                stage=6;hub.startFixture("ebook","bad_hash",15000);
+            } else if(stage==6 && owner.equals("ebook") && state==HubController.State.FAILED) {
+                if(!evidence.getString("error","").contains("hash mismatch"))throw new IllegalStateException("wrong hash reason");
+                Log.i("HUB_QA","BAD_HASH_PASS");stage=7;hub.startFixture("ebook","timeout",2000);
+            } else if(stage==7 && owner.equals("ebook") && state==HubController.State.FAILED) {
+                if(!evidence.getString("error","").contains("timeout"))throw new IllegalStateException("wrong timeout reason");
+                Log.i("HUB_QA","TIMEOUT_PASS");stage=8;hub.start("ebook");
+            } else if(stage==8 && owner.equals("ebook") && state==HubController.State.READY) {
+                stage=9;hub.stop("ebook");
+            } else if(stage==9 && owner.equals("ebook") && state==HubController.State.STOPPED) {
+                stage=10;hub.stop("store");
+            } else if(stage==10 && owner.equals("store") && state==HubController.State.STOPPED) {
+                done=true;Log.i("HUB_QA","HUB_SUITE_PASS original_kyobo_ui=false");
+                text.setText("Hub IPC fixture tests PASS\nOriginal Kyobo screens/resources/JNI NOT tested");hub.close();
             }
-            if(!apk.exists())copy(getAssets().open(owner+".apk"),apk);
-            if(!hash(apk).equals(expected))throw new IOException("fixture hash mismatch");
-            Set<String> names=new HashSet<>(Arrays.asList("fixture.Shared","fixture.Dependency","fixture."+ (owner.equals("store")?"StoreOnly":"EbookOnly")));
-            ClassLoader loader=CapsuleRuntime.open(this,owner,Collections.singletonList(new CapsuleRuntime.Part("base.apk",expected)),names);
-            Class<?> cls=Class.forName("fixture.Shared",true,loader);
-            String result=(String)cls.getMethod("value").invoke(null);
-            if(!owner.equals(result)||cls.getClassLoader()!=loader)throw new IllegalStateException("owner resolution "+result);
-            boolean rejected=false;
-            try{Class.forName("fixture."+(owner.equals("store")?"EbookOnly":"StoreOnly"),false,loader);}catch(ClassNotFoundException ex){rejected=true;}
-            if(!rejected)throw new IllegalStateException("sibling leaked");
-            if(Class.forName("java.lang.String",false,loader)!=String.class)throw new IllegalStateException("boot mismatch");
-            if(!hash(apk).equals(expected))throw new IOException("fixture changed");
-            Log.i(TAG,"OWNER_PASS "+owner+" value="+result+" original_hash="+expected+" sibling_rejected=true");
-            v.setText("PASS "+owner);
-            if(owner.equals("store"))startActivity(new Intent(this,Ebook.class));
-        }catch(Exception e){Log.e(TAG,"OWNER_FAIL "+owner,e);v.setText("FAIL "+owner);}
+        } catch(Exception | LinkageError e) { fail(e.toString()); }
     }
-    public static final class Store extends ProbeActivity {}
-    public static final class Ebook extends ProbeActivity {}
+    private void fail(String reason) {done=true;Log.e("HUB_QA","HUB_SUITE_FAIL "+reason);text.setText("FAIL "+reason);if(hub!=null)hub.close();}
+    @Override public void onDestroy(){main.removeCallbacksAndMessages(null);if(hub!=null)hub.close();super.onDestroy();}
 }
