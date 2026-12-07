@@ -1,0 +1,127 @@
+name: Airbnb Zaritalk actual resource package link
+on:
+  push:
+    branches: [feature/airbnb-zaritalk-original-integration-20261207]
+    paths: ['.github/workflows/airbnb-zaritalk-resource-link.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: airbnb-zaritalk-static-audit-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  resource-link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/airbnb-zaritalk/link/combined-dex
+            ${{ runner.temp }}/airbnb-zaritalk/link/class-address-map.json
+            evidence/link.json
+          key: airbnb-zaritalk-base-dex-v1-955ff999-ad8ccb82-${{ hashFiles('airbnb-zaritalk-ci/*.py') }}
+          fail-on-cache-miss: true
+      - name: Restore verified original inputs and DEX
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          mkdir -p "$root"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern default.apk --output "$root/airbnb.apk"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output "$root/zaritalk.apk"
+          python3 airbnb-zaritalk-ci/prepare_inputs.py "$root"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          r=json.loads(pathlib.Path('evidence/link.json').read_text())
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'airbnb-zaritalk/link/combined-dex'
+          assert len(r['groups'])==27 and r['compiled_classes']==202715 and r['compiled_duplicate_classes']==0
+          for g in r['groups']:
+              assert hashlib.sha256((root/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('DEX_CACHE_VERIFIED_27')
+          PY
+      - name: Decode original Zaritalk resources and generate stable relocated IDs
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$root/apktool.jar"
+          java -Xmx3g -jar "$root/apktool.jar" d -s -f "$root/zaritalk.apk" -o "$root/zaritalk-decoded" > "$root/decode.log" 2>&1 || { tail -80 "$root/decode.log"; exit 1; }
+          python3 - <<'PY'
+          import pathlib,zipfile,os,xml.etree.ElementTree as ET
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'airbnb-zaritalk'
+          with zipfile.ZipFile(root/'resource-index.zip') as z:
+              rows=[line.split('\t',2) for line in z.read('resource-index.tsv').decode('utf-8','surrogatepass').splitlines()]
+          assert len(rows)==8543
+          stable=root/'zaritalk-stable-ids.txt'
+          stable.write_text(''.join(f'com.callbus.zaritalk:{t}/{n} = 0x{rid}\n' for rid,t,n in rows))
+          # The decoded public.xml explicitly reserves original IDs. Update only those resource
+          # declarations to the already chosen DEX candidate namespace, not security metadata.
+          public=root/'zaritalk-decoded/res/values/public.xml'
+          tree=ET.parse(public)
+          expected={(t,n):int(rid,16) for rid,t,n in rows}
+          count=0
+          for e in tree.getroot().findall('public'):
+              key=(e.get('type'),e.get('name'))
+              if key in expected:
+                  assert int(e.get('id'),16)==expected[key]-0x1000000
+                  e.set('id',f'0x{expected[key]:08x}')
+                  count+=1
+          assert count==len(expected),(count,len(expected))
+          tree.write(public,encoding='utf-8',xml_declaration=True)
+          print('RESOURCE_PUBLIC_IDS_RELOCATED',count)
+          PY
+      - name: Compile actual resource XML and files with AAPT2
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export PATH="$sdk/cmdline-tools/latest/bin:$PATH"
+          aapt="$sdk/build-tools/35.0.0/aapt2"
+          if ! test -x "$aapt"; then sdkmanager --install 'build-tools;35.0.0'; fi
+          "$aapt" version
+          "$aapt" compile --dir "$root/zaritalk-decoded/res" -o "$root/zaritalk-compiled.zip" > "$root/aapt2-compile.log" 2>&1 || { tail -100 "$root/aapt2-compile.log"; exit 1; }
+          unzip -tq "$root/zaritalk-compiled.zip"
+          echo RESOURCE_XML_COMPILE_PASS
+      - name: Link actual relocated resource package
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export PATH="$sdk/cmdline-tools/latest/bin:$PATH"
+          aapt="$sdk/build-tools/35.0.0/aapt2"
+          if ! test -s "$sdk/platforms/android-35/android.jar"; then sdkmanager --install 'platforms;android-35'; fi
+          "$aapt" link -I "$sdk/platforms/android-35/android.jar" --manifest "$root/zaritalk-decoded/AndroidManifest.xml" --package-id 0x80 --stable-ids "$root/zaritalk-stable-ids.txt" --emit-ids "$root/zaritalk-linked-ids.txt" --auto-add-overlay -o "$root/zaritalk-resource-candidate.apk" "$root/zaritalk-compiled.zip" > "$root/aapt2-link.log" 2>&1 || { tail -100 "$root/aapt2-link.log"; exit 1; }
+          "$aapt" dump resources "$root/zaritalk-resource-candidate.apk" > "$root/zaritalk-linked-resource-dump.txt"
+          echo RESOURCE_LINK_PASS
+      - name: Verify every relocated identity against original resource table
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,zipfile,os,ast
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'airbnb-zaritalk'
+          # Reuse the same parser without running its input preparation side effects.
+          src=ast.parse(pathlib.Path('airbnb-zaritalk-ci/prepare_inputs.py').read_text())
+          src.body=[n for n in src.body if isinstance(n,(ast.Import,ast.ImportFrom,ast.FunctionDef))]
+          ns={};exec(compile(src,'resource_parser','exec'),ns)
+          with zipfile.ZipFile(root/'zaritalk.apk') as z:
+              expected={k+0x1000000:v for k,v in ns['entries'](z.read('resources.arsc')).items()}
+          with zipfile.ZipFile(root/'zaritalk-resource-candidate.apk') as z:
+              actual=ns['entries'](z.read('resources.arsc'))
+          missing=set(expected.items())-set(actual.items())
+          extra=set(actual.items())-set(expected.items())
+          print('RESOURCE_IDENTITIES',len(expected),len(actual),'missing',len(missing),'extra',len(extra))
+          print('MISSING_SAMPLE',sorted(missing)[:30],'EXTRA_SAMPLE',sorted(extra)[:30])
+          assert not missing and not extra
+          print('RELOCATED_RESOURCE_PACKAGE_VERIFIED')
+          PY
+      - name: Record scope and remaining integration gates
+        if: always()
+        run: |
+          echo 'Resource package build only. Not an installable integrated APK. No original split requirements removed. Airbnb resource merge, binary XML cross-reference validation, manifest/application integration, native splits, JNI and installation remain outstanding.' >> "$GITHUB_STEP_SUMMARY"
