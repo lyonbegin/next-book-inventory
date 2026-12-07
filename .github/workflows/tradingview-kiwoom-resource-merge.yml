@@ -1,0 +1,61 @@
+name: TradingView Kiwoom actual resource merge
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['.github/workflows/tradingview-kiwoom-resource-merge.yml','tradingview-kiwoom-ci/merge/**']
+  workflow_dispatch:
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tv-resource-proto
+          key: tv-kiwoom-resource-proto-v1-efe883a2-a8ff7bc2-3fc95aca
+          fail-on-cache-miss: true
+      - name: Compile official AAPT2 schema
+        run: |
+          set -euo pipefail
+          schema="$RUNNER_TEMP/tv-schema"
+          mkdir -p "$schema/frameworks/base/tools/aapt2"
+          for file in Resources.proto Configuration.proto; do
+            curl -fsSL --retry 3 "https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/tools/aapt2/$file?format=TEXT" | base64 -d > "$schema/frameworks/base/tools/aapt2/$file"
+          done
+          python3 -m venv "$RUNNER_TEMP/tv-proto-venv"
+          "$RUNNER_TEMP/tv-proto-venv/bin/pip" install 'grpcio-tools==1.70.0' 'protobuf==5.29.5'
+          "$RUNNER_TEMP/tv-proto-venv/bin/python" -m grpc_tools.protoc -I"$schema" --python_out="$schema" "$schema/frameworks/base/tools/aapt2/Resources.proto" "$schema/frameworks/base/tools/aapt2/Configuration.proto"
+      - name: Merge all three real resource packages and files
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/tv-schema" "$RUNNER_TEMP/tv-proto-venv/bin/python" tradingview-kiwoom-ci/merge/merge_resources.py "$RUNNER_TEMP"
+      - name: Compile merged table to Android binary and verify all relocated IDs
+        run: |
+          set -euo pipefail
+          sdk="$(printenv ANDROID_SDK_ROOT || printenv ANDROID_HOME || echo /usr/local/lib/android/sdk)"
+          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          root="$RUNNER_TEMP/tv-resource-merged"
+          "$bt/aapt2" convert --output-format binary -o "$root/merged-resources.binary.apk" "$root/merged-resources.proto.apk"
+          "$bt/aapt2" dump resources "$root/merged-resources.binary.apk" > "$root/merged-resources.txt"
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-resource-merged'
+          expected=set(json.loads((root/'resource-ids.json').read_text()))
+          rx=re.compile(r'^\s*resource\s+(0x[0-9a-fA-F]{8})\s+')
+          actual={int(m[1],16) for l in (root/'merged-resources.txt').read_text().splitlines() if (m:=rx.match(l))}
+          row={'expected':len(expected),'compiled':len(actual),'missing':len(expected-actual),'unexpected':len(actual-expected),'manifest_merged':False,'apk_built':False}
+          print('MERGED_BINARY_RESOURCE_VERIFIED',json.dumps(row),flush=True)
+          assert actual==expected
+          (root/'binary-validation.json').write_text(json.dumps(row,indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Actual merged resource compilation\n'+json.dumps(row,indent=2)+'\n')
+          PY
+      - name: Preserve verified merged resources privately
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tv-resource-merged
+          key: tv-kiwoom-merged-resource-v1-${{ hashFiles('tradingview-kiwoom-ci/merge/merge_resources.py') }}
