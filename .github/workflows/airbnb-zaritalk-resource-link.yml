@@ -135,7 +135,17 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/airbnb-zaritalk"
           python3 airbnb-zaritalk-ci/resource-merge/merge_tables.py "$root"
-          "$root/aapt2" dump resources "$root/merged-resource-candidate.zip" > "$root/merged-resource-dump.txt"
+          # AAPT2 expects an APK container with a binary manifest. Use the unmodified
+          # original Airbnb manifest in an inspection-only archive, not an install candidate.
+          python3 - "$root" <<'PY'
+          import pathlib,sys,zipfile,shutil
+          root=pathlib.Path(sys.argv[1])
+          check=root/'resource-inspection-only.apk'
+          shutil.copyfile(root/'merged-resource-candidate.zip',check)
+          with zipfile.ZipFile(root/'airbnb.apk') as a,zipfile.ZipFile(check,'a') as b:
+              b.writestr('AndroidManifest.xml',a.read('AndroidManifest.xml'))
+          PY
+          "$root/aapt2" dump resources "$root/resource-inspection-only.apk" > "$root/merged-resource-dump.txt"
           grep -E 'Package name=|Package name:|Package Groups' "$root/merged-resource-dump.txt" | head -10 || true
           cat "$root/merged-resource-report.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Cache validated resource-only candidate for next integration stage
