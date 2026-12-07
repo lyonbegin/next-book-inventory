@@ -1,4 +1,4 @@
-name: Kyobo sequential QA tool installation
+name: Kyobo Kea2 only installation
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
@@ -30,7 +30,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/kyobo-qa-tools
-          key: kyobo-qa-tools-linux-x64-py312-v1-kea124-fastbotd057b99-artemis351ca84-droidbotcc4cc93-maestro2130
+          key: kyobo-kea2-only-linux-x64-py312-v1-kea124
       - name: 1 - Install and check Kea2
         run: |
           set -euo pipefail
@@ -45,77 +45,13 @@ jobs:
           "$t/kea2/bin/kea2" run --help
           "$t/kea2/bin/pip" show kea2-python
           echo KEA2_INSTALL_PASS
-      - name: 2 - Install official Fastbot binaries and check ABI
-        run: |
-          set -euo pipefail
-          t="$RUNNER_TEMP/kyobo-qa-tools"
-          if [ ! -d "$t/fastbot/.git" ]; then
-            git clone --no-checkout https://github.com/bytedance/Fastbot_Android.git "$t/fastbot"
-            git -C "$t/fastbot" checkout --detach d057b99115caf0c315d2b3bd6950326f3a51045c
-          fi
-          cd "$t/fastbot"
-          test "$(git rev-parse HEAD)" = d057b99115caf0c315d2b3bd6950326f3a51045c
-          for f in monkeyq.jar framework.jar fastbot-thirdpart.jar; do
-            test -s "$f"
-            unzip -tq "$f"
-          done
-          test -s libs/x86_64/libfastbot_native.so
-          readelf -h libs/x86_64/libfastbot_native.so | grep -E 'Class:|Machine:'
-          sha256sum monkeyq.jar framework.jar fastbot-thirdpart.jar libs/x86_64/libfastbot_native.so
-          echo FASTBOT_HOST_INSTALL_PASS
-      - name: 3 - Install official ARTEMIS
-        run: |
-          set -euo pipefail
-          t="$RUNNER_TEMP/kyobo-qa-tools"
-          if [ ! -x "$t/uv/bin/uv" ]; then
-            python -m venv "$t/uv"
-            "$t/uv/bin/pip" install uv
-          fi
-          if [ ! -d "$t/artemis/.git" ]; then
-            git clone --no-checkout https://github.com/google/artemis.git "$t/artemis"
-            git -C "$t/artemis" checkout --detach 351ca8422f7b5b54e80a9c1ce03a222e02415b6b
-          fi
-          cd "$t/artemis"
-          test "$(git rev-parse HEAD)" = 351ca8422f7b5b54e80a9c1ce03a222e02415b6b
-          "$t/uv/bin/uv" --version
-          "$t/uv/bin/uv" sync --locked --python "$(command -v python)"
-          "$t/uv/bin/uv" run --no-sync artemis --help
-          echo ARTEMIS_CLI_INSTALL_PASS
-          echo ARTEMIS_MODEL_AND_DEVICE_EXECUTION_NOT_TESTED
-      - name: 4 - Install official DroidBot
-        run: |
-          set -euo pipefail
-          t="$RUNNER_TEMP/kyobo-qa-tools"
-          if [ ! -d "$t/droidbot/.git" ]; then
-            git clone --no-checkout https://github.com/honeynet/droidbot.git "$t/droidbot"
-            git -C "$t/droidbot" checkout --detach cc4cc93cc53941ccc188c59ef45ab173e2347113
-          fi
-          test "$(git -C "$t/droidbot" rev-parse HEAD)" = cc4cc93cc53941ccc188c59ef45ab173e2347113
-          if [ ! -x "$t/droidbot-venv/bin/droidbot" ]; then
-            python -m venv "$t/droidbot-venv"
-            "$t/droidbot-venv/bin/pip" install -e "$t/droidbot"
-          fi
-          "$t/droidbot-venv/bin/droidbot" -h
-          echo DROIDBOT_INSTALL_PASS
-      - name: 5 - Install official Maestro CLI
-        run: |
-          set -euo pipefail
-          t="$RUNNER_TEMP/kyobo-qa-tools"
-          if [ ! -x "$t/maestro/bin/maestro" ]; then
-            curl -fLsS --retry 3 https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.13.0/maestro.zip -o "$t/maestro.zip"
-            echo "ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff  $t/maestro.zip" | sha256sum -c -
-            unzip -q "$t/maestro.zip" -d "$t"
-            rm "$t/maestro.zip"
-          fi
-          "$t/maestro/bin/maestro" --version
-          echo MAESTRO_INSTALL_PASS
       - name: Save installed tools only
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/kyobo-qa-tools
-          key: kyobo-qa-tools-linux-x64-py312-v1-kea124-fastbotd057b99-artemis351ca84-droidbotcc4cc93-maestro2130
+          key: kyobo-kea2-only-linux-x64-py312-v1-kea124
       - name: Report scope
         run: |
-          echo 'FIVE_TOOLS_HOST_INSTALL_PASS'
-          echo 'Host installation only; emulator helpers, real application exploration and feature assertions must be separately tested.'
+          echo 'KEA2_ONLY_HOST_INSTALL_PASS'
+          echo 'Kea2 installation only; real application exploration and feature assertions are not verified.'
