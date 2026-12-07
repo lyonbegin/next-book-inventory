@@ -52,9 +52,20 @@ adb('shell','svc','wifi','disable');adb('shell','svc','data','disable')
 print(adb('install',os.environ['RUNNER_TEMP']+'/kyobo-pair/candidate.apk',timeout=180),flush=True)
 launcher=adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',P).strip().splitlines()[-1]
 print('RESOLVED_LAUNCHER',launcher,flush=True)
-assert launcher.startswith(P+'/'),launcher
-targets=[('launcher',launcher),('store',P+'/mok.android.ui.activity.intro.IntroActivity'),('ebook',P+'/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2DefaultAlias')]
+query=adb('shell','cmd','package','query-activities','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',P)
+save('launcher-query.txt',query)
+launchers=list(dict.fromkeys(re.findall(re.escape(P)+r'/[A-Za-z0-9_.$]+',query)))
+print('DECLARED_LAUNCHERS',launchers,flush=True)
 failures=[]
+if not launcher.startswith(P+'/'):
+    failures.append('implicit launcher resolution ambiguous or unavailable: '+launcher)
+# Multiple launcher activities are not by themselves proof of a crash.
+# Continue each actual launcher test even if implicit resolution fails.
+targets=[('launcher-'+str(i+1),x) for i,x in enumerate(launchers)]
+for label,x in [('store',P+'/mok.android.ui.activity.intro.IntroActivity'),('ebook',P+'/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2DefaultAlias')]:
+    if not any(c==x for _,c in targets):targets.append((label,x))
+if not launchers:failures.append('no launcher activity enumerated')
+print('TEST_TARGETS',targets,flush=True)
 for name,component in targets:
     adb('shell','am','force-stop',P)
     adb('logcat','-b','all','-c')
@@ -70,7 +81,7 @@ for name,component in targets:
         pid=adb('shell','pidof',P,check=False).strip()
         ebookpid=adb('shell','pidof',P+':ebook',check=False).strip()
         print('CHECKPOINT',name,i+1,'PIDS',pid,ebookpid,'FOREGROUND',fg,flush=True)
-        if P+'/' not in fg:
+        if P+'/' not in fg or not (pid or ebookpid):
             left=True
         if logs(name+f'-{i+1:02}'):
             failures.append(name+': target crash or ANR')
@@ -90,7 +101,7 @@ for name,component in targets:
                 else:search='SEARCH_OPENED_INPUT_UNVERIFIED'
                 print('SEARCH_STATUS',name,search,flush=True)
     if left:failures.append(name+': foreground lost at checkpoint')
-    if not search.startswith('SUBMITTED'):failures.append(name+': search not verified')
+    if not search.startswith('SUBMITTED'):failures.append(name+': search input not verified')
     print('CASE_END',name,'SEARCH',search,'FOREGROUND_LOST',left,flush=True)
 print('EXTENDED_QA_FAILURES',failures,flush=True)
 print('LIMITATION: offline UI only; actual search results and ARM64 physical device unverified',flush=True)
