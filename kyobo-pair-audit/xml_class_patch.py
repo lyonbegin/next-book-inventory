@@ -36,11 +36,12 @@ def patch(d,wanted):
     assert u16(d,0)==3 and u32(d,4)==len(d)
     h=u16(d,2); items=list(chunks(d,h,len(d)))
     pools=[x for x in items if x[1]==1];assert len(pools)==1
-    p,t,ph,n=pools[0];pool=d[p:p+n]
+    p,t,pool_header,n=pools[0];pool=d[p:p+n]
+    assert pool_header>=28
     count,styles,flags,start,style_start=struct.unpack_from('<5I',pool,8)
-    assert styles==0 and style_start==0 and start>=ph+4*count
+    assert styles==0 and style_start==0 and start>=pool_header+4*count
     utf8=bool(flags&256)
-    offsets=[u32(pool,ph+4*i) for i in range(count)]
+    offsets=[u32(pool,pool_header+4*i) for i in range(count)]
     strings=[]
     for off in offsets:
         pos=start+off; size,pos=length(pool,pos,utf8)
@@ -87,8 +88,8 @@ def patch(d,wanted):
     assert seen==wanted,(seen,wanted)
     assert all(end_seen[k]<=seen[k] for k in end_seen)
     # Existing indices and encoded strings remain intact; append only new entries.
-    header=bytearray(pool[:ph]); put(header,8,count+len(newidx));put(header,16,flags&~1);put(header,20,start+4*len(newidx))
-    newpool=header+pool[ph:ph+4*count]+b''.join(struct.pack('<I',off) for _,off in newidx.values())+pool[ph+4*count:]+extra
+    header=bytearray(pool[:pool_header]); put(header,8,count+len(newidx));put(header,16,flags&~1);put(header,20,start+4*len(newidx))
+    newpool=header+pool[pool_header:pool_header+4*count]+b''.join(struct.pack('<I',off) for _,off in newidx.values())+pool[pool_header+4*count:]+extra
     newpool.extend(b'\0'*((-len(newpool))%4));put(newpool,4,len(newpool))
     out=bytearray(d[:h])+b''.join(newpool if x is None else x for x in body)
     put(out,4,len(out));list(chunks(out,h,len(out)))
