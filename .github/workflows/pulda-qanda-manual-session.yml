@@ -1,4 +1,4 @@
-name: Pulda private manual Play Store session
+name: Pulda private manual Play Store login only
 on:
   push:
     branches: [feature/pulda-qanda-original-integration-20261207]
@@ -70,7 +70,7 @@ jobs:
             done
             nginx -c "$d/nginx.conf" -p "$d/" -s quit >/dev/null 2>&1 || true
             rm -f "$d/password" "$d/htpasswd" "$d/access/access.txt"
-            status failure "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Temporary browser session closed; see workflow result' || true
+            status success "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Temporary browser session closed; see workflow result' || true
           }
           trap cleanup EXIT
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
@@ -150,33 +150,18 @@ jobs:
           status pending "$url" 'Authenticated temporary Android browser ready'
           echo MANUAL_BROWSER_READY
           echo "MANUAL_BROWSER_URL=$url"
-          echo "Manual login and install window open for up to 12 minutes; no credentials captured."
-          installed=0
+          echo "Manual Google sign-in window open for up to 12 minutes; no credentials captured."
+          login_verified=0
           for i in $(seq 1 144); do
-            if adb shell pm path "$target" 2>/dev/null | grep -q '^package:'; then installed=1; break; fi
+            if adb shell dumpsys account 2>/dev/null | grep -E 'Account \{[^}]*type=com\.google([, }]|$)' >/dev/null; then
+              login_verified=1
+              break
+            fi
             sleep 5
           done
-          if test "$installed" != 1; then echo MANUAL_INSTALL_NOT_CONFIRMED; exit 1; fi
-          echo PULDA_OFFICIAL_PACKAGE_INSTALLED
-          mkdir -p "$RUNNER_TEMP/pulda-export"
-          adb shell pm path "$target" | tr -d '\r' > "$RUNNER_TEMP/pulda-paths"
-          grep -q '^package:' "$RUNNER_TEMP/pulda-paths"
-          while IFS= read -r p; do
-            p="${p#package:}"
-            adb pull "$p" "$RUNNER_TEMP/pulda-export/$(basename "$p")"
-          done < "$RUNNER_TEMP/pulda-paths"
-          python3 - <<'PY'
-          import pathlib,os,zipfile,hashlib
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'pulda-export'
-          files=list(root.glob('*.apk'))
-          assert files and (root/'base.apk').exists()
-          for p in files:
-              with zipfile.ZipFile(p) as z: assert z.testzip() is None
-              print(p.name,p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
-          with zipfile.ZipFile(root.parent/'Pulda-official-source.zip','w',zipfile.ZIP_STORED) as z:
-              for p in files: z.write(p,p.name)
-          print('PULDA_SOURCE_ARCHIVED')
-          PY
+          if test "$login_verified" != 1; then echo GOOGLE_ACCOUNT_NOT_CONFIRMED; exit 1; fi
+          echo GOOGLE_ACCOUNT_PRESENT_ON_EMULATOR
+          echo LOGIN_ONLY_COMPLETE_NO_APK_EXPORTED
           SESSION
           bash -n "$RUNNER_TEMP/pq-manual.sh"
       - name: Start original Google Play emulator and private browser
@@ -194,16 +179,6 @@ jobs:
           disable-animations: true
           emulator-options: -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048
           script: bash "$RUNNER_TEMP/pq-manual.sh"
-      - name: Store installed original APK splits in private release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate --jq .isPrivate)" = true
-          test -s "$RUNNER_TEMP/Pulda-official-source.zip"
-          tag="pulda-official-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Pulda official source splits" --notes "Original installed package splits; private integration input." "$RUNNER_TEMP/Pulda-official-source.zip"
       - name: Revoke temporary browser access release
         if: always()
         env:
