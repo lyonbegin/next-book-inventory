@@ -1,0 +1,195 @@
+name: TradingView Kiwoom compiled package offline install diagnostic
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['.github/workflows/tradingview-kiwoom-install-diagnostic.yml']
+  workflow_dispatch:
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  build-and-install-diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/tv-package-intermediate/merged-static-intermediate.unsigned.apk
+            ${{ runner.temp }}/tv-package-intermediate/report.json
+            ${{ runner.temp }}/tv-package-intermediate/package-validation.json
+            ${{ runner.temp }}/tv-package-intermediate/compiled-manifest.txt
+            ${{ runner.temp }}/tv-package-intermediate/*manifest.pb
+          key: tv-kiwoom-package-intermediate-v1-532d7d8e4de49cd270f85c877b9905d12e7b9555e28cdccd43e67e2b45740df2
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tv-resource-merged
+          key: tv-kiwoom-merged-resource-v1-7d48e1bd7825f0d1c9b9212d151802ceda2ab01dbcd18449711d9a270daaf8e3
+          fail-on-cache-miss: true
+      - name: Locate existing Android SDK and build tools
+        run: |
+          set -euo pipefail
+          sdk="$(realpath "$(printenv ANDROID_SDK_ROOT || printenv ANDROID_HOME || echo /usr/local/lib/android/sdk)")"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$manager"; then manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)"; fi
+          test -x "$manager"
+          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$bt/aapt2" && test -x "$bt/apksigner" && test -x "$bt/zipalign"
+          printf 'SDK_ROOT=%s\nSDKMANAGER=%s\nBT=%s\nANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$manager" "$bt" "$sdk" "$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/emulator" "$sdk/platform-tools" >> "$GITHUB_PATH"
+          df -h "$sdk" "$RUNNER_TEMP"
+      - name: Restore signed diagnostic APK if already built
+        uses: actions/cache/restore@v4
+        id: signed
+        with:
+          path: ${{ runner.temp }}/tv-install-diagnostic
+          key: tv-kiwoom-install-diagnostic-v1-9fc4cc82da11ff053
+      - name: Compile and sign isolated offline package with original required splits retained
+        if: steps.signed.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          schema="$RUNNER_TEMP/tv-schema"
+          mkdir -p "$schema/frameworks/base/tools/aapt2" "$RUNNER_TEMP/tv-install-diagnostic"
+          for file in Resources.proto Configuration.proto; do
+            curl -fsSL --retry 3 "https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/tools/aapt2/$file?format=TEXT" | base64 -d > "$schema/frameworks/base/tools/aapt2/$file"
+          done
+          python3 -m venv "$RUNNER_TEMP/tv-proto-venv"
+          "$RUNNER_TEMP/tv-proto-venv/bin/pip" install 'grpcio-tools==1.70.0' 'protobuf==5.29.5'
+          "$RUNNER_TEMP/tv-proto-venv/bin/python" -m grpc_tools.protoc -I"$schema" --python_out="$schema" "$schema/frameworks/base/tools/aapt2/Resources.proto" "$schema/frameworks/base/tools/aapt2/Configuration.proto"
+          PYTHONPATH="$schema" "$RUNNER_TEMP/tv-proto-venv/bin/python" - <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,zipfile
+          from frameworks.base.tools.aapt2 import Resources_pb2 as pb
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          package=root/'tv-package-intermediate'
+          res=root/'tv-resource-merged'
+          out=root/'tv-install-diagnostic'
+          src=package/'merged-static-intermediate.unsigned.apk'
+          expected=json.loads((package/'package-validation.json').read_text())
+          with src.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==expected['sha256']
+          assert expected['sha256']=='9fc4cc82da11ff0538a16986a56e7ea6cabbafeb01280603698216458380ee5c'
+          qa='com.hitel.tradingviewkiwoom.qa'
+          android='http://schemas.android.com/apk/res/android'
+          def attr(e,ns,name):
+              return next((a for a in e.attribute if a.namespace_uri==ns and a.name==name),None)
+          def update_string(a,v):
+              a.value=v
+              if a.HasField('compiled_item'):
+                  if a.compiled_item.HasField('str'):a.compiled_item.str.value=v
+                  elif a.compiled_item.HasField('raw_str'):a.compiled_item.raw_str.value=v
+                  else:raise ValueError('Unsupported compiled attribute string')
+          original_required=set()
+          for module in ('tradingview','kiwoom_s','kiwoom_global'):
+              doc=pb.XmlNode.FromString((res/(module+'.original-manifest.pb')).read_bytes())
+              a=attr(doc.element,android,'requiredSplitTypes')
+              if a is not None:original_required.update(x.strip() for x in a.value.split(',') if x.strip())
+          assert original_required=={'base__abi','base__density'},original_required
+          doc=pb.XmlNode.FromString((package/'manifest-candidate.pb').read_bytes())
+          identity=attr(doc.element,'','package')
+          assert identity is not None
+          update_string(identity,qa)
+          required=attr(doc.element,android,'requiredSplitTypes')
+          assert required is not None
+          update_string(required,','.join(sorted(original_required)))
+          # All other manifest declarations remain untouched. No split requirement is removed.
+          proto=root/'tv-diagnostic-resources.proto.apk'
+          binary=root/'tv-diagnostic-resources.binary.apk'
+          with zipfile.ZipFile(res/'merged-resources.proto.apk') as z,zipfile.ZipFile(proto,'w',zipfile.ZIP_DEFLATED) as t:
+              for n in z.namelist():
+                  if n!='AndroidManifest.xml':t.writestr(n,z.read(n))
+              t.writestr('AndroidManifest.xml',doc.SerializeToString())
+          aapt=str(pathlib.Path(os.environ['BT'])/'aapt2')
+          subprocess.run([aapt,'convert','--output-format','binary','-o',str(binary),str(proto)],check=True)
+          unsigned=root/'tv-diagnostic-unsigned.apk'
+          with zipfile.ZipFile(src) as z,zipfile.ZipFile(binary) as b,zipfile.ZipFile(unsigned,'w',zipfile.ZIP_DEFLATED) as t:
+              for n in z.namelist():
+                  data=b.read(n) if n=='AndroidManifest.xml' else z.read(n)
+                  mode=zipfile.ZIP_STORED if n=='resources.arsc' or n.endswith('.so') else zipfile.ZIP_DEFLATED
+                  t.writestr(n,data,compress_type=mode)
+          with zipfile.ZipFile(src) as z,zipfile.ZipFile(unsigned) as t:
+              assert set(z.namelist())==set(t.namelist())
+              for n in z.namelist():
+                  if n!='AndroidManifest.xml':assert hashlib.sha256(z.read(n)).digest()==hashlib.sha256(t.read(n)).digest(),n
+          xml=subprocess.run([aapt,'dump','xmltree',str(unsigned),'--file','AndroidManifest.xml'],check=True,capture_output=True,text=True).stdout
+          assert qa in xml and 'base__abi,base__density' in xml
+          print('DIAGNOSTIC_MANIFEST_VERIFIED',json.dumps({'package':qa,'required_split_types':sorted(original_required),'scope':'install only, not production or runtime validated'}),flush=True)
+          PY
+          "$BT/zipalign" -P 16 -f 4 "$RUNNER_TEMP/tv-diagnostic-unsigned.apk" "$RUNNER_TEMP/tv-diagnostic-aligned.apk"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/tv-ephemeral-qa.jks" -storepass changeit -keypass changeit -alias offline-qa -keyalg RSA -keysize 2048 -validity 365 -dname 'CN=HITEL offline QA, O=Local Test, C=KR'
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/tv-ephemeral-qa.jks" --ks-pass pass:changeit --key-pass pass:changeit --out "$RUNNER_TEMP/tv-install-diagnostic/diagnostic.apk" "$RUNNER_TEMP/tv-diagnostic-aligned.apk"
+          rm -f "$RUNNER_TEMP/tv-ephemeral-qa.jks" "$RUNNER_TEMP/tv-diagnostic-unsigned.apk" "$RUNNER_TEMP/tv-diagnostic-aligned.apk"
+      - name: Verify signed diagnostic build
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/tv-install-diagnostic/diagnostic.apk"
+          "$BT/apksigner" verify --verbose "$p"
+          "$BT/zipalign" -c -P 16 4 "$p"
+          sha256sum "$p"
+          stat -c 'DIAGNOSTIC_APK_BYTES=%s' "$p"
+          echo SIGNED_DIAGNOSTIC_APK_VERIFIED
+      - name: Save diagnostic APK before runtime test
+        if: steps.signed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tv-install-diagnostic
+          key: tv-kiwoom-install-diagnostic-v1-9fc4cc82da11ff053
+      - name: Restore existing emulator system image
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
+          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
+          fail-on-cache-miss: true
+      - name: Prepare only missing emulator runtime components
+        run: |
+          set -euo pipefail
+          test -s "$SDK_ROOT/system-images/android-34/google_apis/x86_64/system.img"
+          if ! test -x "$SDK_ROOT/platform-tools/adb"; then "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install platform-tools; fi
+          if ! test -x "$SDK_ROOT/emulator/emulator"; then "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install emulator; fi
+          if ! ldconfig -p | grep -F 'libpulse.so.0' > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -version
+          emulator -accel-check
+      - name: Boot one emulator and test actual signed merged APK installation
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tv-install-diagnostic"
+          echo no | avdmanager create avd --force -n tv_qa_api34 --package 'system-images;android-34;google_apis;x86_64' --device pixel_2
+          emulator -avd tv_qa_api34 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 4096 > "$root/emulator.log" 2>&1 &
+          pid=$!
+          trap 'tail -60 "$root/emulator.log" || true; adb emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          for n in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          echo EMULATOR_BOOT_VERIFIED
+          adb shell getprop ro.product.cpu.abilist
+          adb shell svc wifi disable
+          adb shell svc data disable
+          python3 -u - <<'PY'
+          import json,os,pathlib,subprocess
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-install-diagnostic'
+          p=subprocess.run(['adb','install',str(root/'diagnostic.apk')],capture_output=True,text=True,timeout=240)
+          q=subprocess.run(['adb','shell','pm','path','com.hitel.tradingviewkiwoom.qa'],capture_output=True,text=True,timeout=30)
+          row={'install_exit':p.returncode,'output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines(),'installed':p.returncode==0 and bool(q.stdout.strip()),'runtime_tested':False,'scope':'offline install diagnostic with required splits unchanged or strengthened; no app launch'}
+          print('MERGED_APK_INSTALL_DIAGNOSTIC',json.dumps(row),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Real merged APK install diagnostic\n'+json.dumps(row,indent=2)+'\n')
+          if not row['installed']:raise SystemExit('Actual installation rejected; no bypass or fabricated splits')
+          PY
+      - name: Record diagnostic boundary
+        if: always()
+        run: echo 'This build is not eligible for final delivery: original classes/splits and security-sensitive configuration remain unresolved.' >> "$GITHUB_STEP_SUMMARY"
