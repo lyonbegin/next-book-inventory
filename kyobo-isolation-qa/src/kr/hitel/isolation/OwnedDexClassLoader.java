@@ -21,7 +21,7 @@ public final class OwnedDexClassLoader extends DexClassLoader {
     }
     @Override protected Class<?> loadClass(String name, boolean resolve)
             throws ClassNotFoundException {
-        synchronized (getClassLoadingLock(name)) {
+        synchronized (this) {
             Class<?> c = findLoadedClass(name);
             if (c == null) {
                 // Android/Java platform types must remain the platform's types.
