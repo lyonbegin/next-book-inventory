@@ -1,4 +1,4 @@
-name: TradingView Kiwoom independent emulator retry
+name: TradingView Kiwoom persistent sequential emulator QA
 on:
   push:
     branches: [feature/tradingview-kiwoom-original-integration-20261207]
@@ -10,10 +10,12 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  preserved-apk-inputs:
+  persistent-qa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 360
     steps:
+      - name: Record bounded session start
+        run: echo "QA_START=$(date +%s)" >> "$GITHUB_ENV"
       - name: Restore verified original APK inputs
         uses: actions/cache/restore@v4
         id: inputs
@@ -45,11 +47,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/tv-baseline-inputs
           key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
-  prepare-emulator:
-    needs: preserved-apk-inputs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
       - name: Discover existing runner SDK before any installation
         run: |
           set -euo pipefail
@@ -93,51 +90,15 @@ jobs:
           test -s "$image/system.img"
           test -s "$image/package.xml"
           "$SDK_ROOT/platform-tools/adb" version
-          "$SDK_ROOT/emulator/emulator" -version
           du -sh "$image"
-          echo SDK_ENVIRONMENT_VERIFIED
+          echo SDK_IMAGE_FILES_VERIFIED
       - name: Save system image before boot or APK tests
         if: steps.image.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
           key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
-  retest-emulator:
-    needs: prepare-emulator
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Restore existing original APKs
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/tv-baseline-inputs
-          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
-          fail-on-cache-miss: true
-      - name: Locate existing SDK and prepare PATH
-        run: |
-          set -euo pipefail
-          sdk="$(realpath "$(printenv ANDROID_SDK_ROOT || printenv ANDROID_HOME || echo /usr/local/lib/android/sdk)")"
-          test -d "$sdk"
-          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          if ! test -x "$manager"; then
-            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)"
-          fi
-          test -x "$manager"
-          test -x "$(dirname "$manager")/avdmanager"
-          echo "SDKMANAGER=$manager" >> "$GITHUB_ENV"
-          echo "SDK_ROOT=$sdk" >> "$GITHUB_ENV"
-          printf '%s\n' "$(dirname "$manager")" "$sdk/emulator" "$sdk/platform-tools" >> "$GITHUB_PATH"
-          echo "SDK_EXISTING=$sdk"
-          echo "SDKMANAGER_EXISTING=$manager"
-          "$manager" --version
-          df -h "$sdk" "$RUNNER_TEMP"
-      - name: Restore prepared system image
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
-          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
-          fail-on-cache-miss: true
-      - name: Verify inputs and enable KVM
+      - name: Install missing host runtime libraries and verify KVM
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/tv-baseline-inputs"
@@ -152,13 +113,25 @@ jobs:
           if ! test -x "$SDK_ROOT/emulator/emulator"; then
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install emulator
           fi
+          if ! ldconfig -p | grep -F 'libpulse.so.0' > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          "$SDK_ROOT/emulator/emulator" -version
+          ldd "$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64" | tee "$RUNNER_TEMP/qemu-deps.txt"
+          if grep -F 'not found' "$RUNNER_TEMP/qemu-deps.txt"; then
+            echo "EMULATOR_HOST_DEPENDENCY_MISSING"
+            exit 1
+          fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -c /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
           emulator -accel-check
-      - name: Boot emulator from restored image without rebuilding APKs
+      - name: Boot once and accept verified QA APKs sequentially in the same emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/tv-baseline-inputs"
@@ -177,22 +150,76 @@ jobs:
           adb shell getprop ro.product.cpu.abilist
           adb shell svc wifi disable
           adb shell svc data disable
-          python3 - <<'PY'
-          import json,os,pathlib,subprocess
+          python3 -u - <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,time
           root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-baseline-inputs'
-          rows=[]
+          repo=os.environ['GITHUB_REPOSITORY']
+          tag='tradingview-kiwoom-qa-candidates-v1'
+          qa_pkg='com.hitel.tradingviewkiwoom.qa'
+          def run(args,timeout=180):
+              return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+          def emit(kind,row):
+              print(kind,json.dumps(row,ensure_ascii=False),flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('\n'+kind+' '+json.dumps(row,ensure_ascii=False)+'\n')
+          def install(path,pkg):
+              p=run(['adb','install','-r',str(path)])
+              q=run(['adb','shell','pm','path',pkg],30)
+              return {'file':path.name,'package':pkg,'install_exit':p.returncode,'install_output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines()}
+          originals=[]
           for name,pkg in [('TradingView.apk','com.tradingview.tradingviewapp'),('default.apk','com.kiwoom.heromts'),('S.apk','com.daou.herosw')]:
-              p=subprocess.run(['adb','install',str(root/name)],capture_output=True,text=True,timeout=180)
-              q=subprocess.run(['adb','shell','pm','path',pkg],capture_output=True,text=True,timeout=30)
-              row={'file':name,'package':pkg,'install_exit':p.returncode,'install_output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines(),'scope':'unmodified original base APK; no launch'}
-              rows.append(row)
-              print('ORIGINAL_INSTALL_BASELINE',json.dumps(row),flush=True)
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Original install baseline only (not merged APK)\n'+json.dumps(rows,indent=2)+'\n')
-          if any(x['install_exit']!=0 or not x['installed_paths'] for x in rows):
-              raise SystemExit('One or more original base APK installations rejected; inspect results; no bypass attempted')
+              row=install(root/name,pkg)
+              originals.append(row)
+              emit('ORIGINAL_INSTALL_BASELINE',row)
+          sdk=pathlib.Path(os.environ['SDK_ROOT'])
+          tools=sorted([p for p in (sdk/'build-tools').iterdir() if (p/'aapt2').is_file() and (p/'apksigner').is_file()],key=lambda p:tuple(int(x) for x in re.findall(r'\d+',p.name)))
+          if not tools:raise RuntimeError('Build tools aapt2/apksigner absent')
+          bt=tools[-1]
+          deadline=int(os.environ['QA_START'])+330*60
+          seen=set()
+          latest_candidate_pass=None
+          next_heartbeat=0
+          print('QA_INTAKE_READY',json.dumps({'release':tag,'asset_pattern':'qa-<sha256>.apk','package':qa_pkg,'poll_seconds':60,'deadline_epoch':deadline,'scope':'install only; no app launch, authentication or trading'}),flush=True)
+          while time.time()<deadline:
+              if run(['adb','get-state'],20).stdout.strip()!='device':
+                  raise RuntimeError('Existing emulator lost; no silent reboot')
+              release=run(['gh','release','view',tag,'--repo',repo,'--json','assets,isDraft'],30)
+              if release.returncode==0:
+                  info=json.loads(release.stdout)
+                  if not info.get('isDraft'):
+                      for asset in sorted(info.get('assets',[]),key=lambda x:x.get('createdAt','')):
+                          if time.time()>deadline-300:break
+                          name=asset.get('name','')
+                          m=re.fullmatch(r'qa-([0-9a-f]{64})\.apk',name)
+                          if not m or name in seen:continue
+                          seen.add(name)
+                          path=root/name
+                          row={'file':name,'scope':'candidate install only','passed':False}
+                          try:
+                              if not 0<asset.get('size',0)<=1024*1024*1024:raise ValueError('candidate size rejected')
+                              d=run(['gh','release','download',tag,'--repo',repo,'--pattern',name,'--output',str(path)],180)
+                              if d.returncode:raise ValueError('candidate download failed')
+                              with path.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
+                              if digest!=m[1]:raise ValueError('candidate hash mismatch')
+                              sig=run([str(bt/'apksigner'),'verify',str(path)],90)
+                              if sig.returncode:raise ValueError('candidate APK signature invalid')
+                              bad=run([str(bt/'aapt2'),'dump','badging',str(path)],90)
+                              if bad.returncode or not re.search(r"^package: name='"+re.escape(qa_pkg)+r"'",bad.stdout,re.M):raise ValueError('candidate QA package does not match')
+                              row.update(install(path,qa_pkg))
+                              row['passed']=row['install_exit']==0 and bool(row['installed_paths'])
+                          except (ValueError,OSError,subprocess.TimeoutExpired) as e:
+                              row['error']=str(e)
+                          finally:
+                              path.unlink(missing_ok=True)
+                          latest_candidate_pass=row['passed']
+                          emit('QA_CANDIDATE_RESULT',row)
+              if time.time()>=next_heartbeat:
+                  print('QA_HEARTBEAT',json.dumps({'tested_candidates':len(seen),'emulator':'same running device','release_available':release.returncode==0}),flush=True)
+                  next_heartbeat=time.time()+300
+              time.sleep(min(60,max(0,deadline-time.time())))
+          emit('QA_SESSION_END',{'originals':originals,'candidates_seen':len(seen),'latest_candidate_pass':latest_candidate_pass})
+          if latest_candidate_pass is not True:raise SystemExit('No passing merged QA candidate; baseline is not integration success')
           PY
-      - name: Report retry failure boundary
+      - name: Report failure boundary
         if: failure()
         run: |
-          echo 'RETRY_FAILED: inspect previous step logs; original input and image caches are independent of the test.'
-          echo 'No DEX build or merged APK creation was performed by this workflow.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'QA_FAILED: inspect preceding logs. Original APK and image caches remain independent of test failure.' >> "$GITHUB_STEP_SUMMARY"
