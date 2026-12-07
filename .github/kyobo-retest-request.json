@@ -1,4 +1,4 @@
 {
-  "action": "idle",
-  "revision": "initial-db-qa"
+  "action": "stop",
+  "revision": "retire-db-candidate-for-new-theme-signed-qa"
 }
