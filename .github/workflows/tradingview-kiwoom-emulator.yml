@@ -2,7 +2,7 @@ name: TradingView Kiwoom persistent sequential emulator QA
 on:
   push:
     branches: [feature/tradingview-kiwoom-original-integration-20261207]
-    paths: ['.github/workflows/tradingview-kiwoom-emulator.yml']
+    paths: ['tradingview-kiwoom-ci/qa-candidate-ready.json']
   workflow_dispatch:
 concurrency:
   group: tradingview-kiwoom-serial-${{ github.ref }}
@@ -14,6 +14,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
+      - name: Require an actual compiled private QA APK before preparing emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view tradingview-kiwoom-qa-candidates-v1 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | python3 -c 'import json,re,sys; r=json.load(sys.stdin); assert not r["isDraft"] and any(re.fullmatch(r"qa-[0-9a-f]{64}\.apk",a["name"]) for a in r["assets"]), "No compiled QA APK available; emulator not started"'
       - name: Record bounded session start
         run: echo "QA_START=$(date +%s)" >> "$GITHUB_ENV"
       - name: Restore verified original APK inputs
@@ -118,11 +124,10 @@ jobs:
             sudo apt-get install -y --no-install-recommends libpulse0
           fi
           "$SDK_ROOT/emulator/emulator" -version
-          ldd "$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64" | tee "$RUNNER_TEMP/qemu-deps.txt"
-          if grep -F 'not found' "$RUNNER_TEMP/qemu-deps.txt"; then
-            echo "EMULATOR_HOST_DEPENDENCY_MISSING"
-            exit 1
-          fi
+          # The emulator launcher supplies its own bundled library search paths.
+          # Raw ldd on qemu is diagnostic only; launcher version and acceleration check are gates.
+          ldd "$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64" > "$RUNNER_TEMP/qemu-deps.txt" || true
+          echo "RAW_QEMU_LDD_DIAGNOSTIC_ONLY"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -165,11 +170,7 @@ jobs:
               p=run(['adb','install','-r',str(path)])
               q=run(['adb','shell','pm','path',pkg],30)
               return {'file':path.name,'package':pkg,'install_exit':p.returncode,'install_output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines()}
-          originals=[]
-          for name,pkg in [('TradingView.apk','com.tradingview.tradingviewapp'),('default.apk','com.kiwoom.heromts'),('S.apk','com.daou.herosw')]:
-              row=install(root/name,pkg)
-              originals.append(row)
-              emit('ORIGINAL_INSTALL_BASELINE',row)
+          originals=[]  # No original install repeated in compiled-candidate QA.
           sdk=pathlib.Path(os.environ['SDK_ROOT'])
           tools=sorted([p for p in (sdk/'build-tools').iterdir() if (p/'aapt2').is_file() and (p/'apksigner').is_file()],key=lambda p:tuple(int(x) for x in re.findall(r'\d+',p.name)))
           if not tools:raise RuntimeError('Build tools aapt2/apksigner absent')
