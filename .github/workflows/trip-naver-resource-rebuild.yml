@@ -7,24 +7,38 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: trip-naver-resource-rebuild
+  cancel-in-progress: false
 jobs:
   split-rebuild:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Require private repository and prepare resource workspace
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          mkdir -p "$RUNNER_TEMP/trip-naver/resource-rebuild"
+          free -h
+          df -h "$RUNNER_TEMP"
       - uses: actions/cache/restore@v4
+        id: tripcache
         with:
-          path: |
-            ${{ runner.temp }}/trip-naver/link/combined-dex
-            ${{ runner.temp }}/trip-naver/link/class-address-map.json
-            evidence/link.json
-          key: trip-naver-dex-v2-8920fa56-4985a391-a660a80f-${{ hashFiles('trip-naver-ci/*.py') }}
-          fail-on-cache-miss: true
+          path: ${{ runner.temp }}/trip-naver/resource-rebuild/trip
+          key: trip-naver-split-trip-v2-8920fa56
+      - uses: actions/cache/restore@v4
+        id: navercache
+        with:
+          path: ${{ runner.temp }}/trip-naver/resource-rebuild/naver
+          key: trip-naver-split-naver-v2-4985a391
       - name: Download exact originals and obtain resource inventory
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,29 +49,57 @@ jobs:
           gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'NAVER+Maps.+Navigation_6.13.1.2_APKPure.xapk' --output naver.xapk
           echo '8920fa56c174a17eb365db40846ad2244d32f643659c5774aedb4b5cc5c75a0f  trip.xapk' | sha256sum -c -
           echo '4985a3914c54f11133c3ee29ce1f6cd8d10e5be49d0733439e601430dd4d0637  naver.xapk' | sha256sum -c -
-      - name: Reconstruct each original split set independently
+      - name: Install pinned resource merger
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/trip-naver"
-          mkdir -p resource-rebuild
           curl -fLsS --retry 3 https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar -o apkeditor.jar
-          sha256sum apkeditor.jar
-          for module in trip naver; do
-            java -Xmx4g -jar apkeditor.jar m -i "$module.xapk" -o "resource-rebuild/$module-merged.apk"
-            test -s "resource-rebuild/$module-merged.apk"
+          echo 'a9cd40df818845456be6d696de6110c89edf4b0a0580cb83438ed6b25a366e67  apkeditor.jar' | sha256sum -c -
+          cat > merge-one.sh <<'SH'
+          set -euo pipefail
+          module="$1"
+          mkdir -p "resource-rebuild/$module"
+          out="resource-rebuild/$module/$module-merged.apk"
+          if [ -s "$out" ] && [ -s "resource-rebuild/$module/verified.sha256" ]; then
+            (cd "resource-rebuild/$module"; sha256sum -c verified.sha256)
+            echo "REUSING_MERGED_APK $module"
+            exit 0
+          fi
+          rm -f "$out"
+          # Bound heap to actual host memory; emit GC and resource usage for diagnosis.
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          heap_mb=$((total_mb*70/100))
+          if [ "$heap_mb" -gt 6000 ]; then heap_mb=6000; fi
+          test "$heap_mb" -ge 3500
+          echo "MERGE_START $module heap_mb=$heap_mb"
+          timeout --kill-after=30s 110m java "-Xmx${heap_mb}m" -Xlog:gc:stderr:time,level,tags -jar apkeditor.jar m -i "$module.xapk" -o "$out" > "$module-merge.log" 2>&1 &
+          p=$!
+          tail -n +1 -F "$module-merge.log" &
+          logpid=$!
+          trap 'kill "$logpid" 2>/dev/null || true' EXIT
+          while kill -0 "$p" 2>/dev/null; do
+            echo "MERGE_HEARTBEAT $module $(date -u +%FT%TZ)"
+            ps -o pid,etime,%cpu,%mem,rss,comm -p "$p" --ppid "$p" || true
+            sleep 30
           done
-      - name: Verify resource identities and file preservation
-        run: |
-          python3 - <<'PY'
-          import os, pathlib, zipfile, io, json, hashlib, collections, runpy, sys, subprocess
+          rc=0
+          wait "$p" || rc=$?
+          test "$rc" -eq 0 || { echo "MERGE_FAILED $module rc=$rc"; exit "$rc"; }
+          test -s "$out"
+          unzip -tq "$out"
+          echo "MERGE_FINISHED $module"
+          SH
+          cat > verify-one.py <<'PY'
+          import os, pathlib, zipfile, io, json, hashlib, collections, ast, struct, subprocess
           root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver'
-          # Reuse the established binary ARSC identity parser without changing its source or DEX cache key.
-          sys.argv=['trip-naver-ci/prepare_inputs.py',str(root)]
-          ns=runpy.run_path('trip-naver-ci/prepare_inputs.py')
+          # Load only the original parser functions; do not re-extract DEX or rerun compilation.
+          tree=ast.parse(pathlib.Path('trip-naver-ci/prepare_inputs.py').read_text())
+          ns={'struct':struct,'hashlib':hashlib}
+          exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef)],type_ignores=[]),'resource-parser','exec'),ns)
           entries=ns['entries']
           out=root/'resource-rebuild'
           r={}
-          for module in ('trip','naver'):
+          for module in (os.environ['MODULE'],):
               ids={}; paths=collections.defaultdict(set); dex={}; split_count=0
               with zipfile.ZipFile(root/(module+'.xapk')) as z:
                   for name in z.namelist():
@@ -71,7 +113,7 @@ jobs:
                           for f in a.infolist():
                               if not f.is_dir() and f.filename.startswith(('res/','assets/','lib/')):
                                   paths[f.filename].add(hashlib.sha256(a.read(f)).hexdigest())
-              merged=out/(module+'-merged.apk')
+              merged=out/module/(module+'-merged.apk')
               with zipfile.ZipFile(merged) as a:
                   actual=entries(a.read('resources.arsc'))
                   files=set(a.namelist())
@@ -82,21 +124,62 @@ jobs:
                   all_conflicts=sorted(p for p,v in paths.items() if len(v)>1)
                   r[module]={'split_count':split_count,'original_resource_ids':len(ids),'merged_resource_ids':len(actual),'missing_or_changed_ids':len(missing_ids),'extra_or_changed_ids':len(extra_ids),'original_unique_paths':len(paths),'missing_paths':len(missing),'changed_paths':len(changed),'original_conflicting_paths':len(all_conflicts),'missing_path_examples':sorted(missing)[:20],'changed_path_examples':sorted(changed)[:20],'merged_sha256':ns['sha'](merged)}
               aapt=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0/aapt2'
-              with (out/(module+'-resources.txt')).open('wb') as f: subprocess.run([str(aapt),'dump','resources',str(merged)],stdout=f,check=True)
-              with (out/(module+'-manifest.txt')).open('wb') as f: subprocess.run([str(aapt),'dump','xmltree',str(merged),'--file','AndroidManifest.xml'],stdout=f,check=True)
+              with (out/module/(module+'-resources.txt')).open('wb') as f: subprocess.run([str(aapt),'dump','resources',str(merged)],stdout=f,check=True)
+              with (out/module/(module+'-manifest.txt')).open('wb') as f: subprocess.run([str(aapt),'dump','xmltree',str(merged),'--file','AndroidManifest.xml'],stdout=f,check=True)
               print(module,json.dumps(r[module],ensure_ascii=True),flush=True)
-          r['scope']='Independent split reconstruction for offline analysis only; not the combined APK.'
-          r['combined_resource_table']=False
-          r['apk_installed']=False
-          (out/'report.json').write_text(json.dumps(r,indent=2))
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Independent split reconstruction\n\n```json\n'+json.dumps(r,indent=2)+'\n```\n')
-          assert sum(r[m]['original_resource_ids'] for m in ('trip','naver'))==152395
-          assert all(r[m]['missing_or_changed_ids']==0 and r[m]['extra_or_changed_ids']==0 for m in ('trip','naver')), 'Resource identity mismatch'
-          assert all(r[m]['missing_paths']==0 for m in ('trip','naver')), 'Some original paths not preserved'
-          print('SPLIT_RESOURCE_IDENTITIES_VERIFIED')
+          module=os.environ['MODULE']
+          item=r[module]
+          expected={'trip':116721,'naver':35674}[module]
+          (out/module/'report.json').write_text(json.dumps(item,indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## '+module+' resource identity/path check\n\n```json\n'+json.dumps(item,indent=2)+'\n```\n')
+          assert item['original_resource_ids']==expected
+          assert item['missing_or_changed_ids']==0 and item['extra_or_changed_ids']==0,'Resource identity mismatch'
+          assert item['missing_paths']==0,'Original paths missing'
+          # Changed file bytes and configurations require subsequent semantic comparison.
+          (out/module/'verified.sha256').write_text(item['merged_sha256']+'  '+module+'-merged.apk\n')
+          print('RESOURCE_ID_PATH_CHECK_PASSED',module)
           PY
+      - name: Reconstruct Trip.com split resources and verify
+        env:
+          MODULE: trip
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          bash merge-one.sh trip
+          cd "$GITHUB_WORKSPACE"
+          python3 "$RUNNER_TEMP/trip-naver/verify-one.py"
       - uses: actions/cache/save@v4
+        if: steps.tripcache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ${{ runner.temp }}/trip-naver/resource-rebuild
-          key: trip-naver-resource-splits-v1-8920fa56-4985a391-${{ hashFiles('.github/workflows/trip-naver-resource-rebuild.yml') }}
+          path: ${{ runner.temp }}/trip-naver/resource-rebuild/trip
+          key: trip-naver-split-trip-v2-8920fa56
+      - name: Reconstruct NAVER split resources and verify
+        env:
+          MODULE: naver
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/trip-naver"
+          bash merge-one.sh naver
+          cd "$GITHUB_WORKSPACE"
+          python3 "$RUNNER_TEMP/trip-naver/verify-one.py"
+      - uses: actions/cache/save@v4
+        if: steps.navercache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/trip-naver/resource-rebuild/naver
+          key: trip-naver-split-naver-v2-4985a391
+      - name: Record integration input readiness and unresolved collisions
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, json, zipfile, hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'trip-naver/resource-rebuild'
+          with zipfile.ZipFile(root/'trip/trip-merged.apk') as a, zipfile.ZipFile(root/'naver/naver-merged.apk') as b:
+              paths=set(a.namelist())&set(b.namelist())
+              groups={}
+              for prefix in ('res/','assets/','lib/'):
+                  p=sorted(n for n in paths if n.startswith(prefix) and not n.endswith('/'))
+                  same=[n for n in p if hashlib.sha256(a.read(n)).digest()==hashlib.sha256(b.read(n)).digest()]
+                  groups[prefix]={'overlap':len(p),'identical':len(same),'different':len(p)-len(same)}
+              result={'split_checkpoints_ready':True,'collision_summary':groups,'combined_resource_table':False,'integrated_apk_built':False}
+              print(json.dumps(result,indent=2))
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Integration input readiness\n\n```json\n'+json.dumps(result,indent=2)+'\n```\n')
+          PY
