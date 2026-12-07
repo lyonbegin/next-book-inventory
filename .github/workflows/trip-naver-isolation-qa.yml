@@ -1,0 +1,300 @@
+name: Trip Naver original ownership and isolated loading QA
+on:
+  push:
+    branches: [feature/trip-naver-original-integration-20261207]
+    paths: ['.github/workflows/trip-naver-isolation-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: trip-naver-integration-ordered
+  cancel-in-progress: false
+jobs:
+  original-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_SERIAL: emulator-5554
+      ROOT: ${{ runner.temp }}/trip-naver-isolation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Reuse private inputs and extract exact split sets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          mkdir -p "$ROOT" evidence
+          cd "$ROOT"
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Trip.com_+Book+Flights.+Hotels_8.61.2_APKPure.xapk' --output trip.xapk
+          gh release download trip-naver-input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'NAVER+Maps.+Navigation_6.13.1.2_APKPure.xapk' --output naver.xapk
+          echo '8920fa56c174a17eb365db40846ad2244d32f643659c5774aedb4b5cc5c75a0f  trip.xapk' | sha256sum -c -
+          echo '4985a3914c54f11133c3ee29ce1f6cd8d10e5be49d0733439e601430dd4d0637  naver.xapk' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile,hashlib,re,struct,json
+          root=pathlib.Path('.')
+          counts={'trip':(11,93594),'naver':(40,167795)}
+          base={'trip':'ctrip.english.apk','naver':'com.nhn.android.nmap.apk'}
+          ownership={}
+          def names(b):
+              assert b[:4]==b'dex\n'
+              u=lambda p:struct.unpack_from('<I',b,p)[0]
+              ns,so,nt,to=u(56),u(60),u(64),u(68)
+              nc,co=u(96),u(100)
+              result=set()
+              for i in range(nc):
+                  t=u(co+32*i);assert t<nt
+                  s=u(to+4*t);assert s<ns
+                  p=u(so+4*s)
+                  while b[p]&128:p+=1
+                  p+=1
+                  e=b.index(0,p)
+                  descriptor=b[p:e].decode('utf8','surrogatepass')
+                  assert descriptor.startswith('L') and descriptor.endswith(';')
+                  result.add(descriptor[1:-1].replace('/','.'))
+              assert len(result)==nc
+              return result
+          for owner in counts:
+              out=root/owner;out.mkdir()
+              manifest=[]
+              with zipfile.ZipFile(owner+'.xapk') as z:
+                  for i in z.infolist():
+                      if not i.filename.endswith('.apk'):continue
+                      n=pathlib.PurePosixPath(i.filename).name
+                      p=out/n;assert not p.exists()
+                      with z.open(i) as src,p.open('wb') as dst:
+                          import shutil;shutil.copyfileobj(src,dst)
+                      manifest.append({'name':n,'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'size':p.stat().st_size})
+              classes=set()
+              with zipfile.ZipFile(out/base[owner]) as z:
+                  dex=[n for n in z.namelist() if re.fullmatch(r'classes[0-9]*\.dex',n)]
+                  assert len(dex)==counts[owner][0]
+                  for n in dex:
+                      found=names(z.read(n));assert not classes&found
+                      classes.update(found)
+              assert len(classes)==counts[owner][1],(owner,len(classes))
+              (root/(owner+'-classes.txt')).write_text('\n'.join(sorted(classes))+'\n')
+              (root/(owner+'-splits.json')).write_text(json.dumps(manifest,indent=2))
+              ownership[owner]=classes
+              print('ORIGINAL_OWNER',owner,'splits',len(manifest),'dex',len(dex),'classes',len(classes))
+          both=ownership['trip']&ownership['naver']
+          print('ORIGINAL_CLASS_OVERLAP',len(both))
+          assert len(both)==7344
+          (root/'shared-classes.txt').write_text('\n'.join(sorted(both))+'\n')
+          PY
+      - name: Reuse tested SDK and system image
+        id: sdk
+        run: |
+          set -euo pipefail
+          for d in /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk; do if [ -d "$d" ]; then sudo rm -rf -- "$d"; fi; done
+          for bin in platform-tools emulator cmdline-tools/latest/bin; do echo "$ANDROID_HOME/$bin" >> "$GITHUB_PATH"; done
+          echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: image
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: trip-naver-api34-google-apis-x86_64-v2
+      - name: Verify original split signatures and prepare missing prerequisites
+        run: |
+          set -euo pipefail
+          packages=()
+          test -s "$ANDROID_HOME/platforms/android-34/android.jar" || packages+=('platforms;android-34')
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || packages+=('build-tools;35.0.0')
+          test -x "$ANDROID_HOME/emulator/emulator" || packages+=('emulator')
+          test -s "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img" || packages+=('system-images;android-34;google_apis;x86_64')
+          if (( ${#packages[@]} )); then sdkmanager --install "${packages[@]}"; fi
+          pkgs=()
+          for p in libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1; do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || pkgs+=("$p")
+          done
+          if (( ${#pkgs[@]} )); then sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends "${pkgs[@]}"; fi
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          for owner in trip naver; do
+            first=""
+            for apk in "$ROOT/$owner/"*.apk; do
+              cert=$("$bt/apksigner" verify --print-certs "$apk" | grep '^Signer #[0-9]* certificate SHA-256 digest:' | sort)
+              test -n "$cert"
+              if [ -z "$first" ]; then first="$cert"; else test "$first" = "$cert"; fi
+            done
+            echo "ORIGINAL_SIGNATURES_VERIFIED $owner"
+          done
+      - name: Build real ownership probe from verified Kyobo loader
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$ROOT/probe/src/kr/hitel/tripnaver" "$ROOT/probe/assets" "$ROOT/probe/classes" "$ROOT/probe/dex"
+          # Use the exact verified loader, not the Kyobo fixture classes.
+          gh api "repos/$GITHUB_REPOSITORY/contents/kyobo-isolation-qa/src/kr/hitel/isolation/OwnedDexClassLoader.java?ref=17b0d6c43920c6eec6f866e6926aeb246ff22abb" --jq .content | base64 -d > "$ROOT/probe/src/OwnedDexClassLoader.java"
+          cp "$ROOT/"*-classes.txt "$ROOT/probe/assets/"
+          cat > "$ROOT/probe/src/kr/hitel/tripnaver/ProbeActivity.java" <<'JAVA'
+          package kr.hitel.tripnaver;
+          import android.app.Activity;
+          import android.content.*;
+          import android.os.*;
+          import android.util.Log;
+          public class ProbeActivity extends Activity {
+              private int index=0; private ServiceConnection connection; private boolean bound;
+              private final Messenger replies=new Messenger(new Handler(Looper.getMainLooper()){
+                  @Override public void handleMessage(Message m) {
+                      Bundle b=m.getData(); Log.i("TRIP_NAVER_QA",b.getString("result","missing result"));
+                      if(bound){unbindService(connection);bound=false;}
+                      if(m.what!=1){Log.e("TRIP_NAVER_QA","ORIGINAL_LOADING_PROBE_FAIL");return;}
+                      index++;
+                      if(index==2){Log.i("TRIP_NAVER_QA","ORIGINAL_LOADING_PROBE_PASS");return;}
+                      next();
+                  }
+              });
+              @Override public void onCreate(Bundle b){super.onCreate(b);next();}
+              private void next(){
+                  Class<?> c=index==0?OwnerService.Trip.class:OwnerService.Naver.class;
+                  connection=new ServiceConnection(){
+                      @Override public void onServiceConnected(ComponentName n,IBinder binder){
+                          try{Message m=Message.obtain(null,1);m.replyTo=replies;new Messenger(binder).send(m);}
+                          catch(RemoteException e){Log.e("TRIP_NAVER_QA","IPC_FAIL",e);}
+                      }
+                      @Override public void onServiceDisconnected(ComponentName n){Log.e("TRIP_NAVER_QA","PROCESS_DISCONNECTED");}
+                  };
+                  bound=bindService(new Intent(this,c),connection,Context.BIND_AUTO_CREATE);
+                  if(!bound)Log.e("TRIP_NAVER_QA","BIND_FAILED");
+              }
+          }
+          JAVA
+          cat > "$ROOT/probe/src/kr/hitel/tripnaver/OwnerService.java" <<'JAVA'
+          package kr.hitel.tripnaver;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.os.*;
+          import java.io.*;
+          import java.util.*;
+          import kr.hitel.isolation.OwnedDexClassLoader;
+          public abstract class OwnerService extends Service {
+              abstract String owner();
+              public static final class Trip extends OwnerService {String owner(){return "trip";}}
+              public static final class Naver extends OwnerService {String owner(){return "naver";}}
+              private final Messenger endpoint=new Messenger(new Handler(Looper.getMainLooper()){
+                  @Override public void handleMessage(Message m){
+                      if(m.sendingUid!=android.os.Process.myUid()||m.replyTo==null)return;
+                      Messenger reply=m.replyTo;
+                      new Thread(()->{
+                          Bundle b=new Bundle(); int status=0;
+                          try{
+                              String o=owner(),pkg=o.equals("trip")?"ctrip.english":"com.nhn.android.nmap";
+                              ApplicationInfo info=getPackageManager().getApplicationInfo(pkg,0);
+                              Set<String> names=new HashSet<>();
+                              try(BufferedReader r=new BufferedReader(new InputStreamReader(getAssets().open(o+"-classes.txt"),"UTF-8"))){String line;while((line=r.readLine())!=null)names.add(line);}
+                              ArrayList<String> paths=new ArrayList<>();paths.add(info.sourceDir);
+                              if(info.splitSourceDirs!=null)Collections.addAll(paths,info.splitSourceDirs);
+                              OwnedDexClassLoader loader=new OwnedDexClassLoader(String.join(File.pathSeparator,paths),getCodeCacheDir().getAbsolutePath(),info.nativeLibraryDir,names);
+                              String entry=o.equals("trip")?"com.ctrip.ibu.myctrip.main.module.home.IBUHomeActivity":"com.naver.map.LaunchActivity";
+                              Class<?> c=Class.forName(entry,false,loader);
+                              if(c.getClassLoader()!=loader||!Activity.class.isAssignableFrom(c))throw new IllegalStateException("entry ownership/type");
+                              String sibling=o.equals("trip")?"com.naver.map.LaunchActivity":"com.ctrip.ibu.myctrip.main.module.home.IBUHomeActivity";
+                              boolean rejected=false;
+                              try{Class.forName(sibling,false,loader);}catch(ClassNotFoundException expected){rejected=true;}
+                              if(!rejected)throw new IllegalStateException("sibling class leakage");
+                              android.content.res.Resources res=getPackageManager().getResourcesForApplication(info);
+                              String label=String.valueOf(getPackageManager().getApplicationLabel(info));
+                              b.putString("result","OWNER_REAL_CLASS_PASS "+o+" pid="+android.os.Process.myPid()+" classes="+names.size()+" paths="+paths.size()+" entry="+entry+" original_resource_label="+label+" sibling_rejected=true initialized=false");
+                              status=1;
+                          }catch(Throwable e){b.putString("result","OWNER_REAL_CLASS_FAIL "+owner()+" "+e);}
+                          Message response=Message.obtain(null,status);response.setData(b);
+                          try{reply.send(response);}catch(RemoteException ignored){}
+                      }).start();
+                  }
+              });
+              @Override public IBinder onBind(Intent i){return endpoint.getBinder();}
+          }
+          JAVA
+          cat > "$ROOT/probe/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.hitel.tripnaver.probe">
+            <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
+            <queries><package android:name="ctrip.english"/><package android:name="com.nhn.android.nmap"/></queries>
+            <application android:label="Original ownership QA" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name="kr.hitel.tripnaver.ProbeActivity" android:exported="true"/>
+              <service android:name="kr.hitel.tripnaver.OwnerService$Trip" android:process=":trip" android:exported="false"/>
+              <service android:name="kr.hitel.tripnaver.OwnerService$Naver" android:process=":naver" android:exported="false"/>
+            </application>
+          </manifest>
+          XML
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          sdk="$ANDROID_HOME/platforms/android-34/android.jar"
+          javac --release 8 -cp "$sdk" -d "$ROOT/probe/classes" "$ROOT/probe/src/OwnedDexClassLoader.java" "$ROOT/probe/src/kr/hitel/tripnaver/"*.java
+          jar cf "$ROOT/probe/classes.jar" -C "$ROOT/probe/classes" .
+          "$bt/d8" --lib "$sdk" --min-api 28 --output "$ROOT/probe/dex" "$ROOT/probe/classes.jar"
+          "$bt/aapt2" link -I "$sdk" --manifest "$ROOT/probe/AndroidManifest.xml" -A "$ROOT/probe/assets" -o "$ROOT/probe/unsigned.apk"
+          (cd "$ROOT/probe/dex"; zip -q "$ROOT/probe/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$ROOT/probe/unsigned.apk" "$ROOT/probe/aligned.apk"
+          keytool -genkeypair -noprompt -keystore "$ROOT/probe/qa.jks" -storepass android -keypass android -alias qa -dname 'CN=Private Ownership QA' -keyalg RSA -keysize 2048 -validity 7
+          "$bt/apksigner" sign --ks "$ROOT/probe/qa.jks" --ks-pass pass:android --key-pass pass:android --out "$ROOT/probe/probe.apk" "$ROOT/probe/aligned.apk"
+          "$bt/apksigner" verify "$ROOT/probe/probe.apk"
+          echo ORIGINAL_OWNERSHIP_PROBE_BUILD_PASS
+      - name: Install untouched originals and verify actual ownership sequentially
+        run: |
+          set -euo pipefail
+          export ANDROID_USER_HOME="$ROOT/android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force --name trip_naver_original --package 'system-images;android-34;google_apis;x86_64' --path "$ANDROID_AVD_HOME/trip_naver_original.avd"
+          cfg="$ANDROID_AVD_HOME/trip_naver_original.avd/config.ini"
+          sed -i '/^disk.dataPartition.size=/d' "$cfg"
+          echo 'disk.dataPartition.size=4096M' >> "$cfg"
+          adb start-server
+          emulator -avd trip_naver_original -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -partition-size 4096 -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill || true; kill "$pid" 2>/dev/null || true; tail -40 evidence/emulator.log || true' EXIT
+          booted=0
+          for i in $(seq 1 150); do
+            kill -0 "$pid" || exit 1
+            if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then booted=1; break; fi
+            sleep 3
+          done
+          test "$booted" = 1
+          adb shell svc wifi disable
+          adb shell svc data disable
+          for owner in trip naver; do
+            if [ "$owner" = trip ]; then pkg=ctrip.english; else pkg=com.nhn.android.nmap; fi
+            adb install-multiple "$ROOT/$owner/"*.apk | tee "evidence/$owner-install.txt"
+            grep -Fx Success "evidence/$owner-install.txt"
+            adb shell pm path "$pkg" | tee "evidence/$owner-paths.txt"
+            count=$(grep -c '^package:' "evidence/$owner-paths.txt")
+            test "$count" = "$(find "$ROOT/$owner" -maxdepth 1 -name '*.apk' | wc -l)"
+            echo "ORIGINAL_SPLIT_INSTALL_PASS $owner splits=$count"
+            adb logcat -b crash -c
+            entry=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tr -d '\r' | tail -1)
+            if [[ "$entry" == "$pkg/"* ]]; then
+              adb shell am start -W -n "$entry" | tee "evidence/$owner-start.txt" || true
+              sleep 8
+              adb logcat -b crash -d -t 60 > "evidence/$owner-crash.txt"
+              if grep -q "$pkg" "evidence/$owner-crash.txt"; then echo "ORIGINAL_OFFLINE_START_CRASH $owner"; cat "evidence/$owner-crash.txt"; else echo "ORIGINAL_OFFLINE_START_RECORDED $owner"; fi
+            else echo "ORIGINAL_LAUNCHER_UNRESOLVED $owner"; fi
+            adb shell am force-stop "$pkg"
+          done
+          adb install "$ROOT/probe/probe.apk"
+          adb logcat -c
+          adb shell am start -W -n kr.hitel.tripnaver.probe/kr.hitel.tripnaver.ProbeActivity
+          for i in $(seq 1 60); do
+            adb logcat -d -s TRIP_NAVER_QA:I AndroidRuntime:E > evidence/ownership.log
+            if grep -q ORIGINAL_LOADING_PROBE_FAIL evidence/ownership.log; then cat evidence/ownership.log; exit 1; fi
+            if grep -q ORIGINAL_LOADING_PROBE_PASS evidence/ownership.log; then break; fi
+            sleep 3
+          done
+          cat evidence/ownership.log
+          grep -q 'OWNER_REAL_CLASS_PASS trip' evidence/ownership.log
+          grep -q 'OWNER_REAL_CLASS_PASS naver' evidence/ownership.log
+          grep -q ORIGINAL_LOADING_PROBE_PASS evidence/ownership.log
+          echo 'ORIGINAL_MODULE_LOOKUP_PASS; integrated Activity/Context/Application/JNI NOT verified'
+      - name: Record scope and logs
+        if: always()
+        run: |
+          echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Original packages installed separately; ownership probe checks class loading without initialization. Not an integrated APK or final UI.' >> "$GITHUB_STEP_SUMMARY"
+          for f in evidence/*-start.txt evidence/*-install.txt evidence/ownership.log; do if [ -f "$f" ]; then cat "$f"; fi; done
