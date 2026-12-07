@@ -5,7 +5,7 @@ on:
     paths: ['.github/workflows/pulda-qanda-manual-session.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   statuses: write
 concurrency:
   group: pulda-manual-play-session
@@ -40,13 +40,16 @@ jobs:
           DISPLAY=:99 xdpyinfo >/dev/null
           echo DISPLAY=:99 >> "$GITHUB_ENV"
           echo PRIVATE_BROWSER_SETUP_READY
-      - name: Deliver one-time browser password through private GitHub artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pulda-manual-access
-          path: ${{ runner.temp }}/pq-remote/access/access.txt
-          retention-days: 1
-          if-no-files-found: error
+      - name: Deliver temporary browser password through private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate --jq .isPrivate)" = true
+          tag="pulda-browser-access-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Temporary Pulda browser access" --notes "Private, short-lived access. Automatically deleted at session end." "$RUNNER_TEMP/pq-remote/access/access.txt"
+          echo PRIVATE_ACCESS_RELEASE_CREATED
       - name: Prepare manual session script
         shell: bash
         run: |
@@ -67,7 +70,7 @@ jobs:
             done
             nginx -c "$d/nginx.conf" -p "$d/" -s quit >/dev/null 2>&1 || true
             rm -f "$d/password" "$d/htpasswd" "$d/access/access.txt"
-            status success "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Browser session closed; see workflow result' || true
+            status failure "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Temporary browser session closed; see workflow result' || true
           }
           trap cleanup EXIT
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
@@ -75,6 +78,10 @@ jobs:
           adb shell input keyevent 82
           adb shell am start -W -a android.intent.action.VIEW -d "market://details?id=$target" -p com.android.vending
           echo PLAY_STORE_READY_FOR_MANUAL_LOGIN
+          for i in $(seq 1 20); do
+            if DISPLAY=:99 xdotool search --onlyvisible --name 'Android Emulator|Emulator' >/dev/null; then break; fi
+            sleep 1
+          done
           DISPLAY=:99 xdotool search --onlyvisible --name 'Android Emulator|Emulator' >/dev/null
           echo EMULATOR_WINDOW_VISIBLE
           x11vnc -display :99 -localhost -nopw -forever -shared -rfbport 5901 -quiet >"$d/vnc.log" 2>&1 &
@@ -136,6 +143,7 @@ jobs:
           done
           test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$public/vnc.html")" = 401
           curl -fsS --max-time 10 --user "pulda:$pass" "$public/vnc.html" >/dev/null
+          test "$(curl -sS --http1.1 -o /dev/null -w '%{http_code}' --max-time 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$public/websockify")" = 401
           curl -sS --http1.1 --max-time 5 --user "pulda:$pass" -D "$d/ws.headers" -o /dev/null -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$public/websockify" || true
           grep -Eq '^HTTP/1\.[01] 101' "$d/ws.headers"
           url="$public/vnc.html?autoconnect=1&resize=scale&path=websockify"
@@ -186,13 +194,26 @@ jobs:
           disable-animations: true
           emulator-options: -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048
           script: bash "$RUNNER_TEMP/pq-manual.sh"
-      - name: Store installed original APK splits
-        uses: actions/upload-artifact@v4
-        with:
-          name: pulda-official-source-manual
-          path: ${{ runner.temp }}/Pulda-official-source.zip
-          retention-days: 1
-          if-no-files-found: error
+      - name: Store installed original APK splits in private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate --jq .isPrivate)" = true
+          test -s "$RUNNER_TEMP/Pulda-official-source.zip"
+          tag="pulda-official-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Pulda official source splits" --notes "Original installed package splits; private integration input." "$RUNNER_TEMP/Pulda-official-source.zip"
+      - name: Revoke temporary browser access release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="pulda-browser-access-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
       - name: Delete temporary remote credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/pq-remote/password" "$RUNNER_TEMP/pq-remote/htpasswd" "$RUNNER_TEMP/pq-remote/access/access.txt"
