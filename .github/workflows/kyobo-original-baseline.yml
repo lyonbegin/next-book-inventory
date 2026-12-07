@@ -23,6 +23,88 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: test "$REPOSITORY_PRIVATE" = true
       - uses: actions/checkout@v4
+      - name: Restore immutable original APK inputs
+        id: original_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+      - name: Download existing private Drive inputs with authorized read-only credentials
+        if: steps.original_cache.outputs.cache-hit != 'true'
+        env:
+          DRIVE_OAUTH_JSON: ${{ secrets.KYOBO_DRIVE_OAUTH_JSON }}
+          DRIVE_ACCESS_TOKEN: ${{ secrets.KYOBO_DRIVE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, urllib.request, urllib.parse, urllib.error
+          root=pathlib.Path(os.environ["RUNNER_TEMP"],"kyobo-originals")
+          root.mkdir(parents=True,exist_ok=True)
+          config=os.environ.get("DRIVE_OAUTH_JSON","").strip()
+          token=os.environ.get("DRIVE_ACCESS_TOKEN","").strip()
+          if config:
+              try:
+                  cfg=json.loads(config)
+                  data=urllib.parse.urlencode({"client_id":cfg["client_id"],"client_secret":cfg["client_secret"],"refresh_token":cfg["refresh_token"],"grant_type":"refresh_token"}).encode()
+                  req=urllib.request.Request("https://oauth2.googleapis.com/token",data=data)
+                  with urllib.request.urlopen(req,timeout=60) as response:
+                      token=json.load(response)["access_token"]
+              except (ValueError,KeyError,urllib.error.URLError):
+                  raise SystemExit("DRIVE_OAUTH_REFRESH_FAILED: verify authorized read-only credential configuration")
+          if not token:
+              raise SystemExit("DRIVE_AUTH_MISSING: configure KYOBO_DRIVE_OAUTH_JSON or KYOBO_DRIVE_ACCESS_TOKEN in repository Actions secrets")
+          print("::add-mask::"+token,flush=True)
+          originals=[
+              ("1fzERZYt4u_owsqsM1oYU4n_nghC_uVGK","store.apk",8144233,"35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be"),
+              ("1Dh2d41FnPUSLtRcBeFn5Zx70M7pby1G7","splits.zip",78474377,"774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86")
+          ]
+          for file_id,name,size,expected in originals:
+              target=root/name
+              partial=target.with_suffix(target.suffix+".partial")
+              req=urllib.request.Request("https://www.googleapis.com/drive/v3/files/"+file_id+"?alt=media&supportsAllDrives=true",headers={"Authorization":"Bearer "+token})
+              digest=hashlib.sha256()
+              try:
+                  with urllib.request.urlopen(req,timeout=180) as response, partial.open("wb") as out:
+                      while True:
+                          block=response.read(1024*1024)
+                          if not block:break
+                          digest.update(block)
+                          out.write(block)
+                  if partial.stat().st_size!=size or digest.hexdigest()!=expected:
+                      raise SystemExit("DRIVE_INPUT_HASH_OR_SIZE_MISMATCH "+name)
+                  partial.replace(target)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit("DRIVE_DOWNLOAD_HTTP_"+str(exc.code)+" "+name)
+              except urllib.error.URLError:
+                  raise SystemExit("DRIVE_DOWNLOAD_CONNECTION_FAILED "+name)
+              finally:
+                  partial.unlink(missing_ok=True)
+              print("DRIVE_INPUT_VERIFIED",name,size,expected,flush=True)
+          PY
+      - name: Verify exact originals before caching or emulator execution
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-originals"
+          test "$(stat -c %s store.apk)" = 8144233
+          test "$(stat -c %s splits.zip)" = 78474377
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
+          mkdir -p ebook
+          unzip -oq splits.zip -d ebook
+          echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook/base.apk' | sha256sum -c -
+          test "$(find ebook -maxdepth 1 -name '*.apk' | wc -l)" = 4
+          stat -c 'ORIGINAL_APK_BYTES %n %s' store.apk ebook/*.apk
+          echo ORIGINAL_INPUT_SHA256_PASS
+      - name: Cache verified original inputs before any later runtime failure
+        if: steps.original_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -64,24 +146,6 @@ jobs:
           sudo chown "$USER" /dev/kvm
           emulator -accel-check
           echo SDK_CACHE_READY
-      - name: Transfer exact user-provided original APK inputs
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/kyobo-originals"
-          mkdir -p "$root/ebook"
-          store_url='https://sdmntprjapaneast.oaiusercontent.com/files/00000000-ff40-8209-8374-6802556ad150/raw?se=2026-12-07T17%3A27%3A01Z&sp=r&sv=2026-06-06&sr=b&scid=9faa93a3-8ff1-542f-846a-5fd41080097e&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-07T00%3A30%3A37Z&ske=2026-12-08T00%3A30%3A37Z&sks=b&skv=2026-06-06&sig=VhCT8jDLH/5ZJhV6BuBhe/0o7crHJDUj70Nx3velofw%3D'
-          split_url='https://sdmntprjapaneast.oaiusercontent.com/files/00000000-6288-8209-8e0a-6c3dce0bbe94/raw?se=2026-12-07T17%3A27%3A28Z&sp=r&sv=2026-06-06&sr=b&scid=dfa55162-d489-52ec-8db5-3d21dd307313&skoid=fe2e0858-51c5-47e9-acb7-46ebb9a0f396&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-06T22%3A18%3A27Z&ske=2026-12-07T22%3A18%3A27Z&sks=b&skv=2026-06-06&sig=tCFBgqQseVgfxfzBGnuKXofz3teqy5Jz9sTxPEK/6Mg%3D'
-          echo "::add-mask::$store_url"
-          echo "::add-mask::$split_url"
-          curl --fail --silent --location --retry 2 --max-time 300 "$store_url" -o "$root/store.apk"
-          curl --fail --silent --location --retry 2 --max-time 300 "$split_url" -o "$root/splits.zip"
-          cd "$root"
-          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
-          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
-          unzip -q splits.zip -d ebook
-          echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook/base.apk' | sha256sum -c -
-          test "$(find ebook -maxdepth 1 -name '*.apk' | wc -l)" = 4
-          echo ORIGINAL_INPUT_SHA256_PASS
       - name: Install and observe each original app sequentially
         run: |
           set -euo pipefail
