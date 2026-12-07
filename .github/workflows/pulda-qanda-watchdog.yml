@@ -1,0 +1,135 @@
+name: Pulda Qanda integration watchdog
+on:
+  push:
+    branches: [feature/pulda-qanda-original-integration-20261207]
+    paths: ['.github/workflows/pulda-qanda-watchdog.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+  statuses: write
+concurrency:
+  group: pulda-qanda-watchdog
+  cancel-in-progress: true
+jobs:
+  watchdog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Poll only Pulda Qanda integration runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WATCH_BRANCH: feature/pulda-qanda-original-integration-20261207
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u - <<'PY'
+          import os, subprocess, json, time, datetime, urllib.parse, re
+          repo=os.environ['GITHUB_REPOSITORY']
+          branch=os.environ['WATCH_BRANCH']
+          watchdog=os.environ['GITHUB_RUN_ID']
+          watch_sha=os.environ['GITHUB_SHA']
+          assert repo=='lyonbegin/next-book-inventory'
+          assert branch=='feature/pulda-qanda-original-integration-20261207'
+          paths={'.github/workflows/pulda-qanda-package.yml',
+                 '.github/workflows/pulda-qanda.yml',
+                 '.github/workflows/pulda-qanda-static-audit.yml',
+                 '.github/workflows/pulda-qanda-manual-session.yml'}
+          final_path='.github/workflows/pulda-qanda-package.yml'
+          tag='pulda-qanda-original-input-20261207'
+          def gh(path, method='GET', fields=None):
+              args=['gh','api','--method',method,path]
+              for k,v in (fields or {}).items(): args+=['-f',k+'='+v]
+              p=subprocess.run(args,capture_output=True,text=True,timeout=45)
+              if p.returncode: return None
+              return json.loads(p.stdout) if p.stdout.strip() else {}
+          def ts(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+          def emit(s): print(ts(),s,flush=True)
+          def status(state,desc,run_id):
+              endpoint=f'repos/{repo}/statuses/{watch_sha}'
+              data=gh(endpoint,'POST',{'state':state,'context':'pulda-qanda/watchdog','description':desc[:140],
+                   'target_url':f'https://github.com/{repo}/actions/runs/{run_id}'})
+              if data is None: emit('COMMIT_STATUS_WRITE_UNAVAILABLE; see watchdog live logs')
+          def joblogs(jid):
+              p=subprocess.run(['gh','api',f'repos/{repo}/actions/jobs/{jid}/logs'],
+                     capture_output=True,text=True,timeout=60)
+              if p.returncode: return ''
+              return p.stdout
+          def actual_markers(log):
+              # Match timestamped actual output, not echoed shell source.
+              safe=re.compile(r'^\S+\s+(DEX_CHECKPOINT_VERIFIED(?:: 8 DEX, 67628 classes)?|DEX_VERIFIED|EMULATOR_SHARED_LIBRARIES_READY|SDK_REUSED|Emulator booted\.|LIVE_JOB_READY|MANUAL_BROWSER_READY|LIVE_JOB_FINISHED|FINAL_APK_INSTALL_VERIFIED|FINAL_APK_SHA256 [0-9a-f]{64}|PULDA_ORIGINAL_INSTALLED|QANDA_ORIGINAL_INSTALLED|DIFFERENT_RESOURCE_PATHS \d+|STAGED_NON_CONFLICTING_PAYLOAD_FILES \d+)\s*$')
+              out=[]
+              for line in log.splitlines():
+                  m=safe.fullmatch(line.strip())
+                  if m: out.append(m.group(1))
+              return sorted(set(out))
+          def summary(line):
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(line+'\n')
+          if not (gh(f'repos/{repo}') or {}).get('private'):
+              raise SystemExit('Private repository verification failed')
+          deadline=time.monotonic()+330*60
+          seen=set()
+          retried=set()
+          previous=None
+          emit('WATCHDOG_STARTED interval=60s max=330min branch='+branch)
+          summary('## Pulda Qanda integration watchdog')
+          while time.monotonic()<deadline:
+              try:
+                  data=gh(f'repos/{repo}/actions/runs?branch={urllib.parse.quote(branch,safe="")}&per_page=50')
+                  if data is None:
+                      emit('POLL_API_ERROR'); time.sleep(60); continue
+                  runs=[r for r in data.get('workflow_runs',[]) if r.get('path','').split('@')[0] in paths and str(r['id'])!=watchdog]
+                  builds=[r for r in runs if r.get('path','').split('@')[0]==final_path]
+                  active=[r for r in runs if r['status']!='completed']
+                  release=gh(f'repos/{repo}/releases/tags/{tag}')
+                  assets={a['name']:a for a in (release or {}).get('assets',[])}
+                  inputs_ok=(assets.get('Pulda.zip',{}).get('size')==303775641 and assets.get('Qanda.zip',{}).get('size')==51177730)
+                  latest=builds[0] if builds else None
+                  snapshot=[]
+                  for r in active+([latest] if latest and latest not in active else []):
+                      jobs=gh(f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100")
+                      if jobs is None: continue
+                      for j in jobs.get('jobs',[]):
+                          steps=j.get('steps') or []
+                          running=[s['name'] for s in steps if s['status']=='in_progress']
+                          failed=[s['name'] for s in steps if s.get('conclusion')=='failure']
+                          snapshot.append((r['id'],r.get('run_attempt'),j['id'],j['status'],j.get('conclusion'),running,failed))
+                          key=(r['id'],r.get('run_attempt'),j['id'])
+                          if j['status']=='completed' and key not in seen:
+                              log=joblogs(j['id'])
+                              markers=actual_markers(log)
+                              emit(f"JOB_COMPLETED run={r['id']} job={j['id']} result={j.get('conclusion')} failed_steps={json.dumps(failed)} markers={json.dumps(markers)}")
+                              if log: seen.add(key)
+                              summary(f"- {ts()} [Run {r['id']}](https://github.com/{repo}/actions/runs/{r['id']}) / job {j['id']}: {j.get('conclusion')}; failed={failed}; markers={markers}")
+                              if r is latest and r['conclusion']=='success' and 'FINAL_APK_INSTALL_VERIFIED' in markers and any(m.startswith('FINAL_APK_SHA256 ') for m in markers):
+                                  art=gh(f"repos/{repo}/actions/runs/{r['id']}/artifacts?per_page=100")
+                                  if any(a.get('name')=='pulda-qanda-verified-apk' and not a.get('expired') and a.get('size_in_bytes',0)>0 for a in (art or {}).get('artifacts',[])):
+                                      emit('FINAL_APK_EVIDENCE_AND_ARTIFACT_PRESENT')
+                                      status('success','Final APK install evidence and downloadable artifact present',r['id'])
+                                      summary(f"Final APK evidence: https://github.com/{repo}/actions/runs/{r['id']}")
+                                      raise SystemExit(0)
+                  state=json.dumps({'inputs_metadata_present':inputs_ok,'active':len(active),'jobs':snapshot},ensure_ascii=False,sort_keys=True)
+                  emit('POLL '+state)
+                  run_id=latest['id'] if latest else watchdog
+                  desc='Waiting for private original APK bundles' if not inputs_ok else ('Integration jobs active' if active else 'Review latest integration result; final APK not verified')
+                  if state!=previous:
+                      status('pending',desc,run_id)
+                      previous=state
+                  # One bounded retry only for the exact missing-input failure after both assets exist.
+                  # Actual SHA-256 verification remains the packaging workflow's responsibility.
+                  if inputs_ok and latest and not active and latest['status']=='completed' and latest.get('conclusion')=='failure' and latest['id'] not in retried and latest.get('run_attempt',1)==1:
+                      jobs=gh(f"repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100") or {}
+                      failed=[s['name'] for j in jobs.get('jobs',[]) for s in (j.get('steps') or []) if s.get('conclusion')=='failure']
+                      if failed==['Obtain exact original APK bundles from private repository input']:
+                          retried.add(latest['id'])
+                          result=gh(f"repos/{repo}/actions/runs/{latest['id']}/rerun-failed-jobs",'POST')
+                          emit('INPUT_GATE_RETRY '+('accepted' if result is not None else 'permission_or_api_failure')+f" run={latest['id']}")
+                  if not inputs_ok: emit('BLOCKED_ORIGINAL_INPUT: no repeated build retry')
+              except (subprocess.TimeoutExpired,ValueError,KeyError,TypeError) as exc:
+                  emit('POLL_ERROR '+type(exc).__name__)
+              time.sleep(60)
+          emit('WATCHDOG_WINDOW_ENDED_FINAL_APK_NOT_VERIFIED')
+          summary('Watch window ended; final APK not verified. No automatic self-restart.')
+          status('failure','Watch window ended; final APK not verified',watchdog)
+          raise SystemExit(1)
+          PY
