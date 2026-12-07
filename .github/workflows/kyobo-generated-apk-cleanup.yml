@@ -1,0 +1,65 @@
+name: Remove obsolete Kyobo generated APKs
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-generated-apk-cleanup.yml']
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: write
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Remove rejected generated release APK and known candidate-only caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = lyonbegin/next-book-inventory
+          python3 - <<'PY'
+          import subprocess,json,os
+          repo=os.environ["GITHUB_REPOSITORY"]; base="repos/"+repo
+          def get(p):return json.loads(subprocess.check_output(["gh","api",p],text=True))
+          def delete(p):
+              subprocess.run(["gh","api","-X","DELETE",p],check=True)
+          def gone(p):
+              q=subprocess.run(["gh","api",p],capture_output=True,text=True)
+              if q.returncode==0 or "404" not in q.stderr:raise RuntimeError("Deletion not verified "+p)
+          release=get(base+"/releases/tags/kyobo-pair-startup-tested-qa-20261207")
+          for a in release["assets"]:
+              if a["id"]==845430421:
+                  assert a["name"]=="kyobo-pair-startup-tested.apk" and a["digest"]=="sha256:a941e0e3572d10719ff7087cf04eae508ccc027da5ad90489577e344c7e02332"
+                  p=base+"/releases/assets/"+str(a["id"])
+                  delete(p);gone(p);print("REJECTED_RELEASE_APK_DELETED",a["size"],flush=True)
+          # Only explicitly identified candidate APK caches. No input APKs,
+          # DEX-only caches, SDKs, emulator images or source files are touched.
+          exact={
+             "kyobo-private-db-qa-v1-c3cdc7523743-1f8cb383b05da0c9dff40a123d35bd429a17d0074cdba1c09298e648cc2931c6",
+             "kyobo-private-xml-repair-v1-d68202c2cda6504e5e5780367371840de43c5dba",
+             "kyobo-private-spi-qa-v1-abc8a78f1488a45c3bf3d1bdda7202cb037ad64b",
+             "kyobo-private-hub-qa-v1-b55efd33f61145bf3956172a84d16c9dee5430d3",
+             "kyobo-private-hub-qa-v1-c2a0bb2a526166f46886ca418e7c3741e8914125"
+          }
+          prefix="kyobo-apk-v1-linux-849db9f600fc256a059ab812c7be53d8bfbde0d79d35f342c7d6bc275fb0a977-35f9f23ab992-774c7c1f9746-3d4949105e5f-"
+          ref="refs/heads/feature/kyobo-pair-roundtrip-20261206"
+          found=[]
+          for page in range(1,101):
+              items=get(base+f"/actions/caches?per_page=100&page={page}")["actions_caches"]
+              found.extend(a for a in items if a["ref"]==ref and (a["key"] in exact or a["key"].startswith(prefix)))
+              if len(items)<100:break
+          else:raise RuntimeError("Incomplete cache listing")
+          count=0;total=0
+          for a in found:
+              delete(base+"/actions/caches/"+str(a["id"]))
+              remain=get(base+"/actions/caches?per_page=100&key="+a["key"])["actions_caches"]
+              if any(x["id"]==a["id"] for x in remain):raise RuntimeError("Cache still present")
+              print("GENERATED_APK_CACHE_DELETED",a["id"],a["key"],a["size_in_bytes"],flush=True)
+              count+=1;total+=a["size_in_bytes"]
+          print("CACHE_DELETE_VERIFIED",count,"BYTES",total,flush=True)
+          print("ORIGINAL_INPUTS_UNCHANGED",flush=True)
+          PY
