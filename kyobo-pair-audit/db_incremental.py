@@ -24,7 +24,13 @@ tool('baksmali.jar','disassemble','--api',34,'--jobs',2,'--output',src,root/'ori
 seen=collections.Counter()
 before={}
 def descriptor(t):
-    return re.search(r'^\.class .* (L[^;\n]+;)$',t,re.M).group(1)
+    for line in t.splitlines():
+        if line.startswith('.class '):
+            d=line.rsplit(' ',1)[-1]
+            assert d.startswith('L') and d.endswith(';'),('invalid descriptor',line)
+            return d
+    raise ValueError('missing class declaration')
+
 for p in sorted(src.rglob('*.smali')):
     text=p.read_text(encoding='utf-8')
     d=descriptor(text)
