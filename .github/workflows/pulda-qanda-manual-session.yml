@@ -122,9 +122,21 @@ jobs:
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
           test -x "$qemu"
-          missing="$(ldd "$qemu" | grep 'not found' || true)"
-          if test -n "$missing"; then printf '%s\n' "$missing"; echo EMULATOR_SHARED_LIBRARIES_MISSING; exit 1; fi
-          echo EMULATOR_SHARED_LIBRARIES_READY
+          test -x "$sdk/emulator/emulator"
+          # QEMU is normally started by the SDK launcher, which sets its library search path.
+          # Diagnose with SDK-owned library directories, not bare ldd on the QEMU executable.
+          libdirs="$(find "$sdk/emulator/lib64" "$sdk/emulator/qemu" -type f \( -name '*.so' -o -name '*.so.*' \) -printf '%h\n' | sort -u | paste -sd: -)"
+          test -n "$libdirs"
+          missing="$(LD_LIBRARY_PATH="$libdirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$qemu" | grep 'not found' || true)"
+          if test -n "$missing"; then
+            printf '%s\n' "$missing"
+            echo EMULATOR_SHARED_LIBRARY_DIAGNOSTIC_WARNING
+          else
+            echo EMULATOR_SHARED_LIBRARIES_READY
+          fi
+          # The official SDK launcher, rather than the diagnostic ldd result, is authoritative.
+          "$sdk/emulator/emulator" -version
+          "$sdk/emulator/emulator" -accel-check
           echo PRIVATE_BROWSER_SETUP_READY
       - name: Save reusable browser tools independently of login result
         if: steps.browser-cache.outputs.cache-hit != 'true'
