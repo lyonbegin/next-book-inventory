@@ -1,26 +1,9 @@
-name: Trip Naver cached environment and APK retest
+name: Trip Naver single hosted runner QA session
 on:
   push:
     branches: [feature/trip-naver-original-integration-20261207]
     paths: ['.github/workflows/trip-naver-cached-retest.yml']
   workflow_dispatch:
-    inputs:
-      apk_release_tag:
-        description: Private release tag containing an already built integrated APK (blank for environment preparation only)
-        required: false
-        type: string
-      apk_asset_name:
-        description: Exact integrated APK asset name
-        required: false
-        type: string
-      apk_sha256:
-        description: Expected SHA-256 of the signed integrated APK
-        required: false
-        type: string
-      package_name:
-        description: Expected integrated Android package
-        required: false
-        type: string
 permissions:
   contents: read
   actions: read
@@ -30,108 +13,65 @@ concurrency:
 env:
   IMAGE_CACHE_KEY: trip-naver-api34-google-apis-x86_64-v2
   SDK_IMAGE_PATH: /usr/local/lib/android/sdk/system-images/android-34/google_apis/x86_64
+  QA_BRANCH: feature/trip-naver-original-integration-20261207
+  QA_REQUEST: .github/trip-naver-retest-request.json
 jobs:
-  prepare-environment:
+  persistent-qa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 360
     steps:
-      - name: Confirm private repository and free runner space
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify private repository and prepare runner
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           test "$SDK_IMAGE_PATH" = "$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
+          date +%s > "$RUNNER_TEMP/session-start"
           for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
             if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
           done
+          for bin in platform-tools emulator cmdline-tools/latest/bin; do echo "$ANDROID_HOME/$bin" >> "$GITHUB_PATH"; done
           df -h "$RUNNER_TEMP"
       - uses: actions/cache/restore@v4
         id: image
         with:
           path: ${{ env.SDK_IMAGE_PATH }}
           key: ${{ env.IMAGE_CACHE_KEY }}
-      - name: Install only missing Android SDK packages
+      - name: Prepare SDK image once
         run: |
           set -euo pipefail
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           packages=()
           test -x "$ANDROID_HOME/platform-tools/adb" || packages+=('platform-tools')
           test -x "$ANDROID_HOME/emulator/emulator" || packages+=('emulator')
           test -s "$ANDROID_HOME/platforms/android-34/android.jar" || packages+=('platforms;android-34')
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" && test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || packages+=('build-tools;35.0.0')
-          image="$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
-          test -s "$image/package.xml" && test -s "$image/system.img" && test -s "$image/vendor.img" || packages+=('system-images;android-34;google_apis;x86_64')
+          test -s "$SDK_IMAGE_PATH/package.xml" && test -s "$SDK_IMAGE_PATH/system.img" && test -s "$SDK_IMAGE_PATH/vendor.img" || packages+=('system-images;android-34;google_apis;x86_64')
           if [ "${#packages[@]}" -gt 0 ]; then sdkmanager --install "${packages[@]}"; fi
-          test -s "$image/package.xml"
-          test -s "$image/system.img"
-          test -s "$image/vendor.img"
-          du -sh "$image"
-          echo 'ANDROID_IMAGE_FILES_VERIFIED'
+          test -s "$SDK_IMAGE_PATH/package.xml"
+          test -s "$SDK_IMAGE_PATH/system.img"
+          test -s "$SDK_IMAGE_PATH/vendor.img"
+          du -sh "$SDK_IMAGE_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          emulator -accel-check
+          echo 'SDK_READY'
       - uses: actions/cache/save@v4
         if: steps.image.outputs.cache-hit != 'true'
         with:
           path: ${{ env.SDK_IMAGE_PATH }}
           key: ${{ env.IMAGE_CACHE_KEY }}
-  retest:
-    needs: prepare-environment
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      APK_TAG: ${{ inputs.apk_release_tag }}
-      APK_ASSET: ${{ inputs.apk_asset_name }}
-      APK_SHA: ${{ inputs.apk_sha256 }}
-      APK_PACKAGE: ${{ inputs.package_name }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Free temporary runner space and verify SDK
+      - name: Keep emulator alive and process private signed APK requests sequentially
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
-          for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
-            if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
-          done
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          packages=()
-          test -x "$ANDROID_HOME/platform-tools/adb" || packages+=('platform-tools')
-          test -x "$ANDROID_HOME/emulator/emulator" || packages+=('emulator')
-          test -s "$ANDROID_HOME/platforms/android-34/android.jar" || packages+=('platforms;android-34')
-          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" && test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || packages+=('build-tools;35.0.0')
-          if [ "${#packages[@]}" -gt 0 ]; then sdkmanager --install "${packages[@]}"; fi
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1
-          test -c /dev/kvm
-          sudo chown "$USER" /dev/kvm
-          df -h "$RUNNER_TEMP"
-      - uses: actions/cache/restore@v4
-        id: image
-        with:
-          path: ${{ env.SDK_IMAGE_PATH }}
-          key: ${{ env.IMAGE_CACHE_KEY }}
-          fail-on-cache-miss: true
-      - name: Restore signed APK from private release without rebuilding
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/trip-naver-retest"
-          if [ -z "$APK_TAG$APK_ASSET$APK_SHA$APK_PACKAGE" ]; then
-            echo 'NO_INTEGRATED_APK_REQUESTED: environment-only test'
-            exit 0
-          fi
-          test -n "$APK_TAG"
-          [[ "$APK_ASSET" =~ ^[A-Za-z0-9._+-]+\.apk$ ]]
-          [[ "$APK_SHA" =~ ^[a-fA-F0-9]{64}$ ]]
-          [[ "$APK_PACKAGE" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]
-          apk="$RUNNER_TEMP/trip-naver-retest/integrated.apk"
-          gh release download "$APK_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$APK_ASSET" --output "$apk"
-          printf '%s  %s\n' "$APK_SHA" "$apk" | sha256sum -c -
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
-          actual=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-          test "$actual" = "$APK_PACKAGE"
-          echo 'PRIVATE_APK_RESTORED_AND_VERIFIED'
-      - name: Boot cached emulator and retest existing signed APK
-        run: |
-          set -euo pipefail
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           export ANDROID_USER_HOME="$RUNNER_TEMP/trip-naver-android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           unset ANDROID_SDK_HOME
@@ -146,7 +86,7 @@ jobs:
           adb start-server
           emulator -avd trip_naver_api34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -partition-size 4096 -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
-          trap 'adb -s emulator-5554 emu kill || true; kill "$pid" 2>/dev/null || true; tail -100 "$RUNNER_TEMP/emulator.log" || true' EXIT
+          trap 'adb -s emulator-5554 emu kill || true; kill "$pid" 2>/dev/null || true; tail -60 "$RUNNER_TEMP/emulator.log" || true' EXIT
           booted=0
           for i in $(seq 1 150); do
             kill -0 "$pid" || exit 1
@@ -157,20 +97,119 @@ jobs:
           test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 34
           adb -s emulator-5554 shell getprop ro.product.cpu.abilist
           adb -s emulator-5554 shell getprop ro.dalvik.vm.native.bridge
-          adb -s emulator-5554 shell pm list packages > "$RUNNER_TEMP/packages.txt"
-          test -s "$RUNNER_TEMP/packages.txt"
-          echo CACHED_EMULATOR_BOOT_VERIFIED
-          if [ -z "$APK_TAG" ]; then
-            echo 'Environment only; integrated APK not built or installed.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          apk="$RUNNER_TEMP/trip-naver-retest/integrated.apk"
-          adb -s emulator-5554 install "$apk"
-          adb -s emulator-5554 shell pm path "$APK_PACKAGE" | grep '^package:'
-          echo 'INTEGRATED_APK_INSTALL_VERIFIED'
-          echo 'Existing signed APK install verified; application launch/functionality not tested.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Record test diagnostics
+          echo "QA_SESSION_READY run=$GITHUB_RUN_ID emulator=emulator-5554"
+          echo '## Persistent emulator session' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Emulator booted; no integrated APK installed until a verified request is received.' >> "$GITHUB_STEP_SUMMARY"
+          # The guest receives no repository token or credentials. The request is data only.
+          python3 -u - <<'PY'
+          import os, subprocess, json, time, pathlib, re, hashlib, base64
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          deadline=int((root/'session-start').read_text())+330*60
+          repo=os.environ['GITHUB_REPOSITORY']; branch=os.environ['QA_BRANCH']; request=os.environ['QA_REQUEST']
+          bt=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
+          seen=set(); last=None; last_package=None; failed=False; count=0; errors=0
+          def run(args, timeout=90):
+              return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=timeout,check=True).stdout
+          def adb(*args,timeout=90):return run(['adb','-s','emulator-5554',*args],timeout)
+          def report(s):
+              print(s,flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(s+'\n')
+          def request_data():
+              raw=run(['gh','api','--method','GET',f'repos/{repo}/contents/{request}','-f',f'ref={branch}'],30)
+              return json.loads(base64.b64decode(json.loads(raw)['content']))
+          def sha(p):
+              h=hashlib.sha256()
+              with p.open('rb') as f:
+                  for chunk in iter(lambda:f.read(4<<20),b''):h.update(chunk)
+              return h.hexdigest()
+          def checked(s, pattern, label):
+              if not isinstance(s,str) or not re.fullmatch(pattern,s):raise ValueError('invalid '+label)
+              return s
+          def install_task(q):
+              global last_package
+              tag=checked(q.get('release_tag'),r'[A-Za-z0-9._-]{1,120}','release_tag')
+              asset=checked(q.get('asset_name'),r'[A-Za-z0-9._+-]{1,180}\.apk','asset_name')
+              digest=checked(q.get('sha256'),r'[a-fA-F0-9]{64}','sha256').lower()
+              pkg=checked(q.get('package_name'),r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+','package_name')
+              if last_package is not None and pkg!=last_package:raise ValueError('package changed within session')
+              if json.loads(run(['gh','api',f'repos/{repo}'],30))['private'] is not True:raise ValueError('repository not private')
+              apk=root/'qa-incoming.apk'
+              apk.unlink(missing_ok=True)
+              run(['gh','release','download',tag,'--repo',repo,'--pattern',asset,'--output',str(apk)],240)
+              if sha(apk)!=digest:raise ValueError('SHA256 mismatch')
+              run([str(bt/'apksigner'),'verify',str(apk)],120)
+              badging=run([str(bt/'aapt2'),'dump','badging',str(apk)],120)
+              m=re.search(r"^package: name='([^']+)'",badging,re.M)
+              if not m or m[1]!=pkg:raise ValueError('package mismatch')
+              # Android signature and version enforcement remains enabled. No uninstall or downgrade fallback.
+              if last_package:adb('shell','am','force-stop',pkg)
+              install=adb('install','-r',str(apk),timeout=240)
+              if 'Success' not in install:raise RuntimeError('ADB install did not report success')
+              if 'package:' not in adb('shell','pm','path',pkg):raise RuntimeError('installed package path missing')
+              last_package=pkg
+              report('INSTALL_VERIFIED sha256='+digest+' package='+pkg)
+              # Limit to offline startup smoke, not authenticated or network-dependent feature tests.
+              adb('shell','svc','wifi','disable')
+              adb('shell','svc','data','disable')
+              adb('logcat','-b','crash','-c')
+              activity=adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',pkg).strip().splitlines()[-1]
+              if not activity.startswith(pkg+'/'):raise RuntimeError('launcher activity unresolved')
+              launch=adb('shell','am','start','-W','-n',activity,timeout=90)
+              time.sleep(8)
+              if 'Status: ok' not in launch:raise RuntimeError('launcher did not report success')
+              if not adb('shell','pidof',pkg).strip():raise RuntimeError('app process absent after launch')
+              crash=adb('logcat','-b','crash','-d','-t','80')
+              if crash.strip() and pkg in crash:raise RuntimeError('app crash detected after launch')
+              report('OFFLINE_LAUNCH_SMOKE_VERIFIED package='+pkg+' (not full functionality)')
+              apk.unlink(missing_ok=True)
+          while time.time()<deadline:
+              try:
+                  if adb('shell','getprop','sys.boot_completed',timeout=10).strip()!='1':raise RuntimeError('emulator no longer ready')
+              except Exception:
+                  report('SESSION_EMULATOR_LOST');raise
+              try:
+                  q=request_data();errors=0
+              except Exception as e:
+                  errors+=1
+                  print('REQUEST_READ_ERROR',type(e).__name__,errors,flush=True)
+                  if errors>=5:raise RuntimeError('request source unavailable repeatedly')
+                  time.sleep(30);continue
+              try:
+                  action=q.get('action')
+                  rev=checked(q.get('revision'),r'[A-Za-z0-9._-]{1,100}','revision')
+                  if action not in ('idle','install','stop'):raise ValueError('unknown action')
+              except Exception:
+                  print('REQUEST_INVALID: waiting for corrected declarative request',flush=True)
+                  time.sleep(30);continue
+              if action=='stop':
+                  report('SESSION_STOP_REQUESTED revision='+rev);break
+              if action=='install' and rev not in seen:
+                  seen.add(rev);count+=1
+                  report('QA_REQUEST_STARTED revision='+rev)
+                  try:
+                      install_task(q)
+                      failed=False
+                      report('QA_REQUEST_PASSED revision='+rev)
+                  except Exception as e:
+                      failed=True
+                      report('QA_REQUEST_FAILED revision='+rev+' type='+type(e).__name__)
+                      if isinstance(e,subprocess.CalledProcessError):
+                          # Record only install/launch diagnostics, not arbitrary server response contents.
+                          if e.cmd[0]=='adb':
+                              print((e.stdout or '')[-4000:],flush=True)
+                      else: print(str(e)[:300],flush=True)
+                      try:print(adb('logcat','-b','crash','-d','-t','60')[-8000:],flush=True)
+                      except Exception:pass
+                      report('WAITING_FOR_CORRECTED_APK_NEW_REVISION; same emulator retained')
+              elif rev!=last or count==0:
+                  print('QA_WAITING revision='+rev+' action='+action,flush=True)
+              last=rev
+              time.sleep(30)
+          report('QA_SESSION_ENDED requests='+str(count)+' last_request_failed='+str(failed))
+          if failed:raise SystemExit(1)
+          PY
+      - name: Record session outcome
         if: always()
         run: |
-          echo "Retest job status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
-          echo 'No APK rebuild performed in this workflow.' >> "$GITHUB_STEP_SUMMARY"
+          echo "QA session status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo 'This workflow does not rebuild or publish APKs; it accepts only verified private release APK requests.' >> "$GITHUB_STEP_SUMMARY"
