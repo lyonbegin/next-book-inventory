@@ -1,0 +1,198 @@
+name: TradingView Kiwoom independent emulator retry
+on:
+  push:
+    branches: [feature/tradingview-kiwoom-original-integration-20261207]
+    paths: ['.github/workflows/tradingview-kiwoom-emulator.yml']
+  workflow_dispatch:
+concurrency:
+  group: tradingview-kiwoom-serial-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  preserved-apk-inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Restore verified original APK inputs
+        uses: actions/cache/restore@v4
+        id: inputs
+        with:
+          path: ${{ runner.temp }}/tv-baseline-inputs
+          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
+      - name: Download existing private release only on cache miss
+        if: steps.inputs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tv-baseline-inputs"
+          mkdir -p "$root"
+          for name in TradingView.apk default.apk S.apk; do
+            gh release download tradingview-kiwoom-input-v1 --repo "$GITHUB_REPOSITORY" --pattern "$name" --output "$root/$name"
+          done
+      - name: Verify exact preserved APK input hashes
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tv-baseline-inputs"
+          echo 'efe883a251ce9ef7d19fbe9838b176e43fe2ce35eba4ac8d6f8554fa216f1118  TradingView.apk' | sha256sum -c -
+          echo 'a8ff7bc206ccccff5089226632c7865c9b7120fe7dc244b38502b0d424e0e04a  default.apk' | sha256sum -c -
+          echo '3fc95acaeb726bfe0a25c8c55d6d5b1ce0bcda0bb8f3eefeb848a2b9ee26f799  S.apk' | sha256sum -c -
+          echo 'PRESERVED_ORIGINAL_APKS_VERIFIED: no merged APK has been built'
+      - name: Save verified original input cache
+        if: steps.inputs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tv-baseline-inputs
+          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
+  prepare-emulator:
+    needs: preserved-apk-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Discover existing runner SDK before any installation
+        run: |
+          set -euo pipefail
+          sdk="$(realpath "$(printenv ANDROID_SDK_ROOT || printenv ANDROID_HOME || echo /usr/local/lib/android/sdk)")"
+          test -d "$sdk"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$manager"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)"
+          fi
+          test -x "$manager"
+          test -x "$(dirname "$manager")/avdmanager"
+          echo "SDKMANAGER=$manager" >> "$GITHUB_ENV"
+          echo "SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/emulator" "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "SDK_EXISTING=$sdk"
+          echo "SDKMANAGER_EXISTING=$manager"
+          "$manager" --version
+          df -h "$sdk" "$RUNNER_TEMP"
+      - name: Restore emulator system image only
+        uses: actions/cache/restore@v4
+        id: image
+        with:
+          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
+          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
+      - name: Install only missing required SDK components
+        run: |
+          set -euo pipefail
+          if ! test -x "$SDK_ROOT/platform-tools/adb"; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install platform-tools
+          fi
+          if ! test -x "$SDK_ROOT/emulator/emulator"; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install emulator
+          fi
+          image="$SDK_ROOT/system-images/android-34/google_apis/x86_64"
+          if ! test -s "$image/system.img" || ! test -s "$image/package.xml"; then
+            echo MISSING_SYSTEM_IMAGE
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install 'system-images;android-34;google_apis;x86_64'
+          else
+            echo SYSTEM_IMAGE_REUSED
+          fi
+          test -s "$image/system.img"
+          test -s "$image/package.xml"
+          "$SDK_ROOT/platform-tools/adb" version
+          "$SDK_ROOT/emulator/emulator" -version
+          du -sh "$image"
+          echo SDK_ENVIRONMENT_VERIFIED
+      - name: Save system image before boot or APK tests
+        if: steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
+          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
+  retest-emulator:
+    needs: prepare-emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Restore existing original APKs
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tv-baseline-inputs
+          key: tv-kiwoom-original-apks-v1-efe883a2-a8ff7bc2-3fc95aca
+          fail-on-cache-miss: true
+      - name: Locate existing SDK and prepare PATH
+        run: |
+          set -euo pipefail
+          sdk="$(realpath "$(printenv ANDROID_SDK_ROOT || printenv ANDROID_HOME || echo /usr/local/lib/android/sdk)")"
+          test -d "$sdk"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$manager"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)"
+          fi
+          test -x "$manager"
+          test -x "$(dirname "$manager")/avdmanager"
+          echo "SDKMANAGER=$manager" >> "$GITHUB_ENV"
+          echo "SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/emulator" "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "SDK_EXISTING=$sdk"
+          echo "SDKMANAGER_EXISTING=$manager"
+          "$manager" --version
+          df -h "$sdk" "$RUNNER_TEMP"
+      - name: Restore prepared system image
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/system-images/android-34/google_apis/x86_64
+          key: tv-kiwoom-ubuntu24-api34-googleapis-x86_64-system-image-v1
+          fail-on-cache-miss: true
+      - name: Verify inputs and enable KVM
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tv-baseline-inputs"
+          echo 'efe883a251ce9ef7d19fbe9838b176e43fe2ce35eba4ac8d6f8554fa216f1118  TradingView.apk' | sha256sum -c -
+          echo 'a8ff7bc206ccccff5089226632c7865c9b7120fe7dc244b38502b0d424e0e04a  default.apk' | sha256sum -c -
+          echo '3fc95acaeb726bfe0a25c8c55d6d5b1ce0bcda0bb8f3eefeb848a2b9ee26f799  S.apk' | sha256sum -c -
+          test -s "$SDK_ROOT/system-images/android-34/google_apis/x86_64/system.img"
+          test -s "$SDK_ROOT/system-images/android-34/google_apis/x86_64/package.xml"
+          if ! test -x "$SDK_ROOT/platform-tools/adb"; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install platform-tools
+          fi
+          if ! test -x "$SDK_ROOT/emulator/emulator"; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install emulator
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -accel-check
+      - name: Boot emulator from restored image without rebuilding APKs
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tv-baseline-inputs"
+          echo no | avdmanager create avd --force -n tv_qa_api34 --package 'system-images;android-34;google_apis;x86_64' --device pixel_2
+          emulator -avd tv_qa_api34 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 4096 > "$root/emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'tail -60 "$root/emulator.log" || true; adb emu kill >/dev/null 2>&1 || true; kill "$emu_pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          for n in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          echo EMULATOR_BOOT_VERIFIED
+          adb shell getprop ro.build.version.sdk
+          adb shell getprop ro.product.cpu.abilist
+          adb shell svc wifi disable
+          adb shell svc data disable
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-baseline-inputs'
+          rows=[]
+          for name,pkg in [('TradingView.apk','com.tradingview.tradingviewapp'),('default.apk','com.kiwoom.heromts'),('S.apk','com.daou.herosw')]:
+              p=subprocess.run(['adb','install',str(root/name)],capture_output=True,text=True,timeout=180)
+              q=subprocess.run(['adb','shell','pm','path',pkg],capture_output=True,text=True,timeout=30)
+              row={'file':name,'package':pkg,'install_exit':p.returncode,'install_output':(p.stdout+p.stderr).strip(),'installed_paths':q.stdout.strip().splitlines(),'scope':'unmodified original base APK; no launch'}
+              rows.append(row)
+              print('ORIGINAL_INSTALL_BASELINE',json.dumps(row),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('### Original install baseline only (not merged APK)\n'+json.dumps(rows,indent=2)+'\n')
+          if any(x['install_exit']!=0 or not x['installed_paths'] for x in rows):
+              raise SystemExit('One or more original base APK installations rejected; inspect results; no bypass attempted')
+          PY
+      - name: Report retry failure boundary
+        if: failure()
+        run: |
+          echo 'RETRY_FAILED: inspect previous step logs; original input and image caches are independent of the test.'
+          echo 'No DEX build or merged APK creation was performed by this workflow.' >> "$GITHUB_STEP_SUMMARY"
