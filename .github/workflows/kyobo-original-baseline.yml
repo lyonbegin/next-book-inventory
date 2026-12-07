@@ -31,58 +31,12 @@ jobs:
             ${{ runner.temp }}/kyobo-originals/store.apk
             ${{ runner.temp }}/kyobo-originals/splits.zip
           key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
-      - name: Download existing private Drive inputs with authorized read-only credentials
-        if: steps.original_cache.outputs.cache-hit != 'true'
-        env:
-          DRIVE_OAUTH_JSON: ${{ secrets.KYOBO_DRIVE_OAUTH_JSON }}
-          DRIVE_ACCESS_TOKEN: ${{ secrets.KYOBO_DRIVE_ACCESS_TOKEN }}
+          fail-on-cache-miss: true
+      - name: Require previously verified original inputs
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, shutil, urllib.request, urllib.parse, urllib.error
-          root=pathlib.Path(os.environ["RUNNER_TEMP"],"kyobo-originals")
-          root.mkdir(parents=True,exist_ok=True)
-          config=os.environ.get("DRIVE_OAUTH_JSON","").strip()
-          token=os.environ.get("DRIVE_ACCESS_TOKEN","").strip()
-          if config:
-              try:
-                  cfg=json.loads(config)
-                  data=urllib.parse.urlencode({"client_id":cfg["client_id"],"client_secret":cfg["client_secret"],"refresh_token":cfg["refresh_token"],"grant_type":"refresh_token"}).encode()
-                  req=urllib.request.Request("https://oauth2.googleapis.com/token",data=data)
-                  with urllib.request.urlopen(req,timeout=60) as response:
-                      token=json.load(response)["access_token"]
-              except (ValueError,KeyError,urllib.error.URLError):
-                  raise SystemExit("DRIVE_OAUTH_REFRESH_FAILED: verify authorized read-only credential configuration")
-          if not token:
-              raise SystemExit("DRIVE_AUTH_MISSING: configure KYOBO_DRIVE_OAUTH_JSON or KYOBO_DRIVE_ACCESS_TOKEN in repository Actions secrets")
-          print("::add-mask::"+token,flush=True)
-          originals=[
-              ("1fzERZYt4u_owsqsM1oYU4n_nghC_uVGK","store.apk",8144233,"35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be"),
-              ("1Dh2d41FnPUSLtRcBeFn5Zx70M7pby1G7","splits.zip",78474377,"774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86")
-          ]
-          for file_id,name,size,expected in originals:
-              target=root/name
-              partial=target.with_suffix(target.suffix+".partial")
-              req=urllib.request.Request("https://www.googleapis.com/drive/v3/files/"+file_id+"?alt=media&supportsAllDrives=true",headers={"Authorization":"Bearer "+token})
-              digest=hashlib.sha256()
-              try:
-                  with urllib.request.urlopen(req,timeout=180) as response, partial.open("wb") as out:
-                      while True:
-                          block=response.read(1024*1024)
-                          if not block:break
-                          digest.update(block)
-                          out.write(block)
-                  if partial.stat().st_size!=size or digest.hexdigest()!=expected:
-                      raise SystemExit("DRIVE_INPUT_HASH_OR_SIZE_MISMATCH "+name)
-                  partial.replace(target)
-              except urllib.error.HTTPError as exc:
-                  raise SystemExit("DRIVE_DOWNLOAD_HTTP_"+str(exc.code)+" "+name)
-              except urllib.error.URLError:
-                  raise SystemExit("DRIVE_DOWNLOAD_CONNECTION_FAILED "+name)
-              finally:
-                  partial.unlink(missing_ok=True)
-              print("DRIVE_INPUT_VERIFIED",name,size,expected,flush=True)
-          PY
+          test -s "$RUNNER_TEMP/kyobo-originals/store.apk"
+          test -s "$RUNNER_TEMP/kyobo-originals/splits.zip"
+          echo ORIGINAL_INPUT_CACHE_READY
       - name: Verify exact originals before caching or emulator execution
         run: |
           set -euo pipefail
