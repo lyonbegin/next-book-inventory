@@ -1,0 +1,89 @@
+name: Recover original Kyobo APK inputs from first successful revision
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-original-input-recovery.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require private repository
+        env:
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: test "$PRIVATE_REPO" = true
+      - uses: actions/checkout@v4
+        with:
+          ref: ac289b2a2dd1b92c7237f4956c6ad7ab965e9b53
+          persist-credentials: false
+      - name: Restore original input cache if present
+        id: inputs
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+      - name: Recover original files using exact first successful download links
+        if: steps.inputs.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ac289b2a2dd1b92c7237f4956c6ad7ab965e9b53
+          python3 - <<'PY'
+          import os, pathlib, re, shlex, subprocess, hashlib
+          root=pathlib.Path(os.environ["RUNNER_TEMP"],"kyobo-originals")
+          root.mkdir(parents=True,exist_ok=True)
+          source=pathlib.Path(".github/workflows/kyobo-pair.yml").read_text()
+          expected={"store.apk":(8144233,"35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be"),"splits.zip":(78474377,"774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86")}
+          links={}
+          for line in source.splitlines():
+              if line.strip().startswith("curl ") and " -o " in line:
+                  args=shlex.split(line.strip())
+                  if args[-1] in expected and args[-2]=="-o":
+                      links[args[-1]]=next(a for a in args if a.startswith("https://"))
+          assert set(links)==set(expected), "Original transfer recipe not found"
+          failed=False
+          for name,(size,digest) in expected.items():
+              url=links[name]
+              print("::add-mask::"+url,flush=True)
+              target=root/name
+              tmp=root/(name+".partial")
+              result=subprocess.run(["curl","--fail","--silent","--location","--retry","2","--max-time","300","--write-out","%{http_code}","--output",str(tmp),url],capture_output=True,text=True)
+              print("ORIGINAL_LINK_RESULT",name,"HTTP",result.stdout.strip(),"CURL_RC",result.returncode,flush=True)
+              if result.returncode!=0:
+                  tmp.unlink(missing_ok=True)
+                  failed=True
+                  continue
+              if tmp.stat().st_size!=size or hashlib.file_digest(tmp.open("rb"),"sha256").hexdigest()!=digest:
+                  tmp.unlink(missing_ok=True)
+                  print("ORIGINAL_HASH_MISMATCH",name,flush=True)
+                  failed=True
+                  continue
+              tmp.replace(target)
+              print("ORIGINAL_FILE_ACQUIRED",name,size,digest,flush=True)
+          if failed: raise SystemExit(1)
+          PY
+      - name: Verify original APKs and split archive
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-originals"
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
+          unzip -p splits.zip base.apk > ebook.apk
+          echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook.apk' | sha256sum -c -
+          stat -c 'VERIFIED_INPUT_BYTES %n %s' store.apk ebook.apk splits.zip
+          echo ORIGINAL_PAIR_ACQUIRED
+      - name: Save verified originals, not generated APKs
+        if: steps.inputs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
