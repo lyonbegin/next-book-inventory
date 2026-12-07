@@ -17,7 +17,7 @@ with zipfile.ZipFile(apk) as z:
             p=u32(d,so+4*i)
             while d[p]&128:p+=1
             p+=1
-            strings.append(d[p:d.index(b'\0',p)].decode('utf-8','surrogatepass'))
+            strings.append(d[p:d.index(b'\0',p)].replace(b'\xc0\x80',b'\0').decode('utf-8','surrogatepass'))
         types=[name(strings[u32(d,to+4*i)]) for i in range(tn)]
         for i in range(cn):
             c,flags,sup,interfaces,_,_,_,_=struct.unpack_from('<8I',d,co+32*i)
