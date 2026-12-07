@@ -1,0 +1,50 @@
+name: Kyobo private startup-tested APK handoff
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-private-qa-handoff.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+jobs:
+  private_handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - name: Restore exact startup-tested APK
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate.apk
+            evidence/spi-candidate.sha256
+            evidence/spi-repair.json
+            evidence/spi-post-static/static-audit.json
+            evidence/spi-post-xml/xml-dex-crosscheck.json
+          key: kyobo-private-spi-qa-v1-abc8a78f1488a45c3bf3d1bdda7202cb037ad64b
+          fail-on-cache-miss: true
+      - name: Verify exact tested binary and prepare private QA handoff
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/kyobo-pair/candidate.apk"
+          echo "a941e0e3572d10719ff7087cf04eae508ccc027da5ad90489577e344c7e02332  $apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | grep -m1 "^package: name='kr.hitel.kyobopair.qa'"
+          mkdir -p handoff
+          cp "$apk" handoff/kyobo-pair-startup-tested.apk
+          (cd handoff && sha256sum kyobo-pair-startup-tested.apk > SHA256SUMS.txt)
+          printf '%s\n' 'Private QA only; startup test passed in run 47816051186. Full functional and ARM64 device compatibility tests remain outstanding. Not a production release.' > handoff/QA-STATUS.txt
+      - name: Upload private test handoff
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-pair-startup-tested-private
+          path: handoff/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
