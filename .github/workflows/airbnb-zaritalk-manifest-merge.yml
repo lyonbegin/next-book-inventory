@@ -1,0 +1,99 @@
+name: Airbnb Zaritalk original manifest integration
+on:
+  push:
+    branches: [feature/airbnb-zaritalk-original-integration-20261207]
+    paths: ['.github/workflows/airbnb-zaritalk-manifest-merge.yml','airbnb-zaritalk-ci/resource-merge/merge_manifest.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: airbnb-zaritalk-static-audit-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  manifest-merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/airbnb-zaritalk/link/combined-dex
+            ${{ runner.temp }}/airbnb-zaritalk/link/class-address-map.json
+            evidence/link.json
+          key: airbnb-zaritalk-base-dex-v1-955ff999-ad8ccb82-${{ hashFiles('airbnb-zaritalk-ci/*.py') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/airbnb-zaritalk/merged-resource-candidate.zip
+            ${{ runner.temp }}/airbnb-zaritalk/merged-resource-report.json
+            ${{ runner.temp }}/airbnb-zaritalk/zaritalk-resource-candidate.apk
+          key: airbnb-zaritalk-resource-merge-v1-${{ hashFiles('airbnb-zaritalk-ci/resource-merge/merge_tables.py') }}
+          fail-on-cache-miss: true
+      - name: Verify cached merged resources and original DEX
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,pathlib,hashlib,json
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'airbnb-zaritalk'
+          r=json.loads((root/'merged-resource-report.json').read_text())
+          assert r['resource_ids']==30663
+          assert hashlib.sha256((root/'merged-resource-candidate.zip').read_bytes()).hexdigest()==r['sha256']
+          d=json.loads(pathlib.Path('evidence/link.json').read_text())
+          assert d['compiled_classes']==202715 and d['compiled_duplicate_classes']==0 and len(d['groups'])==27
+          for g in d['groups']:
+              assert hashlib.sha256((root/'link/combined-dex'/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('MERGED_RESOURCE_CACHE_VERIFIED_30663')
+          print('DEX_CACHE_VERIFIED_27')
+          PY
+      - name: Verify original APK inputs and inventory split availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          gh release view airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --json assets > "$root/input-assets.json"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern default.apk --output "$root/airbnb.apk"
+          gh release download airbnb-zaritalk-input-v1 --repo "$GITHUB_REPOSITORY" --pattern A.apk --output "$root/zaritalk.apk"
+          python3 airbnb-zaritalk-ci/prepare_inputs.py "$root"
+          python3 - "$root/input-assets.json" <<'PY'
+          import json,sys
+          a=json.load(open(sys.argv[1]))['assets']
+          print('INPUT_RELEASE_ASSETS',[(x['name'],x['size']) for x in a])
+          if set(x['name'] for x in a)=={'default.apk','A.apk'}:print('SPLIT_INPUTS_MISSING')
+          else:print('EXTRA_INPUTS_PRESENT_UNVERIFIED')
+          PY
+      - name: Decode original manifests sequentially
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          curl -fLsS --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$root/apktool.jar"
+          for app in airbnb zaritalk; do
+            java -Xmx3g -jar "$root/apktool.jar" d -s -f "$root/$app.apk" -o "$root/$app-decoded" > "$root/$app-decode.log" 2>&1 || { tail -80 "$root/$app-decode.log"; exit 1; }
+          done
+      - name: Merge original component declarations and record unresolved application contracts
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/airbnb-zaritalk"
+          python3 airbnb-zaritalk-ci/resource-merge/merge_manifest.py "$root"
+          python3 - "$root/manifest-candidate/manifest-report.json" <<'PY'
+          import json,sys,os
+          r=json.load(open(sys.argv[1]))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('Manifest component draft: '+str(r['components'])+'\nUnresolved conflicts: '+str(len(r['unresolved_conflicts']))+'\nNOT an installable APK. Original security and split requirements retained for review.\n')
+          PY
+      - name: Preserve original manifest candidate and complete conflict report
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/airbnb-zaritalk/manifest-candidate
+          key: airbnb-zaritalk-manifest-draft-v1-${{ hashFiles('airbnb-zaritalk-ci/resource-merge/merge_manifest.py') }}
+      - name: Gate actual installation on unresolved original requirements
+        run: |
+          echo 'BLOCKED: dual Application lifecycle, component factory, original split/signature requirements and unresolved manifest attributes must be resolved before installation.'
+          exit 1
