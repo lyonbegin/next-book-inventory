@@ -1,11 +1,11 @@
-name: Pulda private manual Play Store login only
+name: Pulda persistent hosted emulator and sequential QA
 on:
   push:
     branches: [feature/pulda-qanda-original-integration-20261207]
     paths: ['.github/workflows/pulda-qanda-manual-session.yml']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
   statuses: write
 concurrency:
   group: pulda-manual-play-session
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   manual:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 360
     steps:
       - name: Identify reusable runner environment
         id: runtime
@@ -68,6 +68,8 @@ jobs:
             ${{ steps.runtime.outputs.sdk }}/system-images/android-34/google_apis_playstore/x86_64
           key: pq-android34-play-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
       - name: Prepare authenticated browser connection on hosted runner
+        env:
+          REMOTE_ACCESS_PASSWORD: ${{ secrets.PULDA_BROWSER_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -101,7 +103,7 @@ jobs:
           umask 077
           d="$RUNNER_TEMP/pq-remote"
           mkdir -p "$d" "$d/access"
-          pass="$(openssl rand -hex 24)"
+          pass="${REMOTE_ACCESS_PASSWORD:-$(openssl rand -hex 24)}"
           echo "::add-mask::$pass"
           printf '%s\n' "$pass" > "$d/password"
           printf '%s\n' "$pass" | htpasswd -B -i -c "$d/htpasswd" pulda >/dev/null
@@ -133,16 +135,27 @@ jobs:
         with:
           path: ~/.cache/pq-browser-tools
           key: pq-browser-tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
-      - name: Deliver temporary browser password through private release
+      - name: Verify private repository before temporary access handoff
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           test "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate --jq .isPrivate)" = true
-          tag="pulda-browser-access-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Temporary Pulda browser access" --notes "Private, short-lived access. Automatically deleted at session end." "$RUNNER_TEMP/pq-remote/access/access.txt"
-          echo PRIVATE_ACCESS_RELEASE_CREATED
+          echo PRIVATE_REPOSITORY_VERIFIED
+          { printf "## Temporary browser access\n\n"; cat "$RUNNER_TEMP/pq-remote/access/access.txt"; printf "\nOnly authorized readers of this private repository may use this credential. The browser closes after sign-in or 20 minutes.\n"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore verified DEX checkpoint without rebuilding
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            ${{ runner.temp }}/pulda-qanda/link/combined-dex
+            evidence/link.json
+          key: pq-dex-v1-4b9382df-b4764e60-a11e3d71-da822b7ff16abd4d56e6d17ed08b37fb0cf28cb3c2626046a55719d96c3a3554
+      - name: Preserve checkpoint evidence in runner workspace
+        run: |
+          mkdir -p "$RUNNER_TEMP/pq-dex-evidence"
+          if test -f evidence/link.json; then cp evidence/link.json "$RUNNER_TEMP/pq-dex-evidence/link.json"; fi
       - name: Prepare manual session script
         shell: bash
         run: |
@@ -163,7 +176,7 @@ jobs:
             done
             nginx -c "$d/nginx.conf" -p "$d/" -s quit >/dev/null 2>&1 || true
             rm -f "$d/password" "$d/htpasswd" "$d/access/access.txt"
-            status success "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Temporary browser session closed; see workflow result' || true
+            status pending "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Temporary browser session closed; see workflow result' || true
           }
           trap cleanup EXIT
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
@@ -240,21 +253,123 @@ jobs:
           curl -sS --http1.1 --max-time 5 --user "pulda:$pass" -D "$d/ws.headers" -o /dev/null -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$public/websockify" || true
           grep -Eq '^HTTP/1\.[01] 101' "$d/ws.headers"
           url="$public/vnc.html?autoconnect=1&resize=scale&path=websockify"
-          status pending "$url" 'Authenticated temporary Android browser ready'
+          status pending "$url" 'Authenticated temporary Android browser ready' || echo COMMIT_STATUS_UNAVAILABLE
           echo MANUAL_BROWSER_READY
           echo "MANUAL_BROWSER_URL=$url"
-          echo "Manual Google sign-in window open for up to 12 minutes; no credentials captured."
+          echo "Manual Google sign-in window is open. The browser password is only for this temporary session."
           login_verified=0
-          for i in $(seq 1 144); do
-            if adb shell dumpsys account 2>/dev/null | grep -E 'Account \{[^}]*type=com\.google([, }]|$)' >/dev/null; then
-              login_verified=1
-              break
+          browser_open=1
+          session_start=$SECONDS
+          deadline=$((SECONDS+19200))
+          last_id=''
+          branch='feature/pulda-qanda-original-integration-20261207'
+          queue_path='pulda-qanda-ci/live-command.json'
+          work="$RUNNER_TEMP/pq-live"
+          mkdir -p "$work"
+          close_browser() {
+            if test "$browser_open" = 1; then
+              for pid in "${tunnel_pid:-}" "${proxy_pid:-}" "${vnc_pid:-}"; do
+                if test -n "$pid"; then kill "$pid" 2>/dev/null || true; fi
+              done
+              nginx -c "$d/nginx.conf" -p "$d/" -s quit >/dev/null 2>&1 || true
+              rm -f "$d/password" "$d/htpasswd" "$d/access/access.txt"
+              browser_open=0
+              echo MANUAL_BROWSER_CLOSED_EMULATOR_RETAINED
+              status pending "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" 'Browser closed; emulator and sequential task loop remain active' || true
             fi
-            sleep 5
+          }
+          echo LIVE_JOB_READY
+          while (( SECONDS < deadline )); do
+            if ! test "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then
+              echo EMULATOR_CONNECTION_LOST
+              sleep 10
+              continue
+            fi
+            if test "$login_verified" = 0 && adb shell dumpsys account 2>/dev/null | grep -E 'Account \{[^}]*type=com\.google([, }]|$)' >/dev/null; then
+              login_verified=1
+              echo GOOGLE_ACCOUNT_PRESENT_ON_EMULATOR
+              echo LOGIN_ONLY_COMPLETE_NO_APK_EXPORTED
+              close_browser
+            fi
+            if test "$browser_open" = 1 && (( SECONDS-session_start >= 1200 )); then close_browser; echo MANUAL_LOGIN_WINDOW_EXPIRED; fi
+            # Only fixed operations from the private, explicitly scoped branch are accepted.
+            # No arbitrary shell, URLs, credentials, account dumps or source APK export.
+            if gh api --silent "repos/$GITHUB_REPOSITORY/contents/$queue_path?ref=$branch" >/dev/null 2>&1; then
+              if gh api "repos/$GITHUB_REPOSITORY/contents/$queue_path?ref=$branch" --jq .content | base64 -d >"$work/request.json"; then
+                if python3 - "$work/request.json" >"$work/request.fields" <<'PY'
+          import json,sys,re
+          x=json.load(open(sys.argv[1]))
+          assert isinstance(x,dict) and set(x)<= {'id','op','run_id','tag','asset','sha256'}
+          assert str(x.get('run_id','')) == __import__('os').environ['GITHUB_RUN_ID']
+          assert re.fullmatch(r'[A-Za-z0-9_-]{1,80}',x['id'])
+          assert x['op'] in ('status','open_play','verify_dex','install_local_apk','install_release_apk','stop')
+          vals=[x['id'],x['op']]
+          if x['op']=='install_release_apk':
+              assert re.fullmatch(r'[A-Za-z0-9_.-]{1,120}',x['tag']) and not x['tag'].startswith('-')
+              assert re.fullmatch(r'[A-Za-z0-9_.-]{1,120}\.apk',x['asset']) and not x['asset'].startswith('-')
+              assert re.fullmatch(r'[0-9a-f]{64}',x['sha256'])
+              vals += [x['tag'],x['asset'],x['sha256']]
+          print('\n'.join(vals))
+          PY
+                then
+                  mapfile -t request < "$work/request.fields"
+                  req_id="${request[0]}"
+                  op="${request[1]}"
+                  if test "$req_id" != "$last_id"; then
+                    last_id="$req_id"
+                    echo "LIVE_REQUEST_STARTED id=$req_id op=$op"
+                    rc=0
+                    case "$op" in
+                      status)
+                        adb devices -l || rc=$?
+                        echo "google_account_present=$login_verified"
+                        ;;
+                      open_play)
+                        adb shell am start -W -a android.intent.action.VIEW -d "market://details?id=$target" -p com.android.vending || rc=$?
+                        ;;
+                      verify_dex)
+                        python3 - <<'PY' || rc=$?
+          import os,pathlib,json,hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'pulda-qanda/link/combined-dex'
+          report=pathlib.Path(os.environ['RUNNER_TEMP'])/'pq-dex-evidence/link.json'
+          assert report.is_file(), 'DEX checkpoint unavailable'
+          r=json.loads(report.read_text())
+          assert r['compiled_classes']==67628 and r['compiled_duplicate_classes']==0
+          assert len(list(root.glob('classes*.dex')))==8
+          for g in r['groups']:
+              assert hashlib.sha256((root/g['output_dex']).read_bytes()).hexdigest()==g['output_sha256']
+          print('DEX_CHECKPOINT_VERIFIED')
+          PY
+                        ;;
+                      install_local_apk)
+                        # Only a locally built QA package at the fixed path; never a command from JSON.
+                        if test -s "$work/combined-debug.apk"; then
+                          timeout 120 adb install -r "$work/combined-debug.apk" || rc=$?
+                        else echo LOCAL_COMBINED_APK_NOT_AVAILABLE; rc=2; fi
+                        ;;
+                      install_release_apk)
+                        mkdir -p "$work/staging"
+                        if gh release download "${request[2]}" --repo "$GITHUB_REPOSITORY" --pattern "${request[3]}" --dir "$work/staging" --clobber &&
+                           printf '%s  %s\n' "${request[4]}" "$work/staging/${request[3]}" | sha256sum -c -; then
+                          mv "$work/staging/${request[3]}" "$work/combined-debug.apk"
+                          timeout 120 adb install -r "$work/combined-debug.apk" || rc=$?
+                        else echo APK_SOURCE_OR_HASH_CHECK_FAILED; rc=2; fi
+                        ;;
+                      stop)
+                        echo "LIVE_REQUEST_COMPLETE id=$req_id rc=0"
+                        break
+                        ;;
+                    esac
+                    echo "LIVE_REQUEST_COMPLETE id=$req_id rc=$rc"
+                  fi
+                fi
+              fi
+            fi
+            sleep 10
           done
-          if test "$login_verified" != 1; then echo GOOGLE_ACCOUNT_NOT_CONFIRMED; exit 1; fi
-          echo GOOGLE_ACCOUNT_PRESENT_ON_EMULATOR
-          echo LOGIN_ONLY_COMPLETE_NO_APK_EXPORTED
+          close_browser
+          echo LIVE_JOB_FINISHED
+          test "$login_verified" = 1
           SESSION
           bash -n "$RUNNER_TEMP/pq-manual.sh"
       - name: Start original Google Play emulator and private browser
@@ -272,16 +387,6 @@ jobs:
           disable-animations: true
           emulator-options: -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048
           script: bash "$RUNNER_TEMP/pq-manual.sh"
-      - name: Revoke temporary browser access release
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tag="pulda-browser-access-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
-          fi
       - name: Delete temporary remote credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/pq-remote/password" "$RUNNER_TEMP/pq-remote/htpasswd" "$RUNNER_TEMP/pq-remote/access/access.txt"
