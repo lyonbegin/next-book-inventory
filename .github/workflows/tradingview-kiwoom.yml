@@ -2,7 +2,7 @@ name: TradingView Kiwoom isolated DEX integration
 on:
   push:
     branches: [feature/tradingview-kiwoom-original-integration-20261207]
-    paths: ['tradingview-kiwoom-ci/**']
+    paths: ['tradingview-kiwoom-ci/*.py']
   workflow_dispatch:
 concurrency:
   group: tradingview-kiwoom-serial-${{ github.ref }}
