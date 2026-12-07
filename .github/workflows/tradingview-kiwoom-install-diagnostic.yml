@@ -192,4 +192,5 @@ jobs:
           PY
       - name: Record diagnostic boundary
         if: always()
-        run: echo 'This build is not eligible for final delivery: original classes/splits and security-sensitive configuration remain unresolved.' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo 'This build is not eligible for final delivery: original classes/splits and security-sensitive configuration remain unresolved.' >> "$GITHUB_STEP_SUMMARY"
