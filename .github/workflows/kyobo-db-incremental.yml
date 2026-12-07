@@ -2,7 +2,7 @@ name: Kyobo DB incremental QA compile
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: ['.github/workflows/kyobo-db-incremental.yml']
+    paths: ['.github/workflows/kyobo-db-incremental.yml', 'kyobo-pair-audit/db_incremental.py']
   workflow_dispatch:
 permissions:
   contents: read
