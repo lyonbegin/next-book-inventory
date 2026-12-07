@@ -30,7 +30,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pq-browser-tools
-          key: pq-browser-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
+          key: pq-browser-tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
       - name: Restore Android SDK and Play Store system image cache
         id: sdk-cache
         uses: actions/cache/restore@v4
@@ -76,8 +76,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           cache="$HOME/.cache/pq-browser-tools"
-          packages=(xvfb x11vnc novnc websockify nginx-light apache2-utils xdotool)
-          if command -v Xvfb >/dev/null && command -v x11vnc >/dev/null && command -v websockify >/dev/null && command -v nginx >/dev/null && command -v htpasswd >/dev/null && command -v xdotool >/dev/null && test -f /usr/share/novnc/vnc.html; then
+          packages=(xvfb x11vnc novnc websockify nginx-light apache2-utils xdotool libpulse0 libgl1 libxcb-cursor0 libxkbcommon-x11-0)
+          if command -v Xvfb >/dev/null && command -v x11vnc >/dev/null && command -v websockify >/dev/null && command -v nginx >/dev/null && command -v htpasswd >/dev/null && command -v xdotool >/dev/null && test -f /usr/share/novnc/vnc.html && ldconfig -p | grep -F 'libpulse.so.0' >/dev/null; then
             echo BROWSER_PACKAGES_ALREADY_INSTALLED
           else
             shopt -s nullglob
@@ -119,6 +119,12 @@ jobs:
           for i in $(seq 1 20); do DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
           DISPLAY=:99 xdpyinfo >/dev/null
           echo DISPLAY=:99 >> "$GITHUB_ENV"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$qemu"
+          missing="$(ldd "$qemu" | grep 'not found' || true)"
+          if test -n "$missing"; then printf '%s\n' "$missing"; echo EMULATOR_SHARED_LIBRARIES_MISSING; exit 1; fi
+          echo EMULATOR_SHARED_LIBRARIES_READY
           echo PRIVATE_BROWSER_SETUP_READY
       - name: Save reusable browser tools independently of login result
         if: steps.browser-cache.outputs.cache-hit != 'true'
@@ -126,7 +132,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pq-browser-tools
-          key: pq-browser-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
+          key: pq-browser-tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
       - name: Deliver temporary browser password through private release
         env:
           GH_TOKEN: ${{ github.token }}
