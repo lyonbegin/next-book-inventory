@@ -2,11 +2,14 @@ name: Airbnb Zaritalk isolated DEX integration
 on:
   push:
     branches: [feature/airbnb-zaritalk-original-integration-20261207]
-    paths: ['airbnb-zaritalk-ci/**','.github/workflows/airbnb-zaritalk.yml']
+    paths: ['airbnb-zaritalk-ci/*.py','.github/workflows/airbnb-zaritalk.yml']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: airbnb-zaritalk-static-audit-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   preflight:
     runs-on: ubuntu-24.04
