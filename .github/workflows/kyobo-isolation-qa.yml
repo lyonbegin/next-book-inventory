@@ -4,6 +4,11 @@ on:
     branches: [feature/kyobo-pair-roundtrip-20261206]
     paths: ['.github/workflows/kyobo-isolation-qa.yml']
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish validated APK to private Release if permitted'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -182,7 +187,7 @@ jobs:
           echo 'Synthetic fixture only; original Kyobo app launch, resources, storage, JNI and functionality are not verified.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish tested synthetic fixture APK to private release
-        if: success()
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
