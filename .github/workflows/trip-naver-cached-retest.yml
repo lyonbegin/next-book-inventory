@@ -28,7 +28,8 @@ concurrency:
   group: trip-naver-cached-retest
   cancel-in-progress: false
 env:
-  IMAGE_CACHE_KEY: trip-naver-api34-google-apis-x86_64-v1
+  IMAGE_CACHE_KEY: trip-naver-api34-google-apis-x86_64-v2
+  SDK_IMAGE_PATH: /usr/local/lib/android/sdk/system-images/android-34/google_apis/x86_64
 jobs:
   prepare-environment:
     runs-on: ubuntu-24.04
@@ -40,6 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          test "$SDK_IMAGE_PATH" = "$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
           for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
             if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
           done
@@ -47,7 +49,7 @@ jobs:
       - uses: actions/cache/restore@v4
         id: image
         with:
-          path: ${{ env.ANDROID_HOME }}/system-images/android-34/google_apis/x86_64
+          path: ${{ env.SDK_IMAGE_PATH }}
           key: ${{ env.IMAGE_CACHE_KEY }}
       - name: Install only missing Android SDK packages
         run: |
@@ -69,7 +71,7 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.image.outputs.cache-hit != 'true'
         with:
-          path: ${{ env.ANDROID_HOME }}/system-images/android-34/google_apis/x86_64
+          path: ${{ env.SDK_IMAGE_PATH }}
           key: ${{ env.IMAGE_CACHE_KEY }}
   retest:
     needs: prepare-environment
@@ -104,7 +106,7 @@ jobs:
       - uses: actions/cache/restore@v4
         id: image
         with:
-          path: ${{ env.ANDROID_HOME }}/system-images/android-34/google_apis/x86_64
+          path: ${{ env.SDK_IMAGE_PATH }}
           key: ${{ env.IMAGE_CACHE_KEY }}
           fail-on-cache-miss: true
       - name: Restore signed APK from private release without rebuilding
