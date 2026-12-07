@@ -1,0 +1,130 @@
+name: Kyobo private QA - cached emulator and retest
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-cached-retest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+env:
+  IMAGE_PACKAGE: system-images;android-34;google_apis;x86_64
+  IMAGE_CACHE_KEY: kyobo-linux-android34-googleapis-x86_64-systemimage-v1
+  CANDIDATE_CACHE_KEY: kyobo-private-db-qa-v1-c3cdc7523743-1f8cb383b05da0c9dff40a123d35bd429a17d0074cdba1c09298e648cc2931c6
+jobs:
+  prepare_environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - name: Check runner SDK and identify reusable image directory
+        id: sdk
+        run: |
+          set -euo pipefail
+          echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+          command -v sdkmanager
+          command -v adb
+          test -x "$ANDROID_HOME/emulator/emulator"
+          "$ANDROID_HOME/emulator/emulator" -version
+          adb version
+          df -h "$HOME"
+      - name: Restore system image
+        id: image
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: ${{ env.IMAGE_CACHE_KEY }}
+      - name: Install image only if missing
+        run: |
+          set -euo pipefail
+          image="$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
+          if test -s "$image/system.img" && test -s "$image/source.properties"; then
+            echo IMAGE_REUSED
+          else
+            sdkmanager --install "$IMAGE_PACKAGE"
+            echo IMAGE_INSTALLED
+          fi
+          test -s "$image/system.img"
+          test -s "$image/source.properties"
+          grep '^Pkg.Revision' "$image/source.properties"
+          du -sh "$image"
+      - name: Preserve system image for subsequent runs
+        if: steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: ${{ env.IMAGE_CACHE_KEY }}
+  retest:
+    needs: prepare_environment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require private APK storage
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - name: Locate preinstalled tools and cached image
+        id: sdk
+        run: |
+          set -euo pipefail
+          echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+          command -v adb
+          command -v avdmanager
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      - name: Restore prepared system image without installing SDK
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: ${{ env.IMAGE_CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Restore exact signed private APK
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate-db.apk
+            evidence/candidate-db.sha256
+            evidence/db-incremental.json
+          key: ${{ env.CANDIDATE_CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Verify candidate and prepare fresh emulator data
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd "$RUNNER_TEMP/kyobo-pair"
+          sha256sum -c "$GITHUB_WORKSPACE/evidence/candidate-db.sha256"
+          echo '4b55c61ddd37a6d7073e09ce36687838a66620497050eb5828b6bd5a735cc6f7  candidate-db.apk' | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify candidate-db.apk
+          cp candidate-db.apk candidate.apk
+          test -s "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          df -h "$HOME"
+          available=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
+          test "$available" -ge 10000
+          echo no | avdmanager create avd --force --name kyobo_qa_clean --package "$IMAGE_PACKAGE" --device pixel_2
+      - name: Start emulator and run original offline smoke test
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/emulator/emulator" -avd kyobo_qa_clean -port 5554 -no-window -gpu swiftshader_indirect -no-snapshot -wipe-data -noaudio -no-boot-anim -memory 4096 -cores 2 -partition-size 2048 > evidence/emulator.log 2>&1 &
+          timeout 240 bash -c 'adb wait-for-device; until test "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          bash kyobo-pair-ci/smoke.sh
+      - name: Record diagnostic evidence without publishing APK
+        if: always()
+        run: |
+          for f in evidence/*.start.txt evidence/*.logcat.txt evidence/install.txt; do
+            if test -f "$f"; then echo "=== $f ==="; cat "$f"; fi
+          done
+          if test -f evidence/emulator.log; then tail -n 50 evidence/emulator.log; fi
+          adb emu kill || true
