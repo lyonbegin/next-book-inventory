@@ -68,8 +68,6 @@ jobs:
             ${{ steps.runtime.outputs.sdk }}/system-images/android-34/google_apis_playstore/x86_64
           key: pq-android34-play-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.image }}
       - name: Prepare authenticated browser connection on hosted runner
-        env:
-          REMOTE_ACCESS_PASSWORD: ${{ secrets.PULDA_BROWSER_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -103,7 +101,7 @@ jobs:
           umask 077
           d="$RUNNER_TEMP/pq-remote"
           mkdir -p "$d" "$d/access"
-          pass="${REMOTE_ACCESS_PASSWORD:-$(openssl rand -hex 24)}"
+          pass="$(openssl rand -hex 24)"
           echo "::add-mask::$pass"
           printf '%s\n' "$pass" > "$d/password"
           printf '%s\n' "$pass" | htpasswd -B -i -c "$d/htpasswd" pulda >/dev/null
@@ -263,7 +261,7 @@ jobs:
           deadline=$((SECONDS+19200))
           last_id=''
           branch='feature/pulda-qanda-original-integration-20261207'
-          queue_path='pulda-qanda-ci/live-command.json'
+          queue_path='.github/pulda-live-command.json'
           work="$RUNNER_TEMP/pq-live"
           mkdir -p "$work"
           close_browser() {
@@ -294,8 +292,8 @@ jobs:
             if test "$browser_open" = 1 && (( SECONDS-session_start >= 1200 )); then close_browser; echo MANUAL_LOGIN_WINDOW_EXPIRED; fi
             # Only fixed operations from the private, explicitly scoped branch are accepted.
             # No arbitrary shell, URLs, credentials, account dumps or source APK export.
-            if gh api --silent "repos/$GITHUB_REPOSITORY/contents/$queue_path?ref=$branch" >/dev/null 2>&1; then
-              if gh api "repos/$GITHUB_REPOSITORY/contents/$queue_path?ref=$branch" --jq .content | base64 -d >"$work/request.json"; then
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$queue_path?ref=$branch" --jq .content 2>/dev/null | base64 -d >"$work/request.json"; then
+              if test -s "$work/request.json"; then
                 if python3 - "$work/request.json" >"$work/request.fields" <<'PY'
           import json,sys,re
           x=json.load(open(sys.argv[1]))
