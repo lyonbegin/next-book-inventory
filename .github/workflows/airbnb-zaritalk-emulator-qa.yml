@@ -1,4 +1,4 @@
-name: Airbnb Zaritalk emulator QA readiness
+name: Airbnb Zaritalk cached emulator QA
 on:
   push:
     branches: [feature/airbnb-zaritalk-original-integration-20261207]
@@ -6,35 +6,180 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: airbnb-zaritalk-static-audit-${{ github.ref }}
   cancel-in-progress: false
+env:
+  SMOKE_CACHE_KEY: airbnb-zaritalk-environment-smoke-apk-v1
+  IMAGE_CACHE_KEY: airbnb-zaritalk-ubuntu24-api34-googleapis-x86_64-image-v1
 jobs:
-  android-environment:
+  apk-private-storage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
     steps:
-      - name: Verify Android SDK and configure emulator
-        shell: bash
+      - name: Restore previously built environment APK
+        uses: actions/cache/restore@v4
+        id: apk
+        with:
+          path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
+          key: ${{ env.SMOKE_CACHE_KEY }}
+      - name: Reuse private Release APK or build missing environment fixture only
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          # Only the ephemeral emulator runner is cleaned, not the DEX cache job.
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke"
+          verified="$smoke/verified"
+          mkdir -p "$verified"
+          if [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ] || [ ! -s "$ANDROID_HOME/platforms/android-34/android.jar" ]; then
+            sdkmanager --install 'build-tools;35.0.0' 'platforms;android-34'
+          fi
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          tag=airbnb-zaritalk-environment-smoke-v1
+          if test -s "$verified/smoke.apk" && test -s "$verified/smoke.apk.sha256"; then
+            echo QA_APK_CACHE_HIT
+          elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'smoke.apk' --pattern 'smoke.apk.sha256' --dir "$verified"
+            echo QA_APK_PRIVATE_RELEASE_REUSED
+          else
+            # Independent minimal no-code APK: validates packaging, signing and adb only.
+            # It is NOT an integrated Airbnb/Zaritalk APK or a substitute for integration QA.
+            smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke"
+            mkdir -p "$smoke"
+            cat > "$smoke/AndroidManifest.xml" <<'XML'
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="hitel.qa.airbnbzaritalk.environment">
+              <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
+              <application android:hasCode="false" android:label="Environment smoke test"/>
+            </manifest>
+            XML
+            bt="$ANDROID_HOME/build-tools/35.0.0"
+            "$bt/aapt2" link -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest "$smoke/AndroidManifest.xml" -o "$smoke/unsigned.apk"
+            "$bt/zipalign" -f -p 4 "$smoke/unsigned.apk" "$smoke/aligned.apk"
+            keytool -genkeypair -keystore "$smoke/test.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=LocalQA
+            "$bt/apksigner" sign --ks "$smoke/test.jks" --ks-pass pass:android --key-pass pass:android --out "$smoke/smoke.apk" "$smoke/aligned.apk"
+            "$bt/apksigner" verify "$smoke/smoke.apk"
+            cp "$smoke/smoke.apk" "$verified/smoke.apk"
+            (cd "$verified"; sha256sum smoke.apk > smoke.apk.sha256)
+            gh release create "$tag" "$verified/smoke.apk" "$verified/smoke.apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Airbnb Zaritalk environment fixture only" --notes "Private no-code environment test APK. Not an integrated app." --prerelease
+            echo QA_APK_PRIVATE_RELEASE_CREATED
+          fi
+          (cd "$verified"; sha256sum -c smoke.apk.sha256)
+          "$bt/apksigner" verify "$verified/smoke.apk"
+          "$bt/aapt2" dump badging "$verified/smoke.apk" | grep -F "package: name='hitel.qa.airbnbzaritalk.environment'"
+          echo 'INTEGRATED_APK_NOT_BUILT; fixture only'
+      - name: Save verified environment APK cache
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
+          key: ${{ env.SMOKE_CACHE_KEY }}
+  prepare-system-image:
+    needs: apk-private-storage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check existing SDK and runner disk
+        id: sdk
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
           df -h "$RUNNER_TEMP"
+          # Ephemeral runner only; preserve all repository caches.
           for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
             if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
           done
-          sudo apt-get clean
           df -h "$RUNNER_TEMP"
-          sdkmanager --install 'platform-tools' 'emulator' 'platforms;android-34' 'build-tools;35.0.0' 'system-images;android-34;google_apis;x86_64'
+      - name: Restore system image cache
+        uses: actions/cache/restore@v4
+        id: image
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: ${{ env.IMAGE_CACHE_KEY }}
+      - name: Install system image only when absent
+        run: |
+          set -euo pipefail
+          image="$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
+          if test -s "$image/system.img" && test -s "$image/package.xml" && test -s "$image/source.properties"; then
+            echo SYSTEM_IMAGE_PRESENT
+          else
+            sdkmanager --install 'system-images;android-34;google_apis;x86_64'
+            echo SYSTEM_IMAGE_INSTALLED
+          fi
+          test -s "$image/system.img"
+          test -s "$image/package.xml"
+          test -s "$image/source.properties"
+          grep -E 'Pkg.Revision|AndroidVersion.ApiLevel|SystemImage.Abi' "$image/source.properties" || true
+          du -sh "$image"
+      - name: Save verified system image cache
+        if: steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: ${{ env.IMAGE_CACHE_KEY }}
+  retry-emulator:
+    needs: prepare-system-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check installed SDK tools and runner disk
+        id: sdk
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+          for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
+            if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
+          done
+          df -h "$RUNNER_TEMP"
+      - name: Restore prepared system image
+        uses: actions/cache/restore@v4
+        id: image
+        with:
+          path: ${{ steps.sdk.outputs.image }}
+          key: ${{ env.IMAGE_CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Restore verified environment APK
+        uses: actions/cache/restore@v4
+        id: apk
+        with:
+          path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
+          key: ${{ env.SMOKE_CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Verify caches and configure ephemeral AVD
+        run: |
+          set -euo pipefail
+          image="$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
+          test -s "$image/system.img" && test -s "$image/package.xml"
+          (cd "$RUNNER_TEMP/airbnb-zaritalk-install-smoke/verified"; sha256sum -c smoke.apk.sha256)
+          echo SYSTEM_IMAGE_AND_APK_CACHE_RESTORED
+          missing=()
+          test -x "$ANDROID_HOME/platform-tools/adb" || missing+=('platform-tools')
+          test -x "$ANDROID_HOME/emulator/emulator" || missing+=('emulator')
+          test -s "$ANDROID_HOME/platforms/android-34/android.jar" || missing+=('platforms;android-34')
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || missing+=('build-tools;35.0.0')
+          if (( ${#missing[@]} )); then sdkmanager --install "${missing[@]}"; fi
+          pkgs=()
+          for p in libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1; do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || pkgs+=("$p")
+          done
+          if (( ${#pkgs[@]} )); then sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends "${pkgs[@]}"; fi
           adb version
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" version
-          test -x "$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libpulse0 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libgl1
           emulator -version
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
@@ -94,24 +239,18 @@ jobs:
           test -s "$RUNNER_TEMP/airbnb-zaritalk-packages.txt"
           printf 'ANDROID_QA_READY sdk=%s abi=%s native_bridge=%s\n' "$sdk" "$abi" "$bridge"
           printf '## Emulator environment\nSDK: %s\nABI: %s\nNative bridge: %s\n' "$sdk" "$abi" "$bridge" >> "$GITHUB_STEP_SUMMARY"
-          # Independent minimal no-code APK: validates packaging, signing and adb only.
-          # It is NOT an integrated Airbnb/Zaritalk APK or a substitute for integration QA.
-          smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke"
-          mkdir -p "$smoke"
-          cat > "$smoke/AndroidManifest.xml" <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="hitel.qa.airbnbzaritalk.environment">
-            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
-            <application android:hasCode="false" android:label="Environment smoke test"/>
-          </manifest>
-          XML
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          "$bt/aapt2" link -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest "$smoke/AndroidManifest.xml" -o "$smoke/unsigned.apk"
-          "$bt/zipalign" -f -p 4 "$smoke/unsigned.apk" "$smoke/aligned.apk"
-          keytool -genkeypair -keystore "$smoke/test.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=LocalQA
-          "$bt/apksigner" sign --ks "$smoke/test.jks" --ks-pass pass:android --key-pass pass:android --out "$smoke/smoke.apk" "$smoke/aligned.apk"
-          "$bt/apksigner" verify "$smoke/smoke.apk"
+          smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke/verified"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$smoke/smoke.apk"
           adb -s emulator-5554 install "$smoke/smoke.apk"
           adb -s emulator-5554 shell pm path hitel.qa.airbnbzaritalk.environment | grep '^package:'
           adb -s emulator-5554 uninstall hitel.qa.airbnbzaritalk.environment
           echo 'ENVIRONMENT_INSTALL_SMOKE_PASSED'
           printf 'Independent environment APK install: passed. Integrated Airbnb/Zaritalk APK install: NOT performed (not built).\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Print failure diagnostics without rebuilding APK or downloading image
+        if: failure()
+        run: |
+          echo 'RETRY_FAILED inspect this job; rerun failed job only after diagnosis'
+          df -h
+          if test -f "$RUNNER_TEMP/airbnb-zaritalk-emulator.log"; then tail -100 "$RUNNER_TEMP/airbnb-zaritalk-emulator.log"; fi
+          adb devices -l || true
+          adb -s emulator-5554 logcat -d -t 200 2>/dev/null || true
