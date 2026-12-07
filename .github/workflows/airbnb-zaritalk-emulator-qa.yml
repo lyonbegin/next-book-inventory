@@ -1,4 +1,4 @@
-name: Airbnb Zaritalk cached emulator QA
+name: Airbnb Zaritalk live sequential emulator QA
 on:
   push:
     branches: [feature/airbnb-zaritalk-original-integration-20261207]
@@ -14,78 +14,9 @@ env:
   SMOKE_CACHE_KEY: airbnb-zaritalk-environment-smoke-apk-v1
   IMAGE_CACHE_KEY: airbnb-zaritalk-ubuntu24-api34-googleapis-x86_64-image-v1
 jobs:
-  apk-private-storage:
+  live-emulator-qa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Restore previously built environment APK
-        uses: actions/cache/restore@v4
-        id: apk
-        with:
-          path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
-          key: ${{ env.SMOKE_CACHE_KEY }}
-      - name: Reuse private Release APK or build missing environment fixture only
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
-          smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke"
-          verified="$smoke/verified"
-          mkdir -p "$verified"
-          if [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ] || [ ! -s "$ANDROID_HOME/platforms/android-34/android.jar" ]; then
-            sdkmanager --install 'build-tools;35.0.0' 'platforms;android-34'
-          fi
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          tag=airbnb-zaritalk-environment-smoke-v1
-          if test -s "$verified/smoke.apk" && test -s "$verified/smoke.apk.sha256"; then
-            echo QA_APK_CACHE_HIT
-          elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'smoke.apk' --pattern 'smoke.apk.sha256' --dir "$verified"
-            echo QA_APK_PRIVATE_RELEASE_REUSED
-          else
-            # Independent minimal no-code APK: validates packaging, signing and adb only.
-            # It is NOT an integrated Airbnb/Zaritalk APK or a substitute for integration QA.
-            smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke"
-            mkdir -p "$smoke"
-            cat > "$smoke/AndroidManifest.xml" <<'XML'
-            <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="hitel.qa.airbnbzaritalk.environment">
-              <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
-              <application android:hasCode="false" android:label="Environment smoke test"/>
-            </manifest>
-          XML
-            bt="$ANDROID_HOME/build-tools/35.0.0"
-            "$bt/aapt2" link -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest "$smoke/AndroidManifest.xml" -o "$smoke/unsigned.apk"
-            "$bt/zipalign" -f -p 4 "$smoke/unsigned.apk" "$smoke/aligned.apk"
-            keytool -genkeypair -keystore "$smoke/test.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=LocalQA
-            "$bt/apksigner" sign --ks "$smoke/test.jks" --ks-pass pass:android --key-pass pass:android --out "$smoke/smoke.apk" "$smoke/aligned.apk"
-            "$bt/apksigner" verify "$smoke/smoke.apk"
-            cp "$smoke/smoke.apk" "$verified/smoke.apk"
-            (cd "$verified"; sha256sum smoke.apk > smoke.apk.sha256)
-            gh release create "$tag" "$verified/smoke.apk" "$verified/smoke.apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Airbnb Zaritalk environment fixture only" --notes "Private no-code environment test APK. Not an integrated app." --prerelease
-            echo QA_APK_PRIVATE_RELEASE_CREATED
-          fi
-          (cd "$verified"; sha256sum -c smoke.apk.sha256)
-          "$bt/apksigner" verify "$verified/smoke.apk"
-          "$bt/aapt2" dump badging "$verified/smoke.apk" | grep -F "package: name='hitel.qa.airbnbzaritalk.environment'"
-          echo 'INTEGRATED_APK_NOT_BUILT; fixture only'
-      - name: Save verified environment APK cache
-        if: steps.apk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
-          key: ${{ env.SMOKE_CACHE_KEY }}
-  prepare-system-image:
-    needs: apk-private-storage
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 360
     steps:
       - name: Check existing SDK and runner disk
         id: sdk
@@ -129,45 +60,18 @@ jobs:
         with:
           path: ${{ steps.sdk.outputs.image }}
           key: ${{ env.IMAGE_CACHE_KEY }}
-  retry-emulator:
-    needs: prepare-system-image
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Check installed SDK tools and runner disk
-        id: sdk
-        run: |
-          set -euo pipefail
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "image=$ANDROID_HOME/system-images/android-34/google_apis/x86_64" >> "$GITHUB_OUTPUT"
-          for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
-            if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
-          done
-          df -h "$RUNNER_TEMP"
-      - name: Restore prepared system image
-        uses: actions/cache/restore@v4
-        id: image
-        with:
-          path: ${{ steps.sdk.outputs.image }}
-          key: ${{ env.IMAGE_CACHE_KEY }}
-          fail-on-cache-miss: true
       - name: Restore verified environment APK
         uses: actions/cache/restore@v4
         id: apk
         with:
           path: ${{ runner.temp }}/airbnb-zaritalk-install-smoke/verified
           key: ${{ env.SMOKE_CACHE_KEY }}
-          fail-on-cache-miss: true
-      - name: Verify caches and configure ephemeral AVD
+      - name: Verify tools and configure AVD once
         run: |
           set -euo pipefail
           image="$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
           test -s "$image/system.img" && test -s "$image/package.xml"
-          (cd "$RUNNER_TEMP/airbnb-zaritalk-install-smoke/verified"; sha256sum -c smoke.apk.sha256)
-          echo SYSTEM_IMAGE_AND_APK_CACHE_RESTORED
+          echo SYSTEM_IMAGE_READY
           missing=()
           test -x "$ANDROID_HOME/platform-tools/adb" || missing+=('platform-tools')
           test -x "$ANDROID_HOME/emulator/emulator" || missing+=('emulator')
@@ -208,8 +112,10 @@ jobs:
           test -s "$ANDROID_AVD_HOME/airbnb_zaritalk_api34.avd/config.ini"
           emulator -list-avds | tee "$RUNNER_TEMP/airbnb-zaritalk-avds.txt"
           grep -Fx airbnb_zaritalk_api34 "$RUNNER_TEMP/airbnb-zaritalk-avds.txt"
-      - name: Boot and verify Android installation environment
+      - name: Boot once and process private APK requests sequentially
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           unset ANDROID_SDK_HOME
@@ -239,18 +145,128 @@ jobs:
           test -s "$RUNNER_TEMP/airbnb-zaritalk-packages.txt"
           printf 'ANDROID_QA_READY sdk=%s abi=%s native_bridge=%s\n' "$sdk" "$abi" "$bridge"
           printf '## Emulator environment\nSDK: %s\nABI: %s\nNative bridge: %s\n' "$sdk" "$abi" "$bridge" >> "$GITHUB_STEP_SUMMARY"
-          smoke="$RUNNER_TEMP/airbnb-zaritalk-install-smoke/verified"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$smoke/smoke.apk"
-          adb -s emulator-5554 install "$smoke/smoke.apk"
-          adb -s emulator-5554 shell pm path hitel.qa.airbnbzaritalk.environment | grep '^package:'
-          adb -s emulator-5554 uninstall hitel.qa.airbnbzaritalk.environment
-          echo 'ENVIRONMENT_INSTALL_SMOKE_PASSED'
-          printf 'Independent environment APK install: passed. Integrated Airbnb/Zaritalk APK install: NOT performed (not built).\n' >> "$GITHUB_STEP_SUMMARY"
-      - name: Print failure diagnostics without rebuilding APK or downloading image
+          # Guest is offline for installation QA. No account login, network service or app launch.
+          adb -s emulator-5554 shell cmd connectivity airplane-mode enable
+          adb -s emulator-5554 shell svc wifi disable
+          adb -s emulator-5554 shell svc data disable
+          test "$(adb -s emulator-5554 shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          echo LIVE_QA_READY
+          python3 -u - <<'PY'
+          import base64,hashlib,json,os,pathlib,re,subprocess,tempfile,time
+          repo=os.environ['GITHUB_REPOSITORY']
+          branch='feature/airbnb-zaritalk-original-integration-20261207'
+          queue='airbnb-zaritalk-ci/live-qa-queue.json'
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
+          fixture=pathlib.Path(os.environ['RUNNER_TEMP'])/'airbnb-zaritalk-install-smoke/verified/smoke.apk'
+          deadline=time.monotonic()+330*60
+          seen={}
+          failures=0
+          last_heartbeat=0
+          last_queue_error=0
+          def run(args,timeout=120):
+              return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=timeout)
+          def checked(args,timeout=120):
+              p=run(args,timeout)
+              if p.returncode: raise RuntimeError(p.stdout[-4000:])
+              return p.stdout
+          def adb(*args,timeout=120):
+              return checked(['adb','-s','emulator-5554',*args],timeout)
+          def digest(p):
+              h=hashlib.sha256()
+              with p.open('rb') as f:
+                  for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+              return h.hexdigest()
+          def fetch_queue():
+              p=checked(['gh','api','--method','GET','repos/'+repo+'/contents/'+queue,'-f','ref='+branch],45)
+              obj=json.loads(p)
+              q=json.loads(base64.b64decode(obj['content']))
+              if q.get('schema')!=1 or not isinstance(q.get('requests'),list) or len(q['requests'])>100:
+                  raise ValueError('Invalid queue schema')
+              return q
+          def request(q):
+              allowed={'id','kind','release','asset','sha256','package','signer_sha256'}
+              if set(q)-allowed: raise ValueError('Unknown request field')
+              if not re.fullmatch(r'[a-z0-9-]{1,64}',q['id']): raise ValueError('Invalid request ID')
+              if not re.fullmatch(r'[a-f0-9]{64}',q['sha256']): raise ValueError('Invalid SHA256')
+              if q['kind']=='environment':
+                  if (q['release'],q['asset'],q['package'])!=('airbnb-zaritalk-environment-smoke-v1','smoke.apk','hitel.qa.airbnbzaritalk.environment'):
+                      raise ValueError('Invalid environment fixture identity')
+              elif q['kind']=='integrated':
+                  if not re.fullmatch(r'airbnb-zaritalk-qa-r[0-9]{1,8}',q['release']) or q['asset']!='candidate.apk' or q['package']!='hitel.qa.airbnbzaritalk.integrated':
+                      raise ValueError('Only designated private offline QA candidate accepted')
+                  if not re.fullmatch(r'[a-f0-9]{64}',q.get('signer_sha256','')):
+                      raise ValueError('Expected QA signing certificate digest required')
+              else: raise ValueError('Invalid kind')
+              with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
+                  p=pathlib.Path(tmp)/q['asset']
+                  if q['kind']=='environment' and fixture.is_file() and digest(fixture)==q['sha256']:
+                      p=fixture
+                      print('APK_CACHE_REUSED',q['id'])
+                  else:
+                      checked(['gh','release','download',q['release'],'--repo',repo,'--pattern',q['asset'],'--dir',tmp],600)
+                  if digest(p)!=q['sha256']: raise ValueError('APK digest mismatch')
+                  signer=checked([str(sdk/'apksigner'),'verify','--print-certs',str(p)])
+                  if q['kind']=='integrated':
+                      certs=re.findall(r'certificate SHA-256 digest: ([a-fA-F0-9]{64})',signer)
+                      if not certs or q['signer_sha256'] not in [x.lower() for x in certs]: raise ValueError('QA signing certificate mismatch')
+                  badging=checked([str(sdk/'aapt2'),'dump','badging',str(p)])
+                  pkg=re.search(r"^package: name='([^']+)'",badging,re.M)
+                  if not pkg or pkg.group(1)!=q['package']: raise ValueError('APK package mismatch')
+                  if adb('shell','settings','get','global','airplane_mode_on').strip()!='1': raise RuntimeError('Guest offline setting lost')
+                  adb('logcat','-c')
+                  # Use ordinary package manager checks. Do not bypass signing, downgrade or split checks.
+                  result=adb('install','-r',str(p),timeout=180)
+                  if 'Success' not in result: raise RuntimeError(result)
+                  paths=adb('shell','pm','path',q['package'])
+                  if not paths.startswith('package:'): raise RuntimeError('Package not installed')
+                  print('APK_INSTALL_SUCCESS',q['id'],q['kind'],q['sha256'],paths.strip())
+                  if q['kind']=='environment': print('ENVIRONMENT_INSTALL_SMOKE_PASSED')
+                  else: print('INTEGRATED_INSTALL_ONLY_PASSED; runtime not verified')
+          while time.monotonic()<deadline:
+              if time.monotonic()-last_heartbeat>=60:
+                  state=run(['adb','-s','emulator-5554','get-state'],15)
+                  if state.returncode or state.stdout.strip()!='device': raise RuntimeError('Emulator disconnected')
+                  print('LIVE_QA_HEARTBEAT',len(seen),'requests',failures,'failures')
+                  last_heartbeat=time.monotonic()
+              try:
+                  q=fetch_queue()
+              except Exception as e:
+                  if time.monotonic()-last_queue_error>=60:
+                      print('QUEUE_READ_ERROR',str(e)[:500])
+                      last_queue_error=time.monotonic()
+                  time.sleep(20)
+                  continue
+              for item in q['requests']:
+                  if not isinstance(item,dict) or not isinstance(item.get('id'),str): raise ValueError('Invalid request record')
+                  rid=item['id']
+                  fingerprint=hashlib.sha256(json.dumps(item,sort_keys=True).encode()).hexdigest()
+                  if rid in seen:
+                      if seen[rid]!=fingerprint: raise ValueError('Request ID reused with different content')
+                      continue
+                  seen[rid]=fingerprint
+                  print('QA_REQUEST_START',rid,item.get('kind'))
+                  try:
+                      request(item)
+                      outcome='PASS'
+                  except Exception as e:
+                      failures+=1
+                      outcome='FAIL'
+                      print('QA_REQUEST_ERROR',rid,str(e)[:5000])
+                      try:
+                          print(adb('logcat','-d','-t','150','AndroidRuntime:E','PackageManager:W','PackageInstaller:W','*:S',timeout=20)[-10000:])
+                      except Exception: pass
+                  print('QA_REQUEST_RESULT',rid,outcome,'same_emulator=5554')
+                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(f'QA request {rid}: {outcome} (installation only)\n')
+              if q.get('stop') is True:
+                  print('QUEUE_STOP_REQUESTED')
+                  break
+              time.sleep(20)
+          print('LIVE_QA_SESSION_FINISHED',len(seen),failures)
+          if not seen or failures: raise SystemExit(1)
+          PY
+      - name: Failure diagnostics
         if: failure()
         run: |
-          echo 'RETRY_FAILED inspect this job; rerun failed job only after diagnosis'
           df -h
           if test -f "$RUNNER_TEMP/airbnb-zaritalk-emulator.log"; then tail -100 "$RUNNER_TEMP/airbnb-zaritalk-emulator.log"; fi
           adb devices -l || true
-          adb -s emulator-5554 logcat -d -t 200 2>/dev/null || true
