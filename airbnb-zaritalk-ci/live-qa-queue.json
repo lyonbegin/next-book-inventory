@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "stop": false,
+  "requests": [
+    {
+      "id": "environment-001",
+      "kind": "environment",
+      "release": "airbnb-zaritalk-environment-smoke-v1",
+      "asset": "smoke.apk",
+      "sha256": "e4d5b5213153caeeecf4b539736a4d8190284218c675aa8b58668bfeed90764f",
+      "package": "hitel.qa.airbnbzaritalk.environment"
+    }
+  ]
+}
