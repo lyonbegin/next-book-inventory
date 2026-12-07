@@ -2,7 +2,7 @@ name: Kyobo hub IPC lifecycle fixture APK build and test
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: ['.github/workflows/kyobo-isolation-qa.yml', 'kyobo-isolation-qa/**']
+    paths: ['.github/workflows/kyobo-isolation-qa.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -23,6 +23,12 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: test "$REPOSITORY_PRIVATE" = true
       - uses: actions/checkout@v4
+        with:
+          ref: 17b0d6c43920c6eec6f866e6926aeb246ff22abb
+      - name: Verify exact requested source revision
+        run: |
+          test "$(git rev-parse HEAD)" = 17b0d6c43920c6eec6f866e6926aeb246ff22abb
+          git log -1 --format='VERIFIED_SOURCE_COMMIT %H'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -117,6 +123,6 @@ jobs:
           sha256sum kyobo-hub-fixture.apk > SHA256SUMS.txt
           test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$(cut -d' ' -f1 candidate.sha256)"
           tag="kyobo-hub-fixture-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Kyobo hub IPC synthetic fixture QA" --notes "Tested synthetic fixture only. Does not contain or run the original Kyobo applications. Private repository; QA build." kyobo-hub-fixture.apk SHA256SUMS.txt
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" --prerelease --title "Kyobo hub IPC synthetic fixture QA" --notes "Tested synthetic fixture only. Does not contain or run the original Kyobo applications. Private repository; QA build." kyobo-hub-fixture.apk SHA256SUMS.txt
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,tagName
           echo "APK_DOWNLOAD=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/kyobo-hub-fixture.apk"
