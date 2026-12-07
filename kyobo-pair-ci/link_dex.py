@@ -79,6 +79,15 @@ try:
         literals[d[1:-1].replace('/','.')]=v[1:-1].replace('/','.')
     quoted=re.compile(r'"([^"\\\n]*)"')
     native_classes=0; rewrites=0; literal_changes=0; glide_scope_changes=0
+    # Private QA: the two original WorkManager implementations use the same
+    # database filename in one application sandbox. Isolate the ebook database
+    # consistently at its builder and path-helper call sites, without altering
+    # schemas, migrations, validation, or existing database contents.
+    wm_db_old='androidx.work.workdb'
+    wm_db_new='androidx.work.workdb.ebook'
+    wm_expected={'Landroidx/work/impl/E;':2,'Landroidx/work/impl/WorkDatabase$a;':1}
+    wm_seen=collections.Counter()
+    wm_literal=re.compile(r'(^\s*const-string(?:/jumbo)?\s+[vp]\d+,\s*)"androidx\.work\.workdb"(\s*(?:#.*)?$)',re.M)
     for module,name,folder,classes in groups:
         if module!='ebook': continue
         for old,p in classes.items():
@@ -104,10 +113,20 @@ try:
                 glide_scope_changes+=n
             if old=='Landroidx/core/app/CoreComponentFactory;':
                 assert '.super Landroid/app/AppComponentFactory;' in t,'Platform factory superclass changed'
+            if wm_db_old in s:
+                t,n=wm_literal.subn(lambda m:m[1]+'"'+wm_db_new+'"'+m[2],t)
+                if n:
+                    assert old in wm_expected,('Unexpected ebook WorkManager DB literal owner',old,n)
+                    wm_seen[old]+=n
+                # No unclassified original filename references are silently ignored.
+                remaining=t.replace(wm_db_new,'')
+                assert wm_db_old not in remaining,('Unclassified ebook DB filename reference',old)
             t=resource_relink.rewrite(t,resource_ids,resource_counts,unknown_resources)
             if t!=s:p.write_text(t,encoding='utf-8')
             assert descriptor(p)==mapping.get(old,old)
     assert glide_scope_changes==1
+    assert dict(wm_seen)==wm_expected,('Unexpected WorkManager filename site counts',dict(wm_seen),wm_expected)
+    report['ebook_workmanager_db_isolation']={'old_name':wm_db_old,'new_name':wm_db_new,'sites':dict(wm_seen),'total':sum(wm_seen.values()),'store_unchanged':True,'schema_or_migration_changed':False,'runtime_verified':False}
     report['ebook_glide_marker_changes']=glide_scope_changes
     report.update(stage='assemble',symbolic_descriptor_rewrites=rewrites,exact_class_literal_rewrites=literal_changes,relocated_classes_with_native_methods=native_classes)
     report.update(resource_literal_candidate_counts=dict(resource_counts),unrecognized_7f_literal_occurrences=sum(unknown_resources.values()),unrecognized_7f_literal_distinct=len(unknown_resources),resource_literal_semantics_verified=False)
