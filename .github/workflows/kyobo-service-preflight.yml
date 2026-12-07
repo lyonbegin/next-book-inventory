@@ -1,0 +1,73 @@
+name: Kyobo initial service and dynamic link validation
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-service-preflight.yml', 'kyobo-pair-audit/service_link_audit.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+jobs:
+  service_preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Restore exact private XML corrected APK
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-pair/candidate.apk
+            evidence/xml-candidate.sha256
+            evidence/xml-patch.json
+            evidence/post-xml/xml-dex-crosscheck.json
+            evidence/post-static/static-audit.json
+          key: kyobo-private-xml-repair-v1-d68202c2cda6504e5e5780367371840de43c5dba
+          fail-on-cache-miss: true
+      - name: Inventory service registrations and DEX inheritance
+        run: |
+          python3 kyobo-pair-audit/service_link_audit.py "$RUNNER_TEMP/kyobo-pair/candidate.apk" evidence
+      - name: Inspect exact crashing dispatcher loader in Dexlib2
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/kyobo-pair"
+          curl -fLsS --retry 2 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o "$root/baksmali.jar"
+          echo '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  '$root'/baksmali.jar' | sha256sum -c -
+          python3 - <<'PY'
+          import os,pathlib,zipfile,re,subprocess
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'kyobo-pair'
+          target='hitel/kyobopair/ebook/kotlinx/coroutines/internal/r'
+          descriptor=('L'+target+';').encode()
+          with zipfile.ZipFile(root/'candidate.apk') as z:
+              for n in z.namelist():
+                  if re.fullmatch(r'classes\d*\.dex',n) and descriptor in z.read(n):
+                      p=root/n;p.write_bytes(z.read(n))
+                      dest=root/('service-smali-'+n)
+                      subprocess.run(['java','-Xmx2500m','-jar',str(root/'baksmali.jar'),'disassemble','--api','34','--jobs','2','--output',str(dest),str(p)],check=True)
+                      f=dest/(target+'.smali')
+                      if f.is_file():
+                          print('DISPATCHER_LOADER_CLASS',n,flush=True)
+                          for f in sorted(f.parent.glob('*.smali')):
+                              s=f.read_text()
+                              if f.stem=='r' or ('Ljava/util/ServiceLoader;' in s or 'AndroidDispatcherFactory' in s or 'META-INF/services/' in s):
+                                  print('LOADER_EVIDENCE',f.name,flush=True)
+                                  for i,l in enumerate(s.splitlines(),1):
+                                      if re.search(r'\.method|\.implements|const-string|ServiceLoader|Class;->forName|Class;->asSubclass|Class;->getDeclaredConstructor|const-class|check-cast',l):
+                                          print(i,l.strip())
+                          break
+              else:raise RuntimeError('crashing loader definition missing')
+          PY
+      - name: Record limitations
+        if: always()
+        run: |
+          echo 'Diagnostic only: service registration and dynamic class names. No executable app code changed.' >> "$GITHUB_STEP_SUMMARY"
