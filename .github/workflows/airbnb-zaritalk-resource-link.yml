@@ -87,7 +87,7 @@ jobs:
           python3 - "$root/apktool.jar" "$root/aapt2" <<'PY'
           import sys,zipfile,pathlib
           with zipfile.ZipFile(sys.argv[1]) as z:
-              matches=[n for n in z.namelist() if n.startswith("prebuilt/linux/") and n.rsplit("/",1)[-1] in ("aapt2_64","aapt2_64.elf","aapt2")]
+              matches=[n for n in z.namelist() if n in ("prebuilt/linux/aapt2_64","prebuilt/linux/aapt2_64.elf")]
               assert len(matches)==1,matches
               pathlib.Path(sys.argv[2]).write_bytes(z.read(matches[0]))
           pathlib.Path(sys.argv[2]).chmod(0o755)
