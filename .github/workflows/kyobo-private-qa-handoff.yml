@@ -5,7 +5,7 @@ on:
     paths: ['.github/workflows/kyobo-private-qa-handoff.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: kyobo-ordered-audit
   cancel-in-progress: false
@@ -40,11 +40,13 @@ jobs:
           cp "$apk" handoff/kyobo-pair-startup-tested.apk
           (cd handoff && sha256sum kyobo-pair-startup-tested.apk > SHA256SUMS.txt)
           printf '%s\n' 'Private QA only; startup test passed in run 47816051186. Full functional and ARM64 device compatibility tests remain outstanding. Not a production release.' > handoff/QA-STATUS.txt
-      - name: Upload private test handoff
-        uses: actions/upload-artifact@v4
-        with:
-          name: kyobo-pair-startup-tested-private
-          path: handoff/
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
+      - name: Publish authorized private QA prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GH_REPO" --json isPrivate --jq .isPrivate)" = true
+          tag=kyobo-pair-startup-tested-qa-20261207
+          gh release create "$tag" --repo "$GH_REPO" --target abc8a78f1488a45c3bf3d1bdda7202cb037ad64b --prerelease --title "Kyobo startup-tested private QA" --notes-file handoff/QA-STATUS.txt handoff/kyobo-pair-startup-tested.apk handoff/SHA256SUMS.txt
+          gh release view "$tag" --repo "$GH_REPO" --json url,isPrerelease,assets
