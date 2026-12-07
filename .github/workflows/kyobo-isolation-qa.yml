@@ -5,7 +5,7 @@ on:
     paths: ['.github/workflows/kyobo-isolation-qa.yml', 'kyobo-isolation-qa/**']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: kyobo-ordered-audit
   cancel-in-progress: false
@@ -102,11 +102,21 @@ jobs:
           echo "QA status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
           echo 'Synthetic fixture only; original Kyobo app launch, resources, storage, JNI and functionality are not verified.' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Preserve fixture APK and runtime evidence
+      - name: Publish tested synthetic fixture APK to private release
         if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: kyobo-hub-fixture-${{ github.sha }}
-          path: evidence/
-          retention-days: 1
-          if-no-files-found: error
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          test "$REPOSITORY_PRIVATE" = true
+          grep -q HUB_SUITE_PASS evidence/hub.logcat.txt
+          test -s evidence/kyobo-hub-fixture.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify evidence/kyobo-hub-fixture.apk
+          cd evidence
+          sha256sum kyobo-hub-fixture.apk > SHA256SUMS.txt
+          test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$(cut -d' ' -f1 candidate.sha256)"
+          tag="kyobo-hub-fixture-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Kyobo hub IPC synthetic fixture QA" --notes "Tested synthetic fixture only. Does not contain or run the original Kyobo applications. Private repository; QA build." kyobo-hub-fixture.apk SHA256SUMS.txt
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,tagName
+          echo "APK_DOWNLOAD=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/kyobo-hub-fixture.apk"
