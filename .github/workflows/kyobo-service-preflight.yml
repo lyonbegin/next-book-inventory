@@ -1,8 +1,8 @@
-name: Kyobo initial service and dynamic link validation
+name: Kyobo expanded initial compatibility validation
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: ['.github/workflows/kyobo-service-preflight.yml', 'kyobo-pair-audit/service_link_audit.py']
+    paths: ['.github/workflows/kyobo-service-preflight.yml', 'kyobo-pair-audit/service_link_audit.py', 'kyobo-pair-audit/manifest_native_audit.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -67,6 +67,11 @@ jobs:
                           break
               else:raise RuntimeError('crashing loader definition missing')
           PY
+      - name: Inspect Manifest component and ELF native dependencies
+        run: |
+          set -euo pipefail
+          command -v readelf
+          python3 kyobo-pair-audit/manifest_native_audit.py "$RUNNER_TEMP/kyobo-pair/candidate.apk" "$ANDROID_HOME/build-tools/35.0.0" evidence
       - name: Record limitations
         if: always()
         run: |
