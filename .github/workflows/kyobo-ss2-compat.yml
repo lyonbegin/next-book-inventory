@@ -98,20 +98,54 @@ jobs:
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-      - name: Original and candidate comparison using SS2 API35 translation environment
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          disk-size: 4096M
-          cores: 2
-          disable-linux-hw-accel: auto
-          emulator-options: -no-window -no-boot-anim -gpu swiftshader_indirect -memory 4096 -no-snapshot -wipe-data -camera-back none -camera-front none
-          disable-animations: true
-          emulator-boot-timeout: 900
-          script: bash "$RUNNER_TEMP/kyobo-ss2-runtime.sh" --runtime-only
+      - name: Recover runner disk space and prepare SS2 API35 image
+        run: |
+          set -euo pipefail
+          df -h "$HOME" "$ANDROID_HOME"
+          # Ephemeral CI only; preserve platform-tools, SDK35, build-tools and inputs.
+          for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
+            if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
+          done
+          for bin in platform-tools emulator cmdline-tools/latest/bin; do echo "$ANDROID_HOME/$bin" >> "$GITHUB_PATH"; done
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator 'system-images;android-35;google_apis;x86_64'
+          df -h "$HOME" "$ANDROID_HOME"
+          echo "DISK_FREE_MB=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')"
+          test "$(df -Pm "$HOME" | awk 'NR==2 {print $4}')" -ge 12000
+          echo SS2_DISK_PREFLIGHT_PASS
+      - name: Boot SS2 API35 emulator with early process-exit detection
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force -n test --package 'system-images;android-35;google_apis;x86_64' --device pixel_2
+          cfg="$ANDROID_AVD_HOME/test.avd/config.ini"
+          sed -i '/^disk.dataPartition.size=/d;/^hw.cpu.ncore=/d' "$cfg"
+          printf 'disk.dataPartition.size=4096M\nhw.cpu.ncore=2\n' >> "$cfg"
+          adb start-server
+          emulator -port 5554 -avd test -no-window -no-boot-anim -gpu swiftshader_indirect -memory 4096 -no-snapshot -wipe-data -camera-back none -camera-front none -noaudio -no-metrics > evidence/ss2-emulator.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill || true; kill "$pid" 2>/dev/null || true; tail -80 evidence/ss2-emulator.log || true' EXIT
+          ready=0
+          for i in $(seq 1 100); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo SS2_EMULATOR_PROCESS_EXITED
+              cat evidence/ss2-emulator.log
+              exit 1
+            fi
+            if [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 3
+          done
+          test "$ready" = 1
+          adb devices -l
+          adb shell getprop ro.build.version.sdk
+          adb shell getprop ro.product.cpu.abilist
+          adb shell getprop ro.dalvik.vm.native.bridge
+          echo SS2_BOOT_PASS
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          bash "$RUNNER_TEMP/kyobo-ss2-runtime.sh" --runtime-only
       - name: Record exact scope and comparison evidence
         if: always()
         run: |
