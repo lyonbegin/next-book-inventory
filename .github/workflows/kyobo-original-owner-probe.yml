@@ -73,6 +73,11 @@ jobs:
           for dir in /usr/share/dotnet /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake /usr/local/share/boost /opt/ghc; do
             if [ -d "$dir" ]; then sudo rm -rf -- "$dir"; fi
           done
+      - name: Compile and verify actual original payload QA APK before emulator boot
+        run: |
+          set -euo pipefail
+          bash -n kyobo-isolation-qa/build_original_owner_probe.sh
+          bash kyobo-isolation-qa/build_original_owner_probe.sh --build-only
       - name: Restore previously prepared Android image
         uses: actions/cache/restore@v4
         with:
@@ -128,7 +133,7 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
-          bash kyobo-isolation-qa/build_original_owner_probe.sh
+          bash kyobo-isolation-qa/build_original_owner_probe.sh --runtime-only
       - name: Record exact scope
         if: always()
         run: |
