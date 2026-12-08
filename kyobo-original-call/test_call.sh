@@ -40,31 +40,49 @@ echo ALL_THREE_INSTALL_PASS
 adb shell getprop ro.product.cpu.abilist
 adb shell dumpsys package mok.android | grep -E 'primaryCpuAbi=|secondaryCpuAbi=' || true
 adb shell dumpsys package com.kyobo.ebook.common.b2c | grep -E 'primaryCpuAbi=|secondaryCpuAbi=' || true
+# Compare direct original launch and hub launch on the SAME booted emulator.
+# Only clear data of disposable test packages in this CI emulator.
+echo COMPARE_ENV_BEGIN
+adb shell getprop ro.build.version.sdk
+adb shell getprop ro.dalvik.vm.native.bridge
+adb shell getprop ro.product.cpu.abilist
 failed=0
 for owner in store ebook; do
-    if [[ "$owner" == store ]]; then pkg=mok.android; else pkg=com.kyobo.ebook.common.b2c; fi
-    adb shell am force-stop "$hub"
-    adb shell am force-stop "$pkg"
-    adb logcat -b all -c
-    adb shell am start -W -n "$hub/kr.reader.unified.OriginalLaunchHub" --es owner "$owner"
-    reached=0
-    for i in $(seq 1 20); do
-        adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' > "$root/$owner.top" || true
-        if grep -q "$pkg/" "$root/$owner.top"; then
-            sleep 3
-            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' > "$root/$owner.top" || true
-            if grep -q "$pkg/" "$root/$owner.top"; then reached=1; break; fi
+    case "$owner" in
+      store) pkg=mok.android; entry=mok.android.ui.activity.intro.IntroActivity;;
+      ebook) pkg=com.kyobo.ebook.common.b2c; entry=com.kyobo.ebook.common.b2c.ui.introV2.IntroV2DefaultAlias;;
+    esac
+    for mode in direct hub; do
+        adb shell am force-stop "$hub"
+        adb shell am force-stop "$pkg"
+        adb shell pm clear "$pkg"
+        adb shell pm clear "$hub"
+        adb shell input keyevent KEYCODE_HOME
+        adb logcat -b all -c
+        echo COMPARISON_BEGIN "$owner" "$mode"
+        if [[ "$mode" == direct ]]; then
+            timeout 60 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/$entry" || true
+        else
+            timeout 60 adb shell am start -W -n "$hub/kr.reader.unified.OriginalLaunchHub" --es owner "$owner" || true
         fi
-        sleep 2
+        # Fixed observation window for both paths; no early pass.
+        for i in $(seq 1 10); do
+            sleep 3
+            echo SAMPLE "$owner" "$mode" "$i"
+            adb shell pidof "$pkg" || true
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' > "$root/$owner-$mode.top" || true
+            cat "$root/$owner-$mode.top"
+        done
+        adb logcat -d -b all -s ORIGINAL_LAUNCH:I AndroidRuntime:E libc:F DEBUG:F > "$root/$owner-$mode.log"
+        cat "$root/$owner-$mode.log"
+        adb logcat -d -b events | grep -E 'wm_on_create_called|wm_on_resume_called|am_crash|am_proc_died' | grep -F "$pkg" | tail -50 || true
+        if grep -q "$pkg/" "$root/$owner-$mode.top" && ! grep -Eq 'Fatal signal|FATAL EXCEPTION' "$root/$owner-$mode.log"; then
+            echo COMPARISON_FOREGROUND_PASS "$owner" "$mode"
+        else
+            echo COMPARISON_FOREGROUND_FAIL "$owner" "$mode"
+            failed=1
+        fi
     done
-    adb logcat -d -b all -s ORIGINAL_LAUNCH:I AndroidRuntime:E libc:F DEBUG:F > "$root/$owner.log"
-    cat "$root/$owner.top" "$root/$owner.log"
-    if grep -q "INTENT_SENT $pkg" "$root/$owner.log" && [[ "$reached" == 1 ]]; then
-        echo ORIGINAL_FOREGROUND_PASS "$owner"
-    else
-        echo ORIGINAL_FOREGROUND_FAIL "$owner"
-        failed=1
-    fi
 done
-echo CALL_ONLY_RESULT "$failed"
+echo COMPARISON_RESULT "$failed"
 exit "$failed"
