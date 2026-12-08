@@ -81,7 +81,7 @@ JAVA
   cat > "$root/AndroidManifest.xml" <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.reader.lifecycle.audit">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
- <application android:name="kr.reader.unified.LifecycleApplication" android:appComponentFactory="kr.reader.unified.LifecycleFactory" android:label="Private lifecycle audit" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:debuggable="false">
+ <application android:name="kr.reader.unified.LifecycleApplication" android:appComponentFactory="kr.reader.unified.LifecycleFactory" android:label="Private lifecycle audit" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:debuggable="false" android:extractNativeLibs="true">
   <activity android:name="mok.android.ui.activity.intro.IntroActivity" android:process=":store" android:exported="true"/>
   <activity android:name="com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity" android:process=":ebook" android:exported="true"/>
  </application>
@@ -101,10 +101,26 @@ XML
   echo ADDITIONAL_DEX_COMPILE_PASS
   "$bt/aapt2" link -I "$sdk" --manifest "$root/AndroidManifest.xml" -o "$root/unsigned.apk"
   ROOT="$root" python3 - <<'PY'
-import os,pathlib,zipfile
+import os,pathlib,zipfile,hashlib
 r=pathlib.Path(os.environ['ROOT'])
+# Standard Android ABI packaging: copy the original ARM64 native entries unchanged.
+# Identical cross-module files are deduplicated; different bytes fail the build.
+native={}
+for apk in sorted((r/'assets/modules').rglob('*.apk')):
+    with zipfile.ZipFile(apk) as original:
+        for name in original.namelist():
+            if not name.startswith('lib/arm64-v8a/') or not name.endswith('.so'):
+                continue
+            data=original.read(name)
+            if name in native and native[name]!=data:
+                raise RuntimeError('Conflicting native file '+name)
+            native[name]=data
+assert len(native)==14, f'Unexpected ARM64 inventory: {len(native)}'
 with zipfile.ZipFile(r/'unsigned.apk','a') as z:
     z.write(r/'checkpoint.dex','classes.dex',compress_type=zipfile.ZIP_DEFLATED)
+    for name,data in sorted(native.items()):
+        z.writestr(name,data,compress_type=zipfile.ZIP_DEFLATED)
+        print('ORIGINAL_NATIVE_ENTRY',name,len(data),hashlib.sha256(data).hexdigest())
     for i,p in enumerate(sorted((r/'dex').glob('*.dex')),2):
         z.write(p,f'classes{i}.dex',compress_type=zipfile.ZIP_DEFLATED)
     for p in (r/'assets').rglob('*'):
@@ -115,6 +131,20 @@ PY
   "$bt/apksigner" sign --ks "$root/qa.jks" --ks-pass pass:android --out "$root/candidate.apk" "$root/aligned.apk"
   "$bt/apksigner" verify "$root/candidate.apk"
   unzip -p "$root/candidate.apk" classes.dex | sha256sum | grep '^8253a717ca6ba6f96232ff7c5c4a17601fcdf1b3cfe40c5d615633fb8d52a36a '
+  ROOT="$root" python3 - <<'PY'
+import os,pathlib,zipfile
+r=pathlib.Path(os.environ['ROOT'])
+with zipfile.ZipFile(r/'candidate.apk') as candidate:
+    entries=set()
+    for apk in (r/'assets/modules').rglob('*.apk'):
+        with zipfile.ZipFile(apk) as original:
+            for name in original.namelist():
+                if name.startswith('lib/arm64-v8a/') and name.endswith('.so'):
+                    assert candidate.read(name)==original.read(name), name
+                    entries.add(name)
+    assert len(entries)==14
+    print('APK_ORIGINAL_NATIVE_UNCHANGED',len(entries))
+PY
   echo APK_ORIGINAL_DEX_UNCHANGED
   echo REBUILD_COMPILE_PASS "$(stat -c %s "$root/candidate.apk")"
   exit 0
@@ -128,6 +158,11 @@ adb install --no-incremental "$original/store.apk"
 adb install-multiple --no-incremental "$original/ebook/base.apk" "$original/ebook/"split*.apk
 adb install --no-incremental "$root/candidate.apk"
 echo STARTUP_FIXED_INSTALL_PASS
+for installed in com.kyobo.ebook.common.b2c "$pkg"; do
+  echo "INSTALLED_ABI_BEGIN $installed"
+  adb shell dumpsys package "$installed" | grep -E 'primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|nativeLibraryRootDir='
+done
+adb shell getprop ro.dalvik.vm.native.bridge
 python3 kyobo-startup-fixed/compare_startup.py --serial "$ANDROID_SERIAL" --disposable-emulator \
   --original-component com.kyobo.ebook.common.b2c/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2DefaultAlias \
   --candidate-component kr.reader.lifecycle.audit/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity \
