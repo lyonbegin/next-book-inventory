@@ -36,6 +36,7 @@ public final class HubController implements AutoCloseable {
     public State state(String owner) { thread(); return slot(owner).state; }
     public int pid(String owner) { thread(); return slot(owner).pid; }
     public void start(String owner) { startFixture(owner,"normal",15000); }
+    public void startOriginal(String owner) { startFixture(owner,"original",120000); }
     // Fault modes are fixture-only tests; this class is in the QA application.
     void startFixture(String owner,String mode,long timeoutMs) {
         thread(); if(closed) throw new IllegalStateException("Closed");
@@ -96,6 +97,7 @@ public final class HubController implements AutoCloseable {
             int pid=b.getInt("pid");
             if(pid<=0 || pid==android.os.Process.myPid() || !s.owner.equals(b.getString("value"))) { fail(s,"invalid owner/PID result"); return; }
             for(Slot other:slots.values()) if(other!=s && other.state==State.READY && other.pid==pid) { fail(s,"owners share process"); return; }
+            if (s.mode.equals("original") && (!"original".equals(b.getString("adapter")) || b.getInt("classCount")<=0 || b.getInt("partCount")<=0 || b.getBoolean("originalUi") || !(context.getPackageName()+":"+s.owner).equals(b.getString("process")))) { fail(s,"invalid original probe evidence"); return; }
             s.pid=pid; cancelTimeout(s); transition(s,State.READY,b);
         } else if(m.what==ModuleService.ERROR && s.state==State.INITIALIZING) {
             fail(s,b.getString("error","initialization failed"));
