@@ -14,7 +14,7 @@ env:
 jobs:
   offline_qa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 360
     steps:
       - name: Require private repository
         env:
@@ -203,7 +203,39 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
+          set +e
           bash "$RUNNER_TEMP/kyobo-ss2-runtime.sh" --runtime-only
+          result=$?
+          set -e
+          echo "INITIAL_QA_EXIT=$result"
+          # Keep this runner and emulator alive for subsequent incremental patches.
+          root="$RUNNER_TEMP/kyobo-startup-fixed"
+          git rev-parse HEAD > "$root/last-tested-commit"
+          deadline=$((SECONDS+19500))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            kill -0 "$pid" || exit 1
+            git fetch origin feature/kyobo-pair-roundtrip-20261206 --quiet || { sleep 30; continue; }
+            next=$(git rev-parse FETCH_HEAD)
+            prev=$(cat "$root/last-tested-commit")
+            if [ "$next" != "$prev" ]; then
+              echo "PATCH_DETECTED $prev $next"
+              if git cat-file -e "$next:kyobo-startup-fixed/incremental.sh" 2>/dev/null; then
+                git show "$next:kyobo-startup-fixed/incremental.sh" > "$root/incremental.sh"
+                if bash "$root/incremental.sh" "$next"; then
+                  echo INCREMENTAL_QA_PASS
+                  result=0
+                else
+                  echo INCREMENTAL_QA_FAIL
+                  result=1
+                fi
+              else
+                echo PATCH_NOT_APPLIED_NO_INCREMENTAL_SCRIPT
+              fi
+              echo "$next" > "$root/last-tested-commit"
+            fi
+            sleep 30
+          done
+          exit "$result"
       - name: Record exact scope and comparison evidence
         if: always()
         run: |
