@@ -30,20 +30,51 @@ def dex_names(b):
         yield text[1:-1].replace("/",".")
 def dump(*args):
     return subprocess.check_output([aapt,*args],text=True,errors="replace")
-def resolve_alias(manifest, entry):
-    current=None; data={}
+def normalize(pkg,name):
+    return pkg+name if name.startswith(".") else pkg+"."+name if "." not in name else name
+def resolve_launcher(manifest,pkg,preferred):
+    # Parse AAPT2's indentation tree, including nested intent filters and aliases.
+    roots=[]; stack=[]
     for line in manifest.splitlines():
-        m=re.match(r"\s*E:\s+([\w-]+)",line)
+        m=re.match(r"^(\s*)E:\s+([\w-]+)",line)
         if m:
-            if current=="activity-alias" and data.get("name")==entry:
-                return data.get("targetActivity",entry)
-            current=m.group(1);data={}
-        elif current=="activity-alias":
-            m=re.search(r'android:(name|targetActivity)(?:\(0x[0-9a-f]+\))?="([^"]+)"',line)
-            if m:data[m.group(1)]=m.group(2)
-    if current=="activity-alias" and data.get("name")==entry:
-        return data.get("targetActivity",entry)
-    return entry
+            depth=len(m.group(1))
+            while stack and stack[-1][0]>=depth:stack.pop()
+            node={"tag":m.group(2),"attrs":{},"children":[]}
+            (stack[-1][1]["children"] if stack else roots).append(node)
+            stack.append((depth,node))
+        elif stack:
+            m=re.match(r'\s*A:\s+(?:android:)?([\w-]+)(?:\(0x[0-9a-fA-F]+\))?="([^"]*)"',line)
+            if m:stack[-1][1]["attrs"][m.group(1)]=m.group(2)
+    def walk(nodes):
+        for n in nodes:
+            yield n
+            yield from walk(n["children"])
+    candidates=[]
+    for node in walk(roots):
+        if node["tag"] not in ("activity","activity-alias"):continue
+        a=node["attrs"]
+        if not a.get("name"):continue
+        name=normalize(pkg,a["name"])
+        target=normalize(pkg,a.get("targetActivity",a["name"]))
+        for filt in node["children"]:
+            if filt["tag"]!="intent-filter":continue
+            actions={c["attrs"].get("name") for c in filt["children"] if c["tag"]=="action"}
+            cats={c["attrs"].get("name") for c in filt["children"] if c["tag"]=="category"}
+            if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in cats:
+                candidates.append((name,target))
+    print("MANIFEST_LAUNCHER_CANDIDATES",pkg,candidates,flush=True)
+    if preferred:
+        normalized=normalize(pkg,preferred)
+        match=[target for name,target in candidates if name==normalized]
+        if match:return match[0]
+        if any(n["tag"]=="activity" and normalize(pkg,n["attrs"].get("name",""))==normalized for n in walk(roots)):return normalized
+    if len(candidates)==1:return candidates[0][1]
+    # Choose the alias actually observed on the unchanged original installed APK.
+    observed=normalize(pkg,".ui.introV2.IntroV2DefaultAlias") if pkg=="com.kyobo.ebook.common.b2c" else normalize(pkg,".ui.activity.intro.IntroActivity")
+    match=[target for name,target in candidates if name==observed]
+    if len(match)==1:return match[0]
+    raise ValueError("unresolved original launcher "+pkg+" "+str(candidates))
 owner_names={}
 for owner in ("store","ebook"):
     folder=root/owner
@@ -65,8 +96,7 @@ for owner in ("store","ebook"):
     pkg=dump("dump","packagename",base).strip()
     badging=dump("dump","badging",base)
     m=re.search(r"launchable-activity: name='([^']+)'",badging)
-    if not m:raise ValueError("no declared launcher "+owner)
-    entry=resolve_alias(dump("dump","xmltree","--file","AndroidManifest.xml",base),m.group(1))
+    entry=resolve_launcher(dump("dump","xmltree","--file","AndroidManifest.xml",base),pkg,m.group(1) if m else None)
     if entry.startswith("."):entry=pkg+entry
     elif "." not in entry:entry=pkg+"."+entry
     if entry not in names:raise ValueError("launcher class not in own DEX: "+owner+" "+entry)
