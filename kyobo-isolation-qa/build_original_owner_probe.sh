@@ -106,16 +106,16 @@ if not name:raise ValueError("no known benign shared class found")
 print("ORIGINAL_SHARED_NAMES",len(shared),"PROBE_CLASS",name,flush=True)
 PY
 src=kyobo-isolation-qa/src/kr/hitel/isolation
-javac --release 8 -cp "$sdk" -d "$root/host-classes" "$src/OwnedDexClassLoader.java" "$src/CapsuleRuntime.java" "$src/OriginalOwnerProbe.java"
+javac --release 8 -cp "$sdk" -d "$root/host-classes" "$src/OwnedDexClassLoader.java" "$src/CapsuleRuntime.java" "$src/OriginalOwnerProbe.java" "$src/ModuleService.java" "$src/HubController.java" "$src/OriginalHubActivity.java"
 jar cf "$root/host.jar" -C "$root/host-classes" .
 "$bt/d8" --lib "$sdk" --min-api 30 --output "$root/host-dex" "$root/host.jar"
 cat > "$root/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.hitel.isolation.originalqa">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
  <application android:label="Original owner QA" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:debuggable="false">
-  <activity android:name="kr.hitel.isolation.OriginalOwnerProbe$Launcher" android:exported="true"/>
-  <service android:name="kr.hitel.isolation.OriginalOwnerProbe$Store" android:process=":store" android:exported="false"/>
-  <service android:name="kr.hitel.isolation.OriginalOwnerProbe$Ebook" android:process=":ebook" android:exported="false"/>
+  <activity android:name="kr.hitel.isolation.OriginalHubActivity" android:exported="true"/>
+  <service android:name="kr.hitel.isolation.ModuleService$Store" android:process=":store" android:exported="false"/>
+  <service android:name="kr.hitel.isolation.ModuleService$Ebook" android:process=":ebook" android:exported="false"/>
  </application>
 </manifest>
 EOF
@@ -155,17 +155,22 @@ adb shell svc data disable
 adb install --no-incremental "$root/candidate.apk"
 echo ORIGINAL_PAYLOAD_QA_INSTALL_PASS
 adb logcat -b all -c
-for owner in store ebook; do
-    adb shell am force-stop kr.hitel.isolation.originalqa
-    adb shell am start -W -n 'kr.hitel.isolation.originalqa/kr.hitel.isolation.OriginalOwnerProbe$Launcher' --es owner "$owner"
-    for i in $(seq 1 40); do
-        sleep 3
-        adb logcat -d -s ORIGINAL_OWNER:I AndroidRuntime:E > "$root/probe-$owner.log"
-        if grep -q "OWNER_FAIL $owner" "$root/probe-$owner.log"; then break; fi
-        if grep -q "OWNER_PROBE_PASS $owner" "$root/probe-$owner.log"; then break; fi
-    done
-    cat "$root/probe-$owner.log"
-    grep -q "OWNER_PROBE_PASS $owner" "$root/probe-$owner.log" || exit 1
+adb shell am start -W -n kr.hitel.isolation.originalqa/kr.hitel.isolation.OriginalHubActivity | tee "$root/hub-start.log"
+grep -q 'Status: ok' "$root/hub-start.log"
+for i in $(seq 1 85); do
+    adb logcat -d -s HUB_QA:I ORIGINAL_OWNER:I AndroidRuntime:E > "$root/hub.log"
+    if grep -q ORIGINAL_HUB_FAIL "$root/hub.log"; then cat "$root/hub.log"; exit 1; fi
+    if grep -q ORIGINAL_HUB_IPC_PASS "$root/hub.log"; then break; fi
+    sleep 3
 done
+cat "$root/hub.log"
+for owner in store ebook; do
+    for marker in ORIGINAL_DEX_OPEN ORIGINAL_SHARED_CLASS_PASS ORIGINAL_ACTIVITY_TYPE_PASS ORIGINAL_RESOURCE_PASS OWNER_PROBE_PASS ORIGINAL_HUB_READY; do
+        grep -q "$marker $owner" "$root/hub.log"
+    done
+done
+grep -q ORIGINAL_HUB_ISOLATION_PASS "$root/hub.log"
+grep -q ORIGINAL_HUB_STOP_ACK_PASS "$root/hub.log"
+grep -q ORIGINAL_HUB_IPC_PASS "$root/hub.log"
 echo ORIGINAL_OWNER_REAL_DEX_RESOURCE_PROBE_PASS
 echo ORIGINAL_UI_LIFECYCLE_NOT_IMPLEMENTED
