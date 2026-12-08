@@ -8,7 +8,7 @@ hub=kr.reader.originalcall
 mkdir -p "$root/classes" "$root/dex"
 cat > "$root/AndroidManifest.xml" <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.reader.originalcall">
-  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
   <queries>
     <package android:name="mok.android"/>
     <package android:name="com.kyobo.ebook.common.b2c"/>
@@ -22,7 +22,7 @@ cat > "$root/AndroidManifest.xml" <<'XML'
 XML
 javac --release 8 -cp "$sdk" -d "$root/classes" kyobo-original-call/OriginalLaunchHub.java
 jar cf "$root/hub.jar" -C "$root/classes" .
-"$bt/d8" --lib "$sdk" --min-api 30 --output "$root/dex" "$root/hub.jar"
+"$bt/d8" --lib "$sdk" --min-api 26 --output "$root/dex" "$root/hub.jar"
 "$bt/aapt2" link -I "$sdk" --manifest "$root/AndroidManifest.xml" -o "$root/unsigned.apk"
 (cd "$root/dex"; zip -q "$root/unsigned.apk" classes.dex)
 "$bt/zipalign" -f 4 "$root/unsigned.apk" "$root/aligned.apk"
@@ -61,9 +61,9 @@ for owner in store ebook; do
         adb logcat -b all -c
         echo COMPARISON_BEGIN "$owner" "$mode"
         if [[ "$mode" == direct ]]; then
-            timeout 60 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/$entry" || true
+            timeout 10 adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/$entry" || true
         else
-            timeout 60 adb shell am start -W -n "$hub/kr.reader.unified.OriginalLaunchHub" --es owner "$owner" || true
+            timeout 10 adb shell am start -n "$hub/kr.reader.unified.OriginalLaunchHub" --es owner "$owner" || true
         fi
         # Fixed observation window for both paths; no early pass.
         for i in $(seq 1 10); do
@@ -75,7 +75,9 @@ for owner in store ebook; do
         done
         adb logcat -d -b all -s ORIGINAL_LAUNCH:I AndroidRuntime:E libc:F DEBUG:F > "$root/$owner-$mode.log"
         cat "$root/$owner-$mode.log"
-        adb logcat -d -b events | grep -E 'wm_on_create_called|wm_on_resume_called|am_crash|am_proc_died' | grep -F "$pkg" | tail -50 || true
+        adb logcat -d -b events | grep -E 'wm_on_create_called|wm_on_resume_called|am_crash|am_proc_died|am_anr|am_proc_start' | grep -F "$pkg" | tail -100 || true
+        adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|GrantPermissionsActivity' | tail -15 || true
+        echo "NATIVE_FATAL_COUNT $owner $mode $(grep -c 'Fatal signal' "$root/$owner-$mode.log" || true)"
         if grep -q "$pkg/" "$root/$owner-$mode.top" && ! grep -Eq 'Fatal signal|FATAL EXCEPTION' "$root/$owner-$mode.log"; then
             echo COMPARISON_FOREGROUND_PASS "$owner" "$mode"
         else
