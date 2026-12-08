@@ -5,7 +5,7 @@ on:
     paths: ['.github/workflows/kyobo-original-owner-probe.yml', 'kyobo-isolation-qa/build_original_owner_probe.sh', 'kyobo-isolation-qa/src/kr/hitel/isolation/ModuleService.java', 'kyobo-isolation-qa/src/kr/hitel/isolation/HubController.java', 'kyobo-isolation-qa/src/kr/hitel/isolation/OriginalOwnerProbe.java', 'kyobo-isolation-qa/src/kr/hitel/isolation/OriginalHubActivity.java']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: kyobo-ordered-audit
   cancel-in-progress: false
@@ -134,27 +134,9 @@ jobs:
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
           bash kyobo-isolation-qa/build_original_owner_probe.sh --runtime-only
-      - name: Publish owner-authorized private physical-device QA APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
-        run: |
-          set -euo pipefail
-          test "$REPOSITORY_PRIVATE" = true
-          root="$RUNNER_TEMP/kyobo-original-owner-probe"
-          test -s "$root/candidate.apk"
-          grep -q ORIGINAL_HUB_IPC_PASS "$root/hub.log"
-          test "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" = PRIVATE
-          tag="kyobo-original-hub-qa-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -p "$root/release"
-          cp "$root/candidate.apk" "$root/release/kyobo-original-hub-qa.apk"
-          cd "$root/release"
-          sha256sum kyobo-original-hub-qa.apk > SHA256SUMS.txt
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Kyobo original owner hub - private device QA" --notes "Owner-authorized private offline QA. Original payloads preserved, both owner class loaders and IPC checked. Original app UI, lifecycle and functions are NOT implemented. Fresh QA signing key, Android 11+." kyobo-original-hub-qa.apk SHA256SUMS.txt
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName,url,assets
-          echo "PRIVATE_QA_RELEASE_VERIFIED $tag"
       - name: Record exact scope
         if: always()
         run: |
           echo 'Private QA: original payload integrity, loader/type/resource probes only. Not full original UI or functional integration.' >> "$GITHUB_STEP_SUMMARY"
           echo "QA status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo 'FINAL RELEASE BLOCKED: original app UI/lifecycle/functions not implemented; no QA APK publication.' >> "$GITHUB_STEP_SUMMARY"
