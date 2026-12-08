@@ -1,0 +1,122 @@
+name: Kyobo SS2 API35 ARM64 compatibility comparison
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: ['.github/workflows/kyobo-ss2-compat.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kyobo-ordered-audit
+  cancel-in-progress: false
+env:
+  ANDROID_SERIAL: emulator-5554
+jobs:
+  offline_qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - uses: actions/checkout@v4
+      - name: Restore immutable original APK inputs
+        id: original_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - name: Require previously verified original inputs
+        run: |
+          test -s "$RUNNER_TEMP/kyobo-originals/store.apk"
+          test -s "$RUNNER_TEMP/kyobo-originals/splits.zip"
+          echo ORIGINAL_INPUT_CACHE_READY
+      - name: Verify exact originals before caching or emulator execution
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-originals"
+          test "$(stat -c %s store.apk)" = 8144233
+          test "$(stat -c %s splits.zip)" = 78474377
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store.apk' | sha256sum -c -
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
+          mkdir -p ebook
+          unzip -oq splits.zip -d ebook
+          echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook/base.apk' | sha256sum -c -
+          test "$(find ebook -maxdepth 1 -name '*.apk' | wc -l)" = 4
+          stat -c 'ORIGINAL_APK_BYTES %n %s' store.apk ebook/*.apk
+          echo ORIGINAL_INPUT_SHA256_PASS
+      - name: Cache verified original inputs before any later runtime failure
+        if: steps.original_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Reuse installed Android SDK
+        run: |
+          set -euo pipefail
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/d8"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+      - name: Package unchanged checkpoint DEX and compile only additional startup classes
+        run: |
+          set -euo pipefail
+          bash -n kyobo-startup-fixed/build_test.sh
+          echo '35d64429396f068234eb0bf47132c36b8b98bfeec1a78337462e0a8feaeba214  kyobo-startup-fixed/compare_startup.py' | sha256sum -c -
+          bash kyobo-startup-fixed/build_test.sh --build-only
+      - name: Prepare same ARM64 install mode as verified SS2 run
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          src = Path('kyobo-startup-fixed/build_test.sh').read_text()
+          replacements = [
+              ('adb install --no-incremental "$original/store.apk"', 'adb install --abi arm64-v8a --no-incremental "$original/store.apk"'),
+              ('adb install-multiple --no-incremental "$original/ebook/base.apk"', 'adb install-multiple --abi arm64-v8a --no-incremental "$original/ebook/base.apk"'),
+              ('adb install --no-incremental "$root/candidate.apk"', 'adb install --abi arm64-v8a --no-incremental "$root/candidate.apk"'),
+          ]
+          for old, new in replacements:
+              assert src.count(old) == 1, old
+              src = src.replace(old, new)
+          Path(os.environ['RUNNER_TEMP'], 'kyobo-ss2-runtime.sh').write_text(src)
+          PY
+          bash -n "$RUNNER_TEMP/kyobo-ss2-runtime.sh"
+          echo 'SS2_EXPLICIT_ARM64_INSTALL_READY'
+      - name: Enable KVM for SS2 compatible emulator
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Original and candidate comparison using SS2 API35 translation environment
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 4096M
+          cores: 2
+          disable-linux-hw-accel: auto
+          emulator-options: -no-window -no-boot-anim -gpu swiftshader_indirect -memory 4096 -no-snapshot -wipe-data -camera-back none -camera-front none
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: bash "$RUNNER_TEMP/kyobo-ss2-runtime.sh" --runtime-only
+      - name: Record exact scope and comparison evidence
+        if: always()
+        run: |
+          echo 'SS2 environment and explicit ARM64 installation comparison only. Existing DEX, Factory, original APKs and security libraries unchanged. No APK release.' >> "$GITHUB_STEP_SUMMARY"
+          for f in "$RUNNER_TEMP"/kyobo-startup-fixed/compare/{environment.txt,summary.csv,original/launch.log,original/crash.log,candidate/launch.log,candidate/crash.log}; do
+            if [ -f "$f" ]; then echo "=== $f ==="; tail -160 "$f"; fi
+          done
+          echo "QA status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
