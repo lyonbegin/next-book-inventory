@@ -2,7 +2,7 @@ name: Kyobo original owner DEX and resource QA
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: ['.github/workflows/kyobo-original-owner-probe.yml']
+    paths: ['.github/workflows/kyobo-original-owner-probe.yml', 'kyobo-isolation-qa/build_original_owner_probe.sh']
   workflow_dispatch:
 permissions:
   contents: read
