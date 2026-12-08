@@ -4,12 +4,17 @@ root="$RUNNER_TEMP/kyobo-original-owner-probe"
 original="$RUNNER_TEMP/kyobo-originals"
 bt="$ANDROID_HOME/build-tools/35.0.0"
 sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+if [ "${1:-}" != "--runtime-only" ]; then
 mkdir -p "$root/assets/store" "$root/assets/ebook" "$root/host-classes" "$root/host-dex"
 cp "$original/store.apk" "$root/assets/store/base.apk"
 cp "$original/ebook/"*.apk "$root/assets/ebook/"
 export ROOT="$root" AAPT2="$bt/aapt2"
-python3 - <<'PY'
+python3 -m venv "$RUNNER_TEMP/kyobo-axml-venv"
+"$RUNNER_TEMP/kyobo-axml-venv/bin/pip" -q install 'androguard==4.1.3'
+"$RUNNER_TEMP/kyobo-axml-venv/bin/python" - <<'PY'
 import hashlib, os, pathlib, re, struct, subprocess, zipfile
+from loguru import logger
+logger.disable("androguard")
 root=pathlib.Path(os.environ["ROOT"],"assets")
 aapt=os.environ["AAPT2"]
 def u32(b,i):return struct.unpack_from("<I",b,i)[0]
@@ -30,50 +35,37 @@ def dex_names(b):
         yield text[1:-1].replace("/",".")
 def dump(*args):
     return subprocess.check_output([aapt,*args],text=True,errors="replace")
+from androguard.core.axml import AXMLPrinter
+ANDROID="{http://schemas.android.com/apk/res/android}"
 def normalize(pkg,name):
     return pkg+name if name.startswith(".") else pkg+"."+name if "." not in name else name
-def resolve_launcher(manifest,pkg,preferred):
-    # Parse AAPT2's indentation tree, including nested intent filters and aliases.
-    roots=[]; stack=[]
-    for line in manifest.splitlines():
-        m=re.match(r"^(\s*)E:\s+([\w-]+)",line)
-        if m:
-            depth=len(m.group(1))
-            while stack and stack[-1][0]>=depth:stack.pop()
-            node={"tag":m.group(2),"attrs":{},"children":[]}
-            (stack[-1][1]["children"] if stack else roots).append(node)
-            stack.append((depth,node))
-        elif stack:
-            m=re.match(r'\s*A:\s+(?:android:)?([\w-]+)(?:\(0x[0-9a-fA-F]+\))?="([^"]*)"',line)
-            if m:stack[-1][1]["attrs"][m.group(1)]=m.group(2)
-    def walk(nodes):
-        for n in nodes:
-            yield n
-            yield from walk(n["children"])
+def resolve_launcher(base,pkg,preferred,names):
+    with zipfile.ZipFile(base) as archive:
+        manifest=AXMLPrinter(archive.read("AndroidManifest.xml")).get_xml_obj()
+    if manifest is None:raise ValueError("binary manifest parse failed "+pkg)
+    app=manifest.find("application")
+    if app is None:raise ValueError("no application "+pkg)
+    activities={normalize(pkg,n.get(ANDROID+"name")) for n in app.findall("activity") if n.get(ANDROID+"name")}
     candidates=[]
-    for node in walk(roots):
-        if node["tag"] not in ("activity","activity-alias"):continue
-        a=node["attrs"]
-        if not a.get("name"):continue
-        name=normalize(pkg,a["name"])
-        target=normalize(pkg,a.get("targetActivity",a["name"]))
-        for filt in node["children"]:
-            if filt["tag"]!="intent-filter":continue
-            actions={c["attrs"].get("name") for c in filt["children"] if c["tag"]=="action"}
-            cats={c["attrs"].get("name") for c in filt["children"] if c["tag"]=="category"}
+    for node in app:
+        if node.tag not in ("activity","activity-alias"):continue
+        raw=node.get(ANDROID+"name")
+        if not raw:continue
+        target=normalize(pkg,node.get(ANDROID+"targetActivity",raw))
+        name=normalize(pkg,raw)
+        if target not in activities or target not in names:continue
+        for filt in node.findall("intent-filter"):
+            actions={c.get(ANDROID+"name") for c in filt.findall("action")}
+            cats={c.get(ANDROID+"name") for c in filt.findall("category")}
             if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in cats:
                 candidates.append((name,target))
     print("MANIFEST_LAUNCHER_CANDIDATES",pkg,candidates,flush=True)
-    if preferred:
-        normalized=normalize(pkg,preferred)
-        match=[target for name,target in candidates if name==normalized]
-        if match:return match[0]
-        if any(n["tag"]=="activity" and normalize(pkg,n["attrs"].get("name",""))==normalized for n in walk(roots)):return normalized
-    if len(candidates)==1:return candidates[0][1]
-    # Choose the alias actually observed on the unchanged original installed APK.
     observed=normalize(pkg,".ui.introV2.IntroV2DefaultAlias") if pkg=="com.kyobo.ebook.common.b2c" else normalize(pkg,".ui.activity.intro.IntroActivity")
-    match=[target for name,target in candidates if name==observed]
-    if len(match)==1:return match[0]
+    for preferred_name in (preferred,observed):
+        if preferred_name:
+            matches=[t for n,t in candidates if n==normalize(pkg,preferred_name)]
+            if len(set(matches))==1:return matches[0]
+    if len(set(t for n,t in candidates))==1:return candidates[0][1]
     raise ValueError("unresolved original launcher "+pkg+" "+str(candidates))
 owner_names={}
 for owner in ("store","ebook"):
@@ -96,7 +88,7 @@ for owner in ("store","ebook"):
     pkg=dump("dump","packagename",base).strip()
     badging=dump("dump","badging",base)
     m=re.search(r"launchable-activity: name='([^']+)'",badging)
-    entry=resolve_launcher(dump("dump","xmltree","--file","AndroidManifest.xml",base),pkg,m.group(1) if m else None)
+    entry=resolve_launcher(base,pkg,m.group(1) if m else None,names)
     if entry.startswith("."):entry=pkg+entry
     elif "." not in entry:entry=pkg+"."+entry
     if entry not in names:raise ValueError("launcher class not in own DEX: "+owner+" "+entry)
@@ -155,6 +147,9 @@ print("ORIGINAL_PAYLOAD_QA_APK_BYTES",size)
 print("ORIGINAL_PAYLOAD_QA_APK_SHA256",hashlib.file_digest((root/"candidate.apk").open("rb"),"sha256").hexdigest())
 print("QA_SCOPE original_activity_launch=false original_ui=false original_functions=false")
 PY
+fi
+if [ "${1:-}" = "--build-only" ]; then exit 0; fi
+test -s "$root/candidate.apk"
 adb shell svc wifi disable
 adb shell svc data disable
 adb install --no-incremental "$root/candidate.apk"
