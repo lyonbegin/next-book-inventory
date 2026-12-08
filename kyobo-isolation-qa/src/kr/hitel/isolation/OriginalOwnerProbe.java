@@ -16,40 +16,20 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-public class OriginalOwnerProbe extends Service {
+/** Private offline QA adapter; never initializes original Application/Activity or protected services. */
+public final class OriginalOwnerProbe {
     private static final String TAG="ORIGINAL_OWNER";
-    public static final class Store extends OriginalOwnerProbe { }
-    public static final class Ebook extends OriginalOwnerProbe { }
-    public static final class Launcher extends Activity {
-        @Override public void onCreate(Bundle state) {
-            super.onCreate(state);
-            String owner=getIntent().getStringExtra("owner");
-            if (!"store".equals(owner) && !"ebook".equals(owner)) {
-                Log.e(TAG,"INVALID_OWNER"); finish(); return;
-            }
-            startService(new Intent(this,"store".equals(owner)?Store.class:Ebook.class));
-            finish();
-        }
-    }
-    @Override public IBinder onBind(Intent intent){return null;}
-    @Override public int onStartCommand(Intent intent,int flags,int startId){
-        final String owner=this instanceof Store?"store":"ebook";
-        new Thread(()->{
-            try { probe(owner); }
-            catch(Throwable t){Log.e(TAG,"OWNER_FAIL "+owner,t);}
-            finally { stopSelf(startId); }
-        },"original-"+owner).start();
-        return START_NOT_STICKY;
-    }
+    private final android.content.Context context;
+    public OriginalOwnerProbe(android.content.Context context){this.context=context;}
     private List<String> readLines(String path) throws IOException{
         List<String> result=new ArrayList<>();
-        try(BufferedReader in=new BufferedReader(new InputStreamReader(getAssets().open(path), StandardCharsets.UTF_8))){
+        try(BufferedReader in=new BufferedReader(new InputStreamReader(context.getAssets().open(path), StandardCharsets.UTF_8))){
             String line; while((line=in.readLine())!=null) if(!line.isEmpty()) result.add(line);
         }
         return result;
     }
-    private void probe(String owner) throws Exception {
-        File dir=new File(getFilesDir(),"capsules/"+owner);
+    public OwnedDexClassLoader probe(String owner, Bundle evidence) throws Exception {
+        File dir=new File(context.getFilesDir(),"capsules/"+owner);
         if(!dir.isDirectory()&&!dir.mkdirs()) throw new IOException("mkdir");
         List<CapsuleRuntime.Part> parts=new ArrayList<>();
         for(String row:readLines(owner+"/parts.tsv")){
@@ -57,7 +37,7 @@ public class OriginalOwnerProbe extends Service {
             CapsuleRuntime.Part part=new CapsuleRuntime.Part(fields[0],fields[1]);
             File dst=new File(dir,part.filename);
             if(!dst.exists()){
-                try(InputStream in=getAssets().open(owner+"/"+part.filename);
+                try(InputStream in=context.getAssets().open(owner+"/"+part.filename);
                     FileOutputStream out=new FileOutputStream(dst)){
                     if(!dst.setReadOnly())throw new IOException("readonly");
                     byte[] buf=new byte[1024*1024];int n;
@@ -68,7 +48,7 @@ public class OriginalOwnerProbe extends Service {
             parts.add(part);
         }
         Set<String> names=new HashSet<>(readLines(owner+"/classes.txt"));
-        OwnedDexClassLoader loader=CapsuleRuntime.open(this,owner,parts,names);
+        OwnedDexClassLoader loader=CapsuleRuntime.open(context,owner,parts,names);
         Log.i(TAG,"ORIGINAL_DEX_OPEN "+owner+" process="+Application.getProcessName()+" classes="+names.size()+" parts="+parts.size());
         String shared=readLines("shared-class.txt").get(0);
         Class<?> c=Class.forName(shared,false,loader);
@@ -80,7 +60,7 @@ public class OriginalOwnerProbe extends Service {
             throw new IllegalStateException("wrong original Activity class");
         Log.i(TAG,"ORIGINAL_ACTIVITY_TYPE_PASS "+owner+" "+activity.getName());
         String[] resource=readLines(owner+"/resource.txt").get(0).split("\\t",-1);
-        Resources resources=createConfigurationContext(new Configuration(getResources().getConfiguration())).getResources();
+        Resources resources=context.createConfigurationContext(new Configuration(context.getResources().getConfiguration())).getResources();
         ResourcesLoader rl=new ResourcesLoader();
         List<ResourcesProvider> providers=new ArrayList<>();
         for(CapsuleRuntime.Part part:parts){
@@ -104,6 +84,8 @@ public class OriginalOwnerProbe extends Service {
             rl.clearProviders();
             for(ResourcesProvider provider:providers)provider.close();
         }
+        evidence.putString("adapter","original"); evidence.putInt("classCount",names.size()); evidence.putInt("partCount",parts.size()); evidence.putString("entry",entry); evidence.putBoolean("originalUi",false);
         Log.i(TAG,"OWNER_PROBE_PASS "+owner+" original_ui=false");
+        return loader;
     }
 }
