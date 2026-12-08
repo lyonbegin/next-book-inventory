@@ -28,7 +28,10 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/kyobo-pair/candidate.apk
-            evidence
+            evidence/xml-candidate.sha256
+            evidence/xml-patch.json
+            evidence/post-xml/xml-dex-crosscheck.json
+            evidence/post-static/static-audit.json
           key: kyobo-private-xml-repair-v1-d68202c2cda6504e5e5780367371840de43c5dba
           fail-on-cache-miss: true
       - uses: actions/setup-java@v4
