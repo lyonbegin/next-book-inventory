@@ -33,7 +33,7 @@ public abstract class ModuleService extends Service {
                 task=worker.submit(()->{
                     try {
                         Bundle result=new Bundle();
-                        OwnedDexClassLoader prepared=mode.equals("original")?new OriginalOwnerProbe(this).probe(owner(),result):prepare(mode);
+                        OwnedDexClassLoader prepared=mode.equals("original")?new OriginalOwnerProbe(ModuleService.this).probe(owner(),result):prepare(mode);
                         result.putString("value",owner());
                         result.putString("process",android.app.Application.getProcessName());
                         main.post(()->{
