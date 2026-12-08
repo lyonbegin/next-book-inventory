@@ -32,8 +32,9 @@ public abstract class ModuleService extends Service {
                 if(mode.equals("timeout")) return; // Explicit no-response fixture, tests hub deadline.
                 task=worker.submit(()->{
                     try {
-                        OwnedDexClassLoader prepared=prepare(mode);
-                        Bundle result=new Bundle(); result.putString("value",owner());
+                        Bundle result=new Bundle();
+                        OwnedDexClassLoader prepared=mode.equals("original")?new OriginalOwnerProbe(this).probe(owner(),result):prepare(mode);
+                        result.putString("value",owner());
                         result.putString("process",android.app.Application.getProcessName());
                         main.post(()->{
                             if(epoch!=generation || !token.equals(active)) return;
@@ -42,6 +43,7 @@ public abstract class ModuleService extends Service {
                             respond(reply,READY,token,null,result);
                         });
                     } catch(Exception | LinkageError e) {
+                        android.util.Log.e("ORIGINAL_OWNER","OWNER_FAIL "+owner()+" mode="+mode,e);
                         main.post(()->{ if(epoch==generation && token.equals(active)) respond(reply,ERROR,token,e.toString(),null); });
                     }
                 });
