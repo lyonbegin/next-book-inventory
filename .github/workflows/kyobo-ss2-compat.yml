@@ -67,7 +67,65 @@ jobs:
           test -s "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/d8"
           test -x "$ANDROID_HOME/platform-tools/adb"
-      - name: Package unchanged checkpoint DEX and compile only additional startup classes
+      - name: Prepare standard installed native path adapter without modifying original APKs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('kyobo-startup-fixed/build_test.sh')
+          s = p.read_text()
+          def replace(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          replace('  echo CHECKPOINT_SOURCE_VERIFIED', '''  echo CHECKPOINT_SOURCE_VERIFIED
+            ROOT="$root" python3 - <<'PATCH'
+          import os
+          from pathlib import Path
+          p=Path(os.environ["ROOT"])/"src/ModuleFiles.java"
+          s=p.read_text()
+          old='return new ModuleFiles(owner,parts,nativeDir,new ModuleLoader(path.toString(),cache.getAbsolutePath(),nativeDir.getAbsolutePath()));'
+          new="""// Prefer Android PackageManager's installed native library directory.
+                  // Every original module library must match the staged bytes exactly.
+                  // No changes to original library code or security checks.
+                  File selected = nativeDir;
+                  if (abi != null && !seen.isEmpty()) {
+                      String dir = host.getApplicationInfo().nativeLibraryDir;
+                      if (dir == null) throw new IOException("Missing installed nativeLibraryDir");
+                      File installed = new File(dir);
+                      for (String name : seen) {
+                          File expected = new File(nativeDir, name);
+                          File actual = new File(installed, name);
+                          if (!actual.isFile() || !digest(expected).equals(digest(actual)))
+                              throw new IOException("Installed native library absent or differs: " + name);
+                      }
+                      selected = installed;
+                  }
+                  android.util.Log.i("REBUILD_LIFECYCLE", "NATIVE_PATH " + owner + " abi=" + abi
+                      + " os.arch=" + System.getProperty("os.arch") + " installed=" + selected
+                      + " verified=" + seen.size());
+                  return new ModuleFiles(owner,parts,selected,new ModuleLoader(path.toString(),cache.getAbsolutePath(),selected.getAbsolutePath()));"""
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PATCH''')
+          start=s.index('  mkdir -p "$root/types/kr/reader/unified"')
+          end=s.index('  echo ADDITIONAL_JAVA_COMPILE_PASS',start)
+          s=s[:start]+'''  # Compile all six host adapter sources together; no duplicate checkpoint classes.
+            javac --release 8 -proc:none -cp "$sdk" -d "$root/classes" "$root/src/"*.java
+            test -f "$root/classes/kr/reader/unified/ModuleFiles.class"
+            test -f "$root/classes/kr/reader/unified/LifecycleFactory.class"
+          '''+s[end:]
+          replace("    z.write(r/'checkpoint.dex','classes.dex',compress_type=zipfile.ZIP_DEFLATED)\n", "")
+          replace("    for i,p in enumerate(sorted((r/'dex').glob('*.dex')),2):\n        z.write(p,f'classes{i}.dex',compress_type=zipfile.ZIP_DEFLATED)", "    for p in sorted((r/'dex').glob('*.dex')):\n        z.write(p,p.name,compress_type=zipfile.ZIP_DEFLATED)")
+          start=s.index('  unzip -p "$root/candidate.apk" classes.dex | sha256sum | grep ')
+          end=s.index('\n',start)
+          s=s[:start]+'''  cmp <(unzip -p "$root/candidate.apk" classes.dex) "$root/dex/classes.dex"'''+s[end:]
+          replace('  echo APK_ORIGINAL_DEX_UNCHANGED','  echo HOST_ADAPTER_RECOMPILED_ORIGINAL_PAYLOADS_UNCHANGED')
+          p.write_text(s)
+          PY
+          bash -n kyobo-startup-fixed/build_test.sh
+          echo STANDARD_NATIVE_PATH_ADAPTER_PREPARED
+      - name: Compile six adapter sources and package original APK payloads
         run: |
           set -euo pipefail
           bash -n kyobo-startup-fixed/build_test.sh
@@ -149,7 +207,7 @@ jobs:
       - name: Record exact scope and comparison evidence
         if: always()
         run: |
-          echo 'SS2 environment and explicit ARM64 installation comparison only. Existing DEX, Factory, original APKs and security libraries unchanged. No APK release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'SS2 installed native-directory experiment. Six host adapter sources recompiled; original APKs and security libraries unchanged. No APK release.' >> "$GITHUB_STEP_SUMMARY"
           for f in "$RUNNER_TEMP"/kyobo-startup-fixed/compare/{environment.txt,summary.csv,original/launch.log,original/crash.log,candidate/launch.log,candidate/crash.log}; do
             if [ -f "$f" ]; then echo "=== $f ==="; tail -160 "$f"; fi
           done
