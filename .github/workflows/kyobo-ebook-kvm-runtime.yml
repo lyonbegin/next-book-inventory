@@ -1,0 +1,120 @@
+name: Kyobo eBook KVM runtime validation
+on:
+  push:
+    branches: [test/kyobo-ebook-kvm-runtime-20261210]
+    paths: [.github/workflows/kyobo-ebook-kvm-runtime.yml]
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Private run ID containing exact APK input sets
+        required: true
+        type: string
+      artifact_name:
+        description: Input artifact containing original/ and rebuilt/ split APKs
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify supported CPU virtualization
+        run: |
+          set -eux
+          mkdir -p evidence
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          ls -l /dev/kvm | tee evidence/kvm.txt
+          egrep -m1 '(vmx|svm)' /proc/cpuinfo >> evidence/kvm.txt
+      - name: Obtain private exact APK inputs when explicitly supplied
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run_id }}
+          name: ${{ inputs.artifact_name }}
+          path: inputs
+      - name: Verify exact inputs
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cd inputs
+          sha256sum -c <<'HASHES'
+          fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  original/base.apk
+          db54ddde0e8695444eea504adad31fda093aa38b0290baedeef4fa61ab41e66f  original/split_config.arm64_v8a.apk
+          2dba0d53171d5921ca2291f1bcb6e496d3244393b38f1b87a7e8def95f95d339  original/split_config.ko.apk
+          b063e06305341a96fa391b5185506929417c8192790b51b84a75a8d95f9404a7  original/split_config.xxhdpi.apk
+          b45bc7799c878ab8fab7c9c69e9adc691d2127915b8b4d74c3a3d674bce689be  rebuilt/base.apk
+          c6dff42787ba1603a3433975ba6e9df490d4a245d358e9afba1f7fd69aefc478  rebuilt/split_config.arm64_v8a.apk
+          158842267b6a75f9e70f75555f80e0826bb7f53d3e05a0762bd908086aadc659  rebuilt/split_config.ko.apk
+          dcc3155c7fa5e72aff730db97fcf661588ac9fa7a8f5242a1b09f287e67c7a47  rebuilt/split_config.xxhdpi.apk
+          HASHES
+      - name: KVM emulator health and independent runtime
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          emulator-boot-timeout: 600
+          script: |
+            set -euo pipefail
+            mkdir -p evidence
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/native-bridge.txt
+            adb shell getprop sys.boot_completed | tee evidence/boot.txt
+            adb shell input keyevent 82
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            adb logcat -c
+            adb shell am start -W -a android.settings.SETTINGS | tee evidence/control-launch.txt
+            sleep 10
+            adb exec-out screencap -p > evidence/control-screen.png
+            adb shell uiautomator dump /sdcard/control.xml
+            adb pull /sdcard/control.xml evidence/control-ui.xml
+            adb shell dumpsys activity activities > evidence/control-activity.txt
+            adb shell dumpsys cpuinfo > evidence/control-cpu.txt
+            adb shell dumpsys package com.google.android.gms > evidence/gms-package.txt
+            adb shell dumpsys activity providers > evidence/providers.txt
+            adb shell dumpsys connectivity > evidence/connectivity.txt
+            adb logcat -d -v threadtime > evidence/control-logcat.txt
+            python -c "import xml.etree.ElementTree as E; n=list(E.parse('evidence/control-ui.xml').iter('node')); assert any(x.get('package')=='com.android.settings' and x.get('text') for x in n); assert not any(\"isn't responding\" in (x.get('text') or '') for x in n)"
+            echo 'HEALTH_GATE=PASS' | tee evidence/status.txt
+            if [ ! -d inputs/original ]; then echo 'APP_TEST=NOT_RUN_NO_APK_INPUT' | tee -a evidence/status.txt; exit 0; fi
+            pkg=com.kyobo.ebook.common.b2c
+            for stage in original rebuilt; do
+              adb logcat -c
+              adb install-multiple -t inputs/$stage/base.apk inputs/$stage/split_config.arm64_v8a.apk inputs/$stage/split_config.ko.apk inputs/$stage/split_config.xxhdpi.apk | tee evidence/$stage-install.txt
+              adb shell pm path "$pkg" | tee evidence/$stage-paths.txt
+              adb shell am start -W -n "$pkg/.ui.introV2.IntroV2DefaultAlias" | tee evidence/$stage-launch.txt || true
+              for i in 1 2 3; do
+                sleep 30
+                adb exec-out screencap -p > evidence/$stage-screen-$i.png
+                adb shell pidof "$pkg" > evidence/$stage-pid-$i.txt || true
+                adb shell dumpsys activity activities > evidence/$stage-activity-$i.txt
+                adb shell rm -f /sdcard/window.xml
+                adb shell uiautomator dump /sdcard/window.xml && adb pull /sdcard/window.xml evidence/$stage-ui-$i.xml || true
+              done
+              adb logcat -d -v threadtime > evidence/$stage-logcat.txt
+              adb uninstall "$pkg" | tee evidence/$stage-uninstall.txt
+              adb shell pm path "$pkg" > evidence/$stage-after-uninstall.txt || true
+              test ! -s evidence/$stage-after-uninstall.txt
+              python -c "import glob,xml.etree.ElementTree as E,sys; f=glob.glob('evidence/'+sys.argv[1]+'-ui-*.xml'); assert any(any(n.get('package')=='com.kyobo.ebook.common.b2c' and n.get('text') for n in E.parse(x).iter('node')) for x in f)" "$stage"
+              echo "$stage UI_CANDIDATE=PASS (manual screenshot review required)" | tee -a evidence/status.txt
+            done
+      - name: Upload evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-ebook-kvm-evidence
+          path: evidence/
+      - name: Remove temporary APK inputs
+        if: always()
+        run: rm -rf inputs
