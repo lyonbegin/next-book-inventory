@@ -97,5 +97,7 @@ echo INCREMENTAL_INSTALL_PASS
 milestone "$stage" success
 stage=runtime
 milestone "$stage" pending
-python3 kyobo-startup-fixed/compare_startup.py --serial "$ANDROID_SERIAL" --disposable-emulator --original-component com.kyobo.ebook.common.b2c/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2DefaultAlias --candidate-component kr.reader.lifecycle.audit/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity --candidate-process kr.reader.lifecycle.audit:ebook --output "$root/compare-incremental" || { cat "$root/compare-incremental/candidate/crash.log" || true; milestone "$stage" failure "startup comparison failed"; exit 1; }
+output=$(mktemp -d "$root/compare-incremental.XXXXXXXX")/evidence
+echo "FRESH_RUNTIME_EVIDENCE=$output"
+python3 kyobo-startup-fixed/compare_startup.py --serial "$ANDROID_SERIAL" --disposable-emulator --original-component com.kyobo.ebook.common.b2c/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2DefaultAlias --candidate-component kr.reader.lifecycle.audit/com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity --candidate-process kr.reader.lifecycle.audit:ebook --output "$output" || { cat "$output/candidate/crash.log" || true; milestone "$stage" failure "startup comparison failed"; exit 1; }
 milestone "$stage" success
