@@ -38,6 +38,32 @@ if new not in s:
     assert s.count(old)==1
     p.write_text(s.replace(old,new))
 PY
+python3 - <<'META'
+import os,pathlib,re,xml.etree.ElementTree as E
+r=pathlib.Path(os.environ['ROOT'])
+ns='http://schemas.android.com/apk/res/android'
+E.register_namespace('android',ns)
+tree=E.parse(r/'AndroidManifest.xml')
+app=tree.getroot().find('application')
+name='com.google.firebase.components.ComponentDiscoveryService'
+key='{'+ns+'}'
+for old in list(app):
+    if old.tag=='service' and old.get(key+'name')==name: app.remove(old)
+service=E.SubElement(app,'service',{key+'name':name,key+'exported':'false',key+'directBootAware':'true',key+'process':':ebook'})
+lines=(r/'original-manifest.txt').read_text().splitlines()
+found=False
+for i,line in enumerate(lines):
+    if 'E: meta-data' not in line: continue
+    attrs=' '.join(lines[i+1:i+4])
+    m=re.search(r'android:name[^=]*="(com\.google\.firebase\.components:[^"]+)"',attrs)
+    v=re.search(r'android:value[^=]*="(com\.google\.firebase\.components\.ComponentRegistrar)"',attrs)
+    if m and v:
+        E.SubElement(service,'meta-data',{key+'name':m.group(1),key+'value':v.group(1)})
+        found=True
+assert found,'No original Firebase registrar metadata found'
+tree.write(r/'AndroidManifest.xml',encoding='unicode')
+META
+"$bt/aapt2" link -I "$sdk" --manifest "$root/AndroidManifest.xml" -o "$root/manifest-patch.apk"
 mkdir -p "$root/incremental-classes" "$root/incremental-dex"
 javac --release 8 -proc:none -cp "$sdk:$root/classes" -d "$root/incremental-classes" "$root/src/LifecycleApplication.java"
 milestone "$stage" success
@@ -54,8 +80,9 @@ import os,pathlib,zipfile
 r=pathlib.Path(os.environ['ROOT'])
 with zipfile.ZipFile(r/'candidate.apk') as src, zipfile.ZipFile(r/'incremental-unsigned.apk','w') as dst:
     for i in src.infolist():
-        if i.filename.startswith('META-INF/') or (i.filename.startswith('classes') and i.filename.endswith('.dex')): continue
+        if i.filename=='AndroidManifest.xml' or i.filename.startswith('META-INF/') or (i.filename.startswith('classes') and i.filename.endswith('.dex')): continue
         dst.writestr(i,src.read(i))
+    with zipfile.ZipFile(r/'manifest-patch.apk') as manifest: dst.writestr('AndroidManifest.xml',manifest.read('AndroidManifest.xml'))
     for p in sorted((r/'incremental-dex').glob('*.dex')):
         dst.write(p,p.name,compress_type=zipfile.ZIP_DEFLATED)
 PY
