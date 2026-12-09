@@ -2,7 +2,7 @@ name: Kyobo SS2 API35 ARM64 compatibility comparison
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: ['.github/workflows/kyobo-ss2-compat.yml']
+    paths: ['.github/workflows/kyobo-ss2-compat.yml', 'kyobo-startup-fixed/incremental.sh', 'kyobo-startup-fixed/compare_startup.py']
   workflow_dispatch:
 permissions:
   contents: read
