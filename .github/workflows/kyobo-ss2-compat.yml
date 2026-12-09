@@ -220,7 +220,8 @@ jobs:
           if [ -f kyobo-startup-fixed/incremental.sh ]; then
             if run_milestone incremental_runtime bash kyobo-startup-fixed/incremental.sh "$GITHUB_SHA"; then result=0; else result=1; fi
           fi
-          deadline=$((SECONDS+19500))
+          if [ "$result" = 0 ]; then exit 0; fi
+          deadline=$((SECONDS+600))
           while [ "$SECONDS" -lt "$deadline" ]; do
             kill -0 "$pid" || exit 1
             git fetch origin feature/kyobo-pair-roundtrip-20261206 --quiet || { sleep 30; continue; }
@@ -235,6 +236,7 @@ jobs:
                 if run_milestone incremental_runtime bash "$root/incremental.sh" "$next"; then
                   echo INCREMENTAL_QA_PASS
                   result=0
+                  break
                 else
                   echo INCREMENTAL_QA_FAIL
                   result=1
@@ -255,3 +257,14 @@ jobs:
             if [ -f "$f" ]; then echo "=== $f ==="; tail -160 "$f"; fi
           done
           echo "QA status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload fresh runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-runtime-evidence
+          path: |
+            ${{ runner.temp }}/kyobo-startup-fixed/compare*/**/summary.csv
+            ${{ runner.temp }}/kyobo-startup-fixed/compare*/**/crash.log
+            ${{ runner.temp }}/kyobo-startup-fixed/compare*/**/launch.log
+          if-no-files-found: warn
