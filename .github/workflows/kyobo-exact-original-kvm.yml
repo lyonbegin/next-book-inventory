@@ -1,0 +1,108 @@
+name: Kyobo exact original split APK baseline (KVM)
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/kyobo-exact-original-kvm.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Require private repository
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: test "$REPOSITORY_PRIVATE" = true
+      - uses: actions/checkout@v4
+      - name: Restore existing exact original inputs from same branch cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - name: Verify all four exact eBook splits against local originals
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kyobo-originals"
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  splits.zip' | sha256sum -c -
+          mkdir -p ebook
+          unzip -oq splits.zip -d ebook
+          cd ebook
+          sha256sum -c <<'HASHES'
+          fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  base.apk
+          db54ddde0e8695444eea504adad31fda093aa38b0290baedeef4fa61ab41e66f  split_config.arm64_v8a.apk
+          2dba0d53171d5921ca2291f1bcb6e496d3244393b38f1b87a7e8def95f95d339  split_config.ko.apk
+          b063e06305341a96fa391b5185506929417c8192790b51b84a75a8d95f9404a7  split_config.xxhdpi.apk
+          HASHES
+          echo ORIGINAL_EXACT_HASHES_PASS
+      - name: Enable KVM
+        run: |
+          mkdir -p evidence
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          ls -l /dev/kvm | tee evidence/kvm.txt
+      - name: Original only on API35 with ARM64 native bridge and real UI checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          emulator-boot-timeout: 600
+          script: |
+            set -euo pipefail
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/native-bridge.txt
+            adb shell input keyevent 82
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            adb shell am start -W -a android.settings.SETTINGS | tee evidence/control-launch.txt
+            sleep 10
+            adb exec-out screencap -p > evidence/control-screen.png
+            adb shell uiautomator dump /sdcard/control.xml
+            adb pull /sdcard/control.xml evidence/control-ui.xml
+            python -c "import xml.etree.ElementTree as E; n=list(E.parse('evidence/control-ui.xml').iter('node')); assert any(x.get('package')=='com.android.settings' and x.get('text') for x in n); assert not any(\"isn't responding\" in (x.get('text') or '') for x in n)"
+            adb shell dumpsys package com.google.android.gms > evidence/gms-package.txt
+            adb shell dumpsys connectivity > evidence/connectivity.txt
+            adb logcat -d -v threadtime > evidence/control-logcat.txt
+            echo CONTROL_HEALTH_PASS | tee evidence/status.txt
+            adb logcat -c
+            pkg=com.kyobo.ebook.common.b2c
+            cd "$RUNNER_TEMP/kyobo-originals/ebook"
+            adb install-multiple --abi arm64-v8a --no-incremental base.apk split_config.arm64_v8a.apk split_config.ko.apk split_config.xxhdpi.apk | tee "$GITHUB_WORKSPACE/evidence/original-install.txt"
+            cd "$GITHUB_WORKSPACE"
+            adb shell pm path "$pkg" | tee evidence/original-paths.txt
+            adb shell dumpsys package "$pkg" > evidence/original-package.txt
+            adb shell am start -W -n "$pkg/.ui.introV2.IntroV2DefaultAlias" | tee evidence/original-launch.txt || true
+            for i in 1 2 3; do
+              sleep 30
+              adb exec-out screencap -p > evidence/original-screen-$i.png
+              adb shell pidof "$pkg" > evidence/original-pid-$i.txt || true
+              adb shell dumpsys activity activities > evidence/original-activity-$i.txt
+              adb shell rm -f /sdcard/window.xml
+              adb shell uiautomator dump /sdcard/window.xml && adb pull /sdcard/window.xml evidence/original-ui-$i.xml || true
+            done
+            adb logcat -d -v threadtime > evidence/original-logcat.txt
+            adb logcat -d -b crash -v threadtime > evidence/original-crash.txt
+            adb uninstall "$pkg" | tee evidence/original-uninstall.txt
+            adb shell pm path "$pkg" > evidence/original-after-uninstall.txt || true
+            test ! -s evidence/original-after-uninstall.txt
+            python -c "import glob,xml.etree.ElementTree as E; fs=glob.glob('evidence/original-ui-*.xml'); assert any(any(n.get('package')=='com.kyobo.ebook.common.b2c' and n.get('text') for n in E.parse(x).iter('node')) for x in fs)"
+            echo ORIGINAL_UI_CANDIDATE_PASS | tee -a evidence/status.txt
+      - name: Upload diagnostic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-exact-original-kvm-evidence
+          path: evidence/
+      - name: Remove temporary original bytes
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/kyobo-originals"
