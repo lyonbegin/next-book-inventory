@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  statuses: write
 concurrency:
   group: kyobo-ordered-audit
   cancel-in-progress: false
@@ -171,8 +172,12 @@ jobs:
           test "$(df -Pm "$HOME" | awk 'NR==2 {print $4}')" -ge 12000
           echo SS2_DISK_PREFLIGHT_PASS
       - name: Boot SS2 API35 emulator with early process-exit detection
+        env:
+          QA_STATUS_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source kyobo-startup-fixed/milestones.sh
+          milestone emulator pending 'boot started'
           mkdir -p evidence
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -200,11 +205,12 @@ jobs:
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.dalvik.vm.native.bridge
           echo SS2_BOOT_PASS
+          milestone emulator success 'boot completed'
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
           set +e
-          bash "$RUNNER_TEMP/kyobo-ss2-runtime.sh" --runtime-only
+          run_milestone initial_runtime bash "$RUNNER_TEMP/kyobo-ss2-runtime.sh" --runtime-only
           result=$?
           set -e
           echo "INITIAL_QA_EXIT=$result"
@@ -221,7 +227,8 @@ jobs:
               echo "PATCH_DETECTED $prev $next"
               if git cat-file -e "$next:kyobo-startup-fixed/incremental.sh" 2>/dev/null; then
                 git show "$next:kyobo-startup-fixed/incremental.sh" > "$root/incremental.sh"
-                if bash "$root/incremental.sh" "$next"; then
+                export QA_PATCH_SHA="$next"
+                if run_milestone incremental_runtime bash "$root/incremental.sh" "$next"; then
                   echo INCREMENTAL_QA_PASS
                   result=0
                 else
