@@ -8,7 +8,7 @@ permissions:
   contents: read
   statuses: write
 concurrency:
-  group: kyobo-ordered-audit
+  group: kyobo-live-milestone-audit
   cancel-in-progress: false
 env:
   ANDROID_SERIAL: emulator-5554
@@ -217,6 +217,9 @@ jobs:
           # Keep this runner and emulator alive for subsequent incremental patches.
           root="$RUNNER_TEMP/kyobo-startup-fixed"
           git rev-parse HEAD > "$root/last-tested-commit"
+          if [ -f kyobo-startup-fixed/incremental.sh ]; then
+            if run_milestone incremental_runtime bash kyobo-startup-fixed/incremental.sh "$GITHUB_SHA"; then result=0; else result=1; fi
+          fi
           deadline=$((SECONDS+19500))
           while [ "$SECONDS" -lt "$deadline" ]; do
             kill -0 "$pid" || exit 1
@@ -227,6 +230,7 @@ jobs:
               echo "PATCH_DETECTED $prev $next"
               if git cat-file -e "$next:kyobo-startup-fixed/incremental.sh" 2>/dev/null; then
                 git show "$next:kyobo-startup-fixed/incremental.sh" > "$root/incremental.sh"
+                git show "$next:kyobo-startup-fixed/milestones.sh" > kyobo-startup-fixed/milestones.sh
                 export QA_PATCH_SHA="$next"
                 if run_milestone incremental_runtime bash "$root/incremental.sh" "$next"; then
                   echo INCREMENTAL_QA_PASS
