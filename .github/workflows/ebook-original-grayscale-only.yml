@@ -57,10 +57,11 @@ jobs:
           r=json.loads(pathlib.Path('evidence/resources.json').read_text())
           result={}
           for name,v in r.items():
-              sig=lambda n: bool(re.fullmatch(r'META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))',n,re.I))
+              sig=lambda n: n=='stamp-cert-sha256' or bool(re.fullmatch(r'META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))',n,re.I))
               with zipfile.ZipFile('original/'+name) as a,zipfile.ZipFile('signed/'+name) as b:
                   common=set(n for n in a.namelist() if not sig(n))
-                  assert common==set(n for n in b.namelist() if not sig(n))
+                  after=set(n for n in b.namelist() if not sig(n))
+                  assert common==after,(name,sorted(common-after),sorted(after-common))
                   changed=sorted(n for n in common if a.read(n)!=b.read(n))
                   assert changed==sorted(v['changed']),name
                   protected=sorted(n for n in common if n.endswith(('.dex','.so')) or n=='AndroidManifest.xml')
