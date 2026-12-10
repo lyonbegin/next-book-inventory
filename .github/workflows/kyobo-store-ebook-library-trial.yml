@@ -1,0 +1,200 @@
+name: Kyobo bookstore eBook library compatibility trial
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/kyobo-store-ebook-library-trial.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Require public repository and accelerated GitHub runner
+        env:
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          test "$PRIVATE_REPO" = false
+          mkdir -p evidence
+          uname -a | tee evidence/runner.txt
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check | tee evidence/kvm.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Restore and hash-check exact supplied original bookstore APK
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - name: Build donor-library overlay test APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/library-test"
+          mkdir -p "$work"/{store,ebook,dex-store,dex-ebook,tools,out}
+          cd "$work"
+          cp "$RUNNER_TEMP/kyobo-originals/store.apk" store/base.apk
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  store/base.apk' | sha256sum -c -
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  '"$RUNNER_TEMP/kyobo-originals/splits.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/kyobo-originals/splits.zip" -d ebook
+          echo 'fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  ebook/base.apk' | sha256sum -c -
+          curl -fL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o tools/baksmali.jar
+          curl -fL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o tools/smali.jar
+          printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  tools/smali.jar' | sha256sum -c -
+          for app in store ebook; do
+            unzip -oq "$app/base.apk" 'classes*.dex' -d "dex-$app"
+            for dex in dex-$app/classes*.dex; do
+              java -Xmx2g -jar tools/baksmali.jar disassemble --api 29 -j 2 -o "dex-$app/$(basename "$dex" .dex)" "$dex"
+            done
+          done
+          python - <<'PY'
+          from pathlib import Path
+          import re,collections,json,os
+          prefixes=['androidx/activity/','androidx/appcompat/','androidx/browser/','androidx/compose/','androidx/customview/','androidx/drawerlayout/','androidx/exifinterface/','androidx/fragment/','androidx/loader/','androidx/recyclerview/','androidx/room/','androidx/sqlite/','androidx/viewpager2/','androidx/work/','com/google/android/material/','kotlinx/coroutines/']
+          roots={a:sorted(Path('dex-'+a).glob('classes*')) for a in ('store','ebook')}
+          roots={a:[r for r in rs if r.is_dir()] for a,rs in roots.items()}
+          maps={a:{str(f.relative_to(r))[:-6]:f for r in rs for f in r.rglob('*.smali')} for a,rs in roots.items()}
+          a,b=maps['store'],maps['ebook']
+          selected={n for n in b if any(n.startswith(p) for p in prefixes)}
+          replaced=set(a)&selected
+          added=selected-set(a)
+          finalists=set(a)|selected
+          pattern=re.compile(r'L([\w/$-]+);')
+          missing=collections.Counter()
+          for n in selected:
+              for ref in set(pattern.findall(b[n].read_text(errors='replace'))):
+                  if ref in b and ref not in finalists: missing[ref]+=1
+          summary={'mode':'named-namespace donor overlay, not a source-level complete library upgrade','prefixes':[{'prefix':p,'replaced':sum(n.startswith(p) for n in replaced),'added':sum(n.startswith(p) for n in added)} for p in prefixes],'replaced':len(replaced),'added':len(added),'unresolved_donor_class_refs':len(missing),'common_unresolved':missing.most_common(40)}
+          Path(os.environ['GITHUB_WORKSPACE'],'evidence','overlay-audit.json').write_text(json.dumps(summary,indent=2))
+          print(json.dumps(summary,indent=2))
+          # Keep bookstore-only classes, replace only classes present in donor selected namespaces.
+          for n in replaced: a[n].unlink()
+          for n,f in b.items():
+              if n not in selected: f.unlink()
+          PY
+          i=0
+          for app in store ebook; do
+            for root in dex-$app/classes*; do
+              [ -d "$root" ] || continue
+              if [ -z "$(find "$root" -name '*.smali' -print -quit)" ]; then continue; fi
+              i=$((i+1)); name=classes; if [ "$i" -gt 1 ]; then name=classes$i; fi
+              java -Xmx2g -jar tools/smali.jar assemble --api 29 -j 2 -o "out/$name.dex" "$root"
+              echo "$name ASSEMBLE_PASS" | tee -a "$GITHUB_WORKSPACE/evidence/status.txt"
+            done
+          done
+          python - <<'PY'
+          import zipfile,re,pathlib
+          def sig(n):
+              u=n.upper()
+              return u.startswith('META-INF/') and (u=='META-INF/MANIFEST.MF' or u.endswith(('.SF','.RSA','.DSA','.EC')) or u.split('/')[-1].startswith('SIG-'))
+          with zipfile.ZipFile('store/base.apk') as a, zipfile.ZipFile('out/unsigned.apk','w') as b:
+              for i in a.infolist():
+                  if sig(i.filename) or re.fullmatch(r'classes(?:\d+)?\.dex',i.filename):continue
+                  b.writestr(i,a.read(i))
+              for f in sorted(pathlib.Path('out').glob('classes*.dex')): b.write(f,f.name,compress_type=zipfile.ZIP_DEFLATED)
+          PY
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$bt/zipalign" ]; then sdkmanager 'build-tools;35.0.0'; fi
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias roundtrip -dname 'CN=Local compatibility test' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/zipalign" -P 16 -f 4 out/unsigned.apk out/aligned.apk
+          "$bt/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out out/trial.apk out/aligned.apk
+          "$bt/apksigner" verify --verbose out/trial.apk | tee "$GITHUB_WORKSPACE/evidence/signatures.txt"
+          "$bt/zipalign" -c -P 16 4 out/trial.apk
+          echo APK_BUILD_PASS | tee -a "$GITHUB_WORKSPACE/evidence/status.txt"
+      - name: Prepare rebuilt-only interactive test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/library-trial.sh" <<'RUNTIME'
+          set -euo pipefail
+          pkg=mok.android
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge > evidence/native-bridge.txt
+          adb shell input keyevent 82
+          adb shell am start -W -a android.settings.SETTINGS > evidence/control-launch.txt
+          sleep 5
+          adb shell uiautomator dump /data/local/tmp/control.xml >/dev/null
+          adb pull /data/local/tmp/control.xml evidence/control-ui.xml
+          python -c "import xml.etree.ElementTree as E; assert any(n.get('package')=='com.android.settings' for n in E.parse('evidence/control-ui.xml').iter('node'))"
+          adb shell input keyevent 3
+          capture() {
+            tag="$1"
+            adb exec-out screencap -p > "evidence/$tag.png"
+            adb shell pidof "$pkg" > "evidence/$tag-pid.txt" || true
+            adb shell dumpsys activity activities > "evidence/$tag-activity.txt"
+            adb shell rm -f /data/local/tmp/test.xml
+            if timeout 25 adb shell uiautomator dump /data/local/tmp/test.xml > "evidence/$tag-dump.txt" 2>&1; then adb pull /data/local/tmp/test.xml "evidence/$tag.xml" || true; fi
+          }
+          adb logcat -c
+          adb install --abi arm64-v8a --no-incremental "$RUNNER_TEMP/library-test/out/trial.apk" | tee evidence/install.txt
+          adb shell am start -W -n "$pkg/.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
+          sleep 12
+          capture initial
+          sleep 12
+          capture settled
+          # Only click the ordinary app onboarding confirmation if it exists.
+          button="$(python - <<'BTN'
+          import re,xml.etree.ElementTree as E
+          try:
+              for n in E.parse('evidence/settled.xml').iter('node'):
+                  if n.get('package')=='mok.android' and n.get('text')=='확인' and n.get('clickable')=='true':
+                      x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')))
+                      print((x+X)//2,(y+Y)//2);break
+          except (OSError,E.ParseError):pass
+          BTN
+          )"
+          echo "$button" > evidence/confirmation-coordinate.txt
+          if [ -n "$button" ]; then
+            adb shell input tap $button
+            sleep 10
+            capture after-confirmation
+          fi
+          adb logcat -d -v threadtime > evidence/logcat.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          adb uninstall "$pkg" > evidence/uninstall.txt || true
+          python - <<'PY'
+          import pathlib,json,xml.etree.ElementTree as E
+          p=pathlib.Path('evidence')
+          result={}
+          for stage in ('initial','settled','after-confirmation'):
+              if not (p/(stage+'-pid.txt')).exists():continue
+              pid=(p/(stage+'-pid.txt')).read_text().strip()
+              try: nodes=[n for n in E.parse(p/(stage+'.xml')).iter('node') if n.get('package')=='mok.android']
+              except (OSError,E.ParseError): nodes=[]
+              result[stage]={'pid':pid,'app_nodes':len(nodes),'text':[n.get('text') for n in nodes if n.get('text')]}
+          result['confirmation_clicked']=bool((p/'confirmation-coordinate.txt').read_text().strip())
+          result['crash_log']=(p/'crash.txt').read_text()[:8000]
+          (p/'runtime-result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+          print(json.dumps(result,ensure_ascii=False))
+          assert result.get('settled',{}).get('app_nodes',0)>0 and result.get('settled',{}).get('pid') and not result['crash_log'].strip(),'App runtime failed'
+          assert result['confirmation_clicked'] and result.get('after-confirmation',{}).get('pid'),'Button navigation not proven'
+          PY
+          RUNTIME
+          bash -n "$RUNNER_TEMP/library-trial.sh"
+      - name: Run API36 rebuilt-only interactive compatibility test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/library-trial.sh"
+      - name: Upload diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bookstore-donor-library-trial-evidence
+          path: evidence/
+      - name: Cleanup test files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/library-test" "$RUNNER_TEMP/kyobo-originals"
