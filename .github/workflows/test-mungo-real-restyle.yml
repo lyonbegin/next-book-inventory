@@ -68,7 +68,7 @@ jobs:
                   classes[key]=(group,p)
           assert len(classes)==12157,len(classes)
           # Native contract must stay intact, including root-detection behavior.
-          keep={x for x in classes if x.startswith('androidx/graphics/path/') or x=='com/scottyab/rootbeer/RootBeerNative'}
+          keep={x for x in classes if x.startswith('androidx/graphics/path/') or x=='com/scottyab/rootbeer/RootBeerNative' or (x.startswith('android/') and not x.startswith('android/support/'))}
           mapping={k:(k if k in keep else 'testmungo/'+k) for k in classes}
           assert len(set(mapping.values()))==len(classes)
           dotmap={k.replace('/','.'):v.replace('/','.') for k,v in mapping.items()}
@@ -165,7 +165,7 @@ jobs:
               for a,b in native.items():n=n.replace('lib'+a+'.so','lib'+b+'.so')
               if n!=p.name:libs.append({'from':p.name,'to':n,'abi':p.parent.name});p.rename(p.with_name(n))
           for p in (root/'assets/dexopt').glob('*'):p.unlink()
-          report={'input_classes':len(classes),'relocated_classes':len(classes)-len(keep),'retained_native_contract_classes':sorted(keep),'new_application_id':'testmungo.store','layout_files_preserved_structure':layout_count,'resource_xml_modified':xml_count,'string_files_modified':string_changes,'replaced_bitmaps':bitmap_count,'bitmap_errors':errors,'html_modified':html_count,'native_library_files_renamed':libs,'numeric_resource_ids':'preserved','security_behavior':'unchanged','palette':'indigo/copper/cream'}
+          report={'input_classes':len(classes),'relocated_classes':len(classes)-len(keep),'retained_native_or_platform_contract_classes':sorted(keep),'new_application_id':'testmungo.store','layout_files_preserved_structure':layout_count,'resource_xml_modified':xml_count,'string_files_modified':string_changes,'replaced_bitmaps':bitmap_count,'bitmap_errors':errors,'html_modified':html_count,'native_library_files_renamed':libs,'numeric_resource_ids':'preserved','security_behavior':'unchanged','palette':'indigo/copper/cream'}
           (out/'transform-summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
           print(json.dumps(report,ensure_ascii=False,indent=2))
           assert not errors,errors
