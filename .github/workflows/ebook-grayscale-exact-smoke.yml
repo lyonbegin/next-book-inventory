@@ -1,0 +1,76 @@
+name: eBook grayscale exact artifact launch comparison
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/ebook-grayscale-exact-smoke.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-original-resource-only
+          run-id: 48544733209
+          github-token: ${{ github.token }}
+          path: dl
+      - name: Prepare original and exact released grayscale variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p original gray evidence
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  '"$RUNNER_TEMP/kyobo-originals/splits.zip" | sha256sum -c -
+          echo '77452d6a5faf0fc1ad6a74325faaa4389b386abe357ce37b5911318d3a13f9ed  dl/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.zip' | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/kyobo-originals/splits.zip" -d original
+          unzip -oq dl/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.zip -d gray
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          cat > "$RUNNER_TEMP/compare-gray.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -uo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          component="$pkg/.ui.introV2.IntroV2DefaultAlias"
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge >> evidence/abi.txt
+          status=0
+          for phase in original gray; do
+            adb uninstall "$pkg" >/dev/null 2>&1 || true
+            adb logcat -c
+            if ! adb install-multiple --abi arm64-v8a --no-incremental "$phase/base.apk" "$phase/split_config.arm64_v8a.apk" "$phase/split_config.ko.apk" "$phase/split_config.xxhdpi.apk" 2>&1 | tee "evidence/$phase-install.txt"; then status=1; continue; fi
+            adb shell am start -W -n "$component" | tee "evidence/$phase-launch.txt" || status=1
+            sleep 12
+            adb shell pidof "$pkg" | tee "evidence/$phase-pid.txt"
+            test -s "evidence/$phase-pid.txt" || status=1
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' > "evidence/$phase-top.txt" || true
+            adb logcat -b crash -d -v threadtime > "evidence/$phase-crash.txt"
+            adb exec-out screencap -p > "evidence/$phase-screen.png"
+            adb uninstall "$pkg" > "evidence/$phase-uninstall.txt"
+          done
+          exit "$status"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/compare-gray.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-grayscale-exact-launch-evidence
+          path: evidence
