@@ -1,0 +1,282 @@
+name: eBook free list read-only diagnostic logging
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-ebook-trial-instrument.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p single diagnostic evidence
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: TestMungo_EBook_ARM64_single_APK
+          run-id: 48496489198
+          github-token: ${{ github.token }}
+          path: single
+      - name: Add diagnostic-only logging to repository and viewmodel in classes4
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '7fa01c59a71b146586f6b8ca808527fa33b5152821bcd20ca3d9b9aaf85f6d4f  single/TestMungo_EBook_ARM64.apk' | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          unzip -p single/TestMungo_EBook_ARM64.apk classes4.dex > classes4.dex
+          java -Xmx3g -jar baksmali.jar disassemble --api 29 -j 2 -o smali classes4.dex
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path('smali/testebook')
+          writer='Ltestebook/diag/TrialLog;'
+          repo=root/'com/kyobo/ebook/common/b2c/repository/free/FreeRepositoryImpl.smali'
+          s=repo.read_text()
+          pat=r'(?ms)^\.method public a\(Ltestebook/kotlin/coroutines/Continuation;\)Ljava/lang/Object;.*?^\.end method'
+          m=re.search(pat,s);assert m
+          a=m[0]
+          def insert(text,anchor,addition):
+              assert text.count(anchor)==1,(anchor,text.count(anchor))
+              return text.replace(anchor,anchor+'\n    '+addition,1)
+          api='invoke-interface {v0, v2}, Ltestebook/L2/i;->a(Ltestebook/kotlin/coroutines/Continuation;)Ljava/lang/Object;'
+          assert a.count(api)==1
+          a=a.replace(api,'invoke-static {}, '+writer+'->start()V\n    '+api,1)
+          a=insert(a,'check-cast v0, Ltestebook/retrofit2/x;','invoke-static {v0}, '+writer+'->response(Ltestebook/retrofit2/x;)V')
+          a=insert(a,'check-cast v4, Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;','invoke-static {v4}, '+writer+'->body(Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;)V')
+          # All exceptions converge at original toString call; log without changing the handler.
+          a=insert(a,'invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;','') if False else a
+          anchor='invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;'
+          assert a.count(anchor)==1
+          a=a.replace(anchor,'invoke-static {v0}, '+writer+'->failure(Ljava/lang/Throwable;)V\n    '+anchor)
+          repo.write_text(s[:m.start()]+a+s[m.end():])
+          vm=root/'com/kyobo/ebook/common/b2c/ui/mainV3/compose/viewmodel/FreeBookViewModelImpl.smali'
+          s=vm.read_text()
+          pat=r'(?m)^\.method public X0\(Z\)V\n    \.registers \d+'
+          s,n=re.subn(pat,lambda m:m[0]+'\n    invoke-static {}, '+writer+'->viewmodel()V',s);assert n==1
+          vm.write_text(s)
+          p=root/'diag/TrialLog.smali';p.parent.mkdir(exist_ok=True)
+          p.write_text('''.class public final Ltestebook/diag/TrialLog;
+          .super Ljava/lang/Object;
+          .method public static viewmodel()V
+              .registers 2
+              const-string v0, "TrialDiag"
+              const-string v1, "VIEWMODEL_REQUEST"
+              invoke-static {v0,v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+              return-void
+          .end method
+          .method public static start()V
+              .registers 2
+              const-string v0, "TrialDiag"
+              const-string v1, "FREE_API_START"
+              invoke-static {v0,v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+              return-void
+          .end method
+          .method public static response(Ltestebook/retrofit2/x;)V
+              .registers 3
+              invoke-virtual {p0}, Ltestebook/retrofit2/x;->b()I
+              move-result v0
+              invoke-static {v0}, Ljava/lang/String;->valueOf(I)Ljava/lang/String;
+              move-result-object v0
+              const-string v1, "TrialDiag"
+              const-string p0, "HTTP_STATUS="
+              invoke-virtual {p0,v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+              move-result-object v0
+              invoke-static {v1,v0}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+              return-void
+          .end method
+          .method public static body(Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;)V
+              .registers 4
+              const-string v0, "TrialDiag"
+              if-eqz p0, :empty
+              invoke-virtual {p0}, Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;->d()Ljava/util/List;
+              move-result-object v1
+              if-eqz v1, :empty
+              invoke-interface {v1}, Ljava/util/List;->size()I
+              move-result v1
+              invoke-static {v1}, Ljava/lang/String;->valueOf(I)Ljava/lang/String;
+              move-result-object v1
+              const-string v2, "BODY_LIST_SIZE="
+              invoke-virtual {v2,v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+              move-result-object v1
+              goto :log
+              :empty
+              const-string v1, "BODY_OR_LIST_NULL"
+              :log
+              invoke-static {v0,v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+              return-void
+          .end method
+          .method public static failure(Ljava/lang/Throwable;)V
+              .registers 3
+              const-string v0, "TrialDiag"
+              const-string v1, "REPOSITORY_EXCEPTION"
+              invoke-static {v0,v1,p0}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+              return-void
+          .end method
+          ''')
+          print('Added observation points only: viewmodel, API start, HTTP status, list size, caught exception')
+          PY
+          java -Xmx3g -jar smali.jar assemble --api 29 -j 2 -o classes4-new.dex smali
+          python - <<'PY'
+          import zipfile,pathlib,re,copy
+          with zipfile.ZipFile('single/TestMungo_EBook_ARM64.apk') as a,zipfile.ZipFile('unsigned.apk','w') as b:
+              for f in a.infolist():
+                  if re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',f.filename,re.I):continue
+                  b.writestr(copy.copy(f),pathlib.Path('classes4-new.dex').read_bytes() if f.filename=='classes4.dex' else a.read(f))
+          with zipfile.ZipFile('single/TestMungo_EBook_ARM64.apk') as a,zipfile.ZipFile('unsigned.apk') as b:
+              assert all(a.read(n)==b.read(n) for n in b.namelist() if n!='classes4.dex')
+          PY
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$bt/apksigner" ]; then sdkmanager 'build-tools;35.0.0'; fi
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias ebook -dname 'CN=Test EBook Internal Debug' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          "$bt/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android --out diagnostic/diagnostic.apk aligned.apk
+      - name: Prepare UI and log diagnostics
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/trial.py" <<'PY'
+          import pathlib, subprocess, time, re, xml.etree.ElementTree as ET, hashlib, json
+          P=pathlib.Path
+          def adb(*a, timeout=45, check=False):
+              return subprocess.run(['adb',*a],capture_output=True,timeout=timeout,check=check)
+          def out(*a,**kw):
+              r=adb(*a,**kw);return (r.stdout+r.stderr).decode('utf-8','replace')
+          def tap(x,y):
+              return out('shell','input','tap',str(x),str(y))
+          def capture(d,n,pkg):
+              (d/(n+'.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
+              act=out('shell','dumpsys','activity','activities')
+              (d/(n+'-activity.txt')).write_text(act)
+              (d/(n+'-pid.txt')).write_text(out('shell','pidof',pkg))
+              try:
+                  out('shell','uiautomator','dump','/data/local/tmp/trial.xml',timeout=25)
+                  xml=adb('exec-out','cat','/data/local/tmp/trial.xml').stdout
+                  (d/(n+'.xml')).write_bytes(xml)
+                  root=ET.fromstring(xml)
+                  nodes=list(root.iter('node'))
+              except Exception as exc:
+                  print('DUMP_ERROR',n,str(exc),flush=True);nodes=[]
+              top=next((l.strip() for l in act.splitlines() if 'topResumedActivity' in l),'')
+              labels=[(x.get('text') or x.get('content-desc') or '').strip() for x in nodes]
+              labels=[x for x in labels if x]
+              print(d.name,n,top,'LABELS',labels[:50],flush=True)
+              return nodes,top
+          def pick(nodes,patterns,scope=None):
+              for n in nodes:
+                  label=re.sub(r'\s+','',(n.get('text') or n.get('content-desc') or '')).lower()
+                  if scope and n.get('package')!=scope:continue
+                  if any(re.search(p,label) for p in patterns):
+                      coords=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+                      if len(coords)==4:
+                          x,y,X,Y=coords
+                          if X>x and Y>y:return ((x+X)//2,(y+Y)//2,label)
+              return None
+          def sanitized_log(d,n,pkg):
+              raw=out('logcat','-d','-v','threadtime',timeout=90)
+              pid=out('shell','pidof',pkg).strip()
+              selected=[]
+              for l in raw.splitlines():
+                  if 'TrialDiag' in l or pkg in l or (pid and re.search(r'\s'+re.escape(pid.split()[0])+r'\s',l)) or re.search(r'FATAL EXCEPTION|AndroidRuntime|chromium|WebView|ActivityTaskManager|SSLHandshake|UnknownHost|CertPath|ERR_|SecurityException|ActivityNotFoundException',l,re.I):
+                      l=re.sub(r'(https?://[^\s?"\x27]+)\?[^\s"\x27]+',r'\1?<redacted>',l)
+                      l=re.sub(r'(?i)(authorization|cookie|access_token|refresh_token|api[_-]?key|password|bearer)(\s*[:=]\s*|\s+)[^\s,;]+',r'\1\2<redacted>',l)
+                      selected.append(l)
+              (d/(n+'-logcat.txt')).write_text('\n'.join(selected))
+              (d/(n+'-crash.txt')).write_text(out('logcat','-d','-b','crash','-v','threadtime'))
+          def run(name,pkg,files):
+              d=P('evidence')/name;d.mkdir(parents=True,exist_ok=True)
+              result={'case':name,'package':pkg}
+              try:
+                  out('uninstall',pkg)
+                  out('logcat','-c')
+                  args=['install','--no-incremental'] if len(files)==1 else ['install-multiple','--no-incremental','--abi','arm64-v8a']
+                  inst=out(*args,*map(str,files),timeout=180)
+                  (d/'install.txt').write_text(inst);print(name,'INSTALL',inst,flush=True)
+                  if 'Success' not in inst:raise RuntimeError('install failed')
+                  (d/'package-paths.txt').write_text(out('shell','pm','path',pkg))
+                  out('shell','input','keyevent','82')
+                  out('shell','monkey','-p',pkg,'-c','android.intent.category.LAUNCHER','1')
+                  time.sleep(20)
+                  nodes,top=capture(d,'start',pkg)
+                  # Normal onboarding gestures; overswipes at final page are harmless.
+                  if 'WorkThroughActivity' in top:
+                      for i in range(7):
+                          out('shell','input','swipe','950','1200','130','1200','450')
+                          time.sleep(2)
+                      nodes,top=capture(d,'guide-end',pkg)
+                      button=pick(nodes,[r'^시작하기$',r'^getstarted$',r'^start$'],pkg)
+                      tap(*(button[:2] if button else (540,2205)))
+                      time.sleep(7)
+                  for i in range(14):
+                      nodes,top=capture(d,f'nav-{i:02d}',pkg)
+                      trial=pick(nodes,[r'무료(?:ebook|전자책)?체험(?:하기)?',r'freetrial'],pkg)
+                      if trial:
+                          result['trial_found']=True;result['trial_label']=trial[2]
+                          result['before_activity']=top; result['trial_coords']=trial[:2]
+                          sanitized_log(d,'before-trial',pkg)
+                          tap(*trial[:2])
+                          for wait in [3,8,15]:
+                              time.sleep(wait)
+                              _,t=capture(d,f'trial-after-{wait}',pkg)
+                              result[f'after_{wait}_activity']=t
+                          sanitized_log(d,'after-trial',pkg)
+                          result['trial_clicked']=True
+                          break
+                      # Only ordinary onboarding/permission dialogs; do not enroll, sign in or purchase.
+                      if any('업데이트' in (n.get('text') or '') for n in nodes):
+                          b=pick(nodes,[r'^취소$',r'^cancel$'],pkg)
+                      elif 'PermissionActivity' in top:
+                          b=pick(nodes,[r'^계속하기$',r'^확인$',r'^continue$',r'^ok$'],pkg)
+                      else:
+                          b=pick(nodes,[r'^허용$',r'^allow$',r'^whileusingtheapp$',r'^앱사용중에만허용$',r'^이번만허용$',r'^onlythistime$',r'^notnow$',r'^나중에$',r'^닫기$',r'^건너뛰기$',r'^skip$'])
+                          if not b and i<7:
+                              b=pick(nodes,[r'^내서재$',r'^서재$',r'^책장$',r'^bookshelf$',r'^library$'],pkg)
+                      if b:
+                          tap(*b[:2]);time.sleep(4)
+                      else:
+                          time.sleep(4)
+                  else: result['trial_found']=False
+                  sanitized_log(d,'final',pkg)
+              except Exception as exc:
+                  result['error']=str(exc)
+                  print(name,'ERROR',repr(exc),flush=True)
+                  try:sanitized_log(d,'error',pkg)
+                  except Exception:pass
+              finally:
+                  (d/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+                  (d/'uninstall.txt').write_text(out('uninstall',pkg,timeout=120))
+              return result
+          results=[]
+          for name,pkg,files in [
+              ('instrumented','testmungo.ebook',list(P('diagnostic').glob('*.apk')))
+          ]:
+              results.append(run(name,pkg,files))
+          P('evidence/summary.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+          print(json.dumps(results,ensure_ascii=False),flush=True)
+          PY
+      - name: Compare actual original, single and split eBook via UI and ADB
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: python "$RUNNER_TEMP/trial.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-trial-instrument-evidence
+          path: evidence/
