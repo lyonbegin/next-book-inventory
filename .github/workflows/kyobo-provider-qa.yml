@@ -44,6 +44,9 @@ jobs:
           manager="$(find "$sdkroot/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
           test -x "$manager"
           export PATH="$(dirname "$manager"):$sdkroot/platform-tools:$PATH"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdkroot" --licenses > evidence/sdk-licenses.txt 2>&1
+          set -o pipefail
           "$manager" --sdk_root="$sdkroot" 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64' > evidence/sdkmanager.txt 2>&1
           echo no | "$(dirname "$manager")/avdmanager" create avd --force -n provider_qa -k 'system-images;android-36;google_apis;x86_64' -d pixel_6
           nohup "$ANDROID_HOME/emulator/emulator" -avd provider_qa -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -cores 2 -memory 4096 > evidence/emulator.txt 2>&1 &
