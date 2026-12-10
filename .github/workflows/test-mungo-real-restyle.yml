@@ -72,7 +72,7 @@ jobs:
           mapping={k:(k if k in keep else 'testmungo/'+k) for k in classes}
           assert len(set(mapping.values()))==len(classes)
           dotmap={k.replace('/','.'):v.replace('/','.') for k,v in mapping.items()}
-          descriptor=re.compile(r'L([^;\s]+);')
+          descriptor=re.compile(r'L([A-Za-z0-9_$/-]+);')
           qualified=re.compile(r'(?<![\w$./])(?:[A-Za-z0-9_$]+[./])+[A-Za-z0-9_$]+')
           native={'toolChecker':'testChecker','androidx.graphics.path':'testmong.graphics.path'}
           def names(s):
@@ -169,10 +169,15 @@ jobs:
           (out/'transform-summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
           print(json.dumps(report,ensure_ascii=False,indent=2))
           assert not errors,errors
-          seen=set()
+          seen=set();expected=set(mapping.values());stale=collections.Counter()
           for p in pathlib.Path('relocated').rglob('*.smali'):
-              c=class_pattern.search(p.read_text())[1][1:-1];assert c not in seen and c in set(mapping.values()),c;seen.add(c)
-          assert seen==set(mapping.values())
+              s=p.read_text()
+              c=class_pattern.search(s)[1][1:-1];assert c not in seen and c in expected,c;seen.add(c)
+              for ref in descriptor.findall(s):
+                  if ref in mapping and mapping[ref]!=ref:stale[ref]+=1
+          assert seen==expected
+          (out/'stale-type-references.json').write_text(json.dumps(dict(stale),indent=2))
+          assert not stale,stale.most_common(20)
           PY
           python transform.py
           for n in classes classes2; do
