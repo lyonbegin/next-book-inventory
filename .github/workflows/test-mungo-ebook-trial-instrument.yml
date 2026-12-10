@@ -52,10 +52,13 @@ jobs:
           api='invoke-interface {v0, v2}, Ltestebook/L2/i;->a(Ltestebook/kotlin/coroutines/Continuation;)Ljava/lang/Object;'
           assert a.count(api)==1
           a=a.replace(api,'invoke-static {}, '+writer+'->start()V\n    '+api,1)
-          a=insert(a,'check-cast v0, Ltestebook/retrofit2/x;','invoke-static {v0}, '+writer+'->response(Ltestebook/retrofit2/x;)V')
-          a=insert(a,'check-cast v4, Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;','invoke-static {v4}, '+writer+'->body(Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;)V')
+          anchor='invoke-virtual {v0}, Ltestebook/retrofit2/x;->e()Z'
+          assert a.count(anchor)==1
+          a=a.replace(anchor,'invoke-static {v0}, '+writer+'->response(Ltestebook/retrofit2/x;)V\n    '+anchor,1)
+          anchor='invoke-virtual {v4}, Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResponseBase;->c()Ltestebook/com/kyobo/ebook/common/b2c/api/response/a;'
+          assert a.count(anchor)==1
+          a=a.replace(anchor,'invoke-static {v4}, '+writer+'->body(Ltestebook/com/kyobo/ebook/common/b2c/api/response/ResFreeBookInfo;)V\n    '+anchor,1)
           # All exceptions converge at original toString call; log without changing the handler.
-          a=insert(a,'invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;','') if False else a
           anchor='invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;'
           assert a.count(anchor)==1
           a=a.replace(anchor,'invoke-static {v0}, '+writer+'->failure(Ljava/lang/Throwable;)V\n    '+anchor)
