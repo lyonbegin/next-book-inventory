@@ -1,0 +1,285 @@
+name: Test Mungo eBook incremental Binder contract repair
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-ebook-ipc-repair.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: KVM and tools
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p input evidence/apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-ebook-incremental-evidence
+          run-id: 48492620724
+          github-token: ${{ github.token }}
+          path: input
+      - name: Preserve original Binder wire descriptors in affected DEX only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ebook-ipc"
+          mkdir -p "$work"/{dex,tools,out}
+          cp input/transform-summary.json evidence/
+          cd "$work"
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o tools/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o tools/smali.jar
+          unzip -oq "$GITHUB_WORKSPACE/input/apk/base.apk" 'classes*.dex' -d dex
+          cat > ipc-interfaces.txt <<'LIST'
+          android.support.v4.app.INotificationSideChannel
+          android.support.v4.media.session.a
+          android.support.v4.media.session.b
+          androidx.room.k
+          androidx.room.l
+          c.a
+          com.google.android.gms.auth.account.zzb
+          com.google.android.gms.auth.account.zze
+          com.google.android.gms.auth.api.signin.internal.zbp
+          com.google.android.gms.auth.api.signin.internal.zbr
+          com.google.android.gms.auth.api.signin.internal.zbs
+          com.google.android.gms.cloudmessaging.IMessengerCompat
+          com.google.android.gms.common.api.internal.IStatusCallback
+          com.google.android.gms.common.internal.IAccountAccessor
+          com.google.android.gms.common.internal.ICancelToken
+          com.google.android.gms.common.internal.IGmsCallbacks
+          com.google.android.gms.common.internal.IGmsServiceBroker
+          com.google.android.gms.common.internal.service.zai
+          com.google.android.gms.common.internal.service.zak
+          com.google.android.gms.common.internal.service.zal
+          com.google.android.gms.common.internal.zam
+          com.google.android.gms.common.internal.zzad
+          com.google.android.gms.common.internal.zzx
+          com.google.android.gms.common.moduleinstall.internal.zae
+          com.google.android.gms.common.moduleinstall.internal.zaf
+          com.google.android.gms.common.moduleinstall.internal.zah
+          com.google.android.gms.dynamic.IFragmentWrapper
+          com.google.android.gms.dynamic.IObjectWrapper
+          com.google.android.gms.dynamite.zzp
+          com.google.android.gms.dynamite.zzq
+          com.google.android.gms.internal.ads_identifier.zza
+          com.google.android.gms.internal.ads_identifier.zzb
+          com.google.android.gms.internal.ads_identifier.zzf
+          com.google.android.gms.internal.auth-api-phone.zza
+          com.google.android.gms.internal.auth-api-phone.zzb
+          com.google.android.gms.internal.auth-api-phone.zze
+          com.google.android.gms.internal.auth-api-phone.zzg
+          com.google.android.gms.internal.auth-api-phone.zzh
+          com.google.android.gms.internal.auth-api-phone.zzj
+          com.google.android.gms.internal.auth-api.zba
+          com.google.android.gms.internal.auth-api.zbb
+          com.google.android.gms.internal.auth-api.zbf
+          com.google.android.gms.internal.auth-api.zbj
+          com.google.android.gms.internal.auth-api.zbk
+          com.google.android.gms.internal.auth-api.zbm
+          com.google.android.gms.internal.auth-api.zbn
+          com.google.android.gms.internal.auth-api.zbp
+          com.google.android.gms.internal.auth-api.zbr
+          com.google.android.gms.internal.auth-api.zbt
+          com.google.android.gms.internal.auth-api.zbv
+          com.google.android.gms.internal.auth-api.zbw
+          com.google.android.gms.internal.auth.zza
+          com.google.android.gms.internal.auth.zzat
+          com.google.android.gms.internal.auth.zzau
+          com.google.android.gms.internal.auth.zzb
+          com.google.android.gms.internal.auth.zzbg
+          com.google.android.gms.internal.auth.zzbh
+          com.google.android.gms.internal.auth.zzf
+          com.google.android.gms.internal.auth.zzk
+          com.google.android.gms.internal.auth.zzm
+          com.google.android.gms.internal.auth.zzo
+          com.google.android.gms.internal.auth.zzp
+          com.google.android.gms.internal.base.zaa
+          com.google.android.gms.internal.base.zab
+          com.google.android.gms.internal.common.zza
+          com.google.android.gms.internal.common.zzb
+          com.google.android.gms.internal.fido.zza
+          com.google.android.gms.internal.fido.zzb
+          com.google.android.gms.internal.fido.zze
+          com.google.android.gms.internal.fido.zzg
+          com.google.android.gms.internal.fido.zzm
+          com.google.android.gms.internal.fido.zzn
+          com.google.android.gms.internal.fido.zzr
+          com.google.android.gms.internal.fido.zzs
+          com.google.android.gms.internal.fido.zzv
+          com.google.android.gms.internal.fido.zzw
+          com.google.android.gms.internal.fido.zzz
+          com.google.android.gms.internal.location.zza
+          com.google.android.gms.internal.location.zzab
+          com.google.android.gms.internal.location.zzb
+          com.google.android.gms.internal.location.zzo
+          com.google.android.gms.internal.location.zzr
+          com.google.android.gms.internal.location.zzt
+          com.google.android.gms.internal.location.zzv
+          com.google.android.gms.internal.location.zzx
+          com.google.android.gms.internal.location.zzz
+          com.google.android.gms.internal.measurement.zzbu
+          com.google.android.gms.internal.measurement.zzbx
+          com.google.android.gms.internal.measurement.zzby
+          com.google.android.gms.internal.measurement.zzcu
+          com.google.android.gms.internal.measurement.zzcv
+          com.google.android.gms.internal.measurement.zzda
+          com.google.android.gms.internal.measurement.zzdb
+          com.google.android.gms.internal.play_billing.zzac
+          com.google.android.gms.internal.play_billing.zzae
+          com.google.android.gms.internal.play_billing.zzag
+          com.google.android.gms.internal.play_billing.zzai
+          com.google.android.gms.internal.play_billing.zzak
+          com.google.android.gms.internal.play_billing.zzam
+          com.google.android.gms.internal.play_billing.zzao
+          com.google.android.gms.internal.play_billing.zzar
+          com.google.android.gms.internal.play_billing.zzat
+          com.google.android.gms.internal.play_billing.zzau
+          com.google.android.gms.internal.play_billing.zzav
+          com.google.android.gms.internal.play_billing.zzba
+          com.google.android.gms.internal.play_billing.zzbc
+          com.google.android.gms.internal.play_billing.zzx
+          com.google.android.gms.internal.play_billing.zzz
+          com.google.android.gms.location.zzt
+          com.google.android.gms.location.zzw
+          com.google.android.gms.location.zzz
+          com.google.android.gms.measurement.internal.zzfi
+          com.google.android.gms.signin.internal.zae
+          com.google.android.gms.signin.internal.zaf
+          com.google.android.play.core.review.internal.zza
+          com.google.android.play.core.review.internal.zzb
+          com.google.android.play.core.review.internal.zzf
+          com.google.android.play.core.review.internal.zzh
+          LIST
+          python - <<'PY'
+          import pathlib
+          targets=['testebook.'+x for x in pathlib.Path('ipc-interfaces.txt').read_text().splitlines() if x]
+          for p in pathlib.Path('dex').glob('classes*.dex'):
+              raw=p.read_bytes()
+              n=sum((x.encode()+b'\0') in raw for x in targets)
+              if n:print(p.stem,n)
+          PY
+          python - <<'PY' > candidates.txt
+          import pathlib
+          x=['testebook.'+s for s in pathlib.Path('ipc-interfaces.txt').read_text().splitlines() if s]
+          for p in pathlib.Path('dex').glob('classes*.dex'):
+              raw=p.read_bytes()
+              if any((s.encode()+b'\0') in raw for s in x):print(p.stem)
+          PY
+          cat > patch.py <<'PY'
+          import pathlib,sys,re,json
+          target={'testebook.'+x:x for x in pathlib.Path('ipc-interfaces.txt').read_text().splitlines() if x}
+          n=sys.argv[1];changed=0;counts={}
+          for p in pathlib.Path(n).rglob('*.smali'):
+              s=p.read_text()
+              def restore(m):
+                  a=m[1]
+                  if a in target:
+                      counts[target[a]]=counts.get(target[a],0)+1
+                      return '"'+target[a]+'"'
+                  return m[0]
+              b=re.sub(r'"(testebook\.[A-Za-z0-9_.$-]+)"',restore,s)
+              if b!=s:p.write_text(b);changed+=1
+          pathlib.Path('out/'+n+'-ipc.json').write_text(json.dumps({'changed_files':changed,'restored_wire_strings':counts},indent=2))
+          print(n,changed,'files',sum(counts.values()),'wire descriptors')
+          assert changed>0
+          PY
+          while read -r n; do
+            java -Xmx3g -jar tools/baksmali.jar disassemble --api 29 -j 2 -o "$n" "dex/$n.dex"
+            python patch.py "$n"
+            java -Xmx3g -jar tools/smali.jar assemble --api 29 -j 2 -o "out/$n.dex" "$n"
+          done < candidates.txt
+          cp out/*-ipc.json "$GITHUB_WORKSPACE/evidence/"
+          python - <<'PY'
+          import pathlib,zipfile,copy,re,os
+          src=pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'input/apk/base.apk'
+          with zipfile.ZipFile(src) as a,zipfile.ZipFile('base-unsigned.apk','w') as b:
+              for f in a.infolist():
+                  n=f.filename
+                  if re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',n,re.I):continue
+                  p=pathlib.Path('out')/n
+                  b.writestr(copy.copy(f),p.read_bytes() if n.endswith('.dex') and p.is_file() else a.read(n))
+          with zipfile.ZipFile(src) as a,zipfile.ZipFile('base-unsigned.apk') as b:
+              assert all(a.read(n)==b.read(n) for n in b.namelist() if not (pathlib.Path('out')/n).is_file())
+          PY
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$bt/apksigner" ]; then sdkmanager 'build-tools;35.0.0'; fi
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias ebook -dname 'CN=Test EBook Internal Debug' -keyalg RSA -keysize 2048 -validity 30
+          for p in "$GITHUB_WORKSPACE"/input/apk/*.apk; do
+            n="$(basename "$p")"
+            if [ "$n" = base.apk ]; then p=base-unsigned.apk; fi
+            "$bt/zipalign" -P 16 -f 4 "$p" "aligned-$n"
+            "$bt/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android --out "$GITHUB_WORKSPACE/evidence/apk/$n" "aligned-$n"
+            "$bt/apksigner" verify --verbose "$GITHUB_WORKSPACE/evidence/apk/$n" >> "$GITHUB_WORKSPACE/evidence/signatures.txt"
+          done
+          cd "$GITHUB_WORKSPACE/evidence/apk"; sha256sum *.apk > ../apk-sha256.txt
+      - name: Prepare actual first-run integration test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/test-ebook.sh" <<'SH'
+          set -euo pipefail
+          pkg=testmungo.ebook
+          adb shell input keyevent 82
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt; adb logcat -d -v threadtime > evidence/logcat.txt' EXIT
+          adb install-multiple --abi arm64-v8a --no-incremental evidence/apk/base.apk evidence/apk/split_config.arm64_v8a.apk evidence/apk/split_config.ko.apk evidence/apk/split_config.xxhdpi.apk | tee evidence/install.txt
+          adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tee evidence/resolved.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          capture(){
+            n="$1"
+            adb shell pidof "$pkg" > "evidence/$n-pid.txt" || true
+            adb shell dumpsys activity activities > "evidence/$n-activity.txt"
+            adb exec-out screencap -p > "evidence/$n.png"
+            adb shell uiautomator dump /data/local/tmp/ebook.xml >/dev/null && adb pull /data/local/tmp/ebook.xml "evidence/$n.xml"
+          }
+          sleep 12;capture guide-1
+          test -s evidence/guide-1-pid.txt
+          for page in 2 3 4 5; do
+            adb shell input swipe 950 1200 130 1200 450
+            sleep 4;capture "guide-$page"
+            test -s "evidence/guide-$page-pid.txt"
+          done
+          xy="$(python - <<'PY'
+          import re,xml.etree.ElementTree as E
+          for n in E.parse('evidence/guide-5.xml').iter('node'):
+              if n.get('package')=='testmungo.ebook' and n.get('class')=='android.widget.Button' and n.get('clickable')=='true':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
+          else:
+              if 'WorkThroughActivity' in open('evidence/guide-5-activity.txt').read():print(540,2205)
+              else:raise SystemExit('Expected guide button not found')
+          PY
+          )"
+          echo "$xy" > evidence/click.txt
+          adb shell input tap $xy
+          sleep 8;capture after-button
+          test -s evidence/after-button-pid.txt
+          grep -q 'PermissionActivity' evidence/after-button-activity.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          echo EBOOK_INITIAL_GUIDE_AND_BUTTON_PASS > evidence/result.txt
+          SH
+      - name: Test eBook split set on API36 KVM with ARM64 native bridge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/test-ebook.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-mungo-ebook-ipc-evidence
+          path: evidence/
