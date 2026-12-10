@@ -1,0 +1,175 @@
+name: Verify login navigation on published integrated APK
+on:
+  push:
+    branches: [feature/kyobo-all-activities-20261211]
+    paths: [.github/workflows/kyobo-all-activity-login-qa.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-integrated-all-activities-debug
+          run-id: 48592747028
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Verify exact APK and prepare QA
+        run: |
+          (cd apk && sha256sum -c SHA256SUMS.txt)
+          mkdir -p work evidence
+          cp apk/test-mungo-integrated-all-activities-debug.apk work/trial.apk
+          sha256sum work/trial.apk > evidence/candidate-sha256.txt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare launch QA
+        run: |
+          cat > work/run.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=testmungo.store
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb logcat -c
+          capture_crashes() {
+            adb logcat -d -b crash -v threadtime > evidence/crash-all.txt
+            python -c 'import re,sys; from pathlib import Path; s=Path("evidence/crash-all.txt").read_text(); pids=set(re.findall(r"Process: testmungo\.store(?:,|:).*?PID: (\d+)",s)); print("\n".join(l for l in s.splitlines() if len(l.split())>3 and l.split()[2] in pids)) if pids else None' > evidence/crash.txt
+          }
+          trap 'adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true; capture_crashes || true; adb shell dumpsys activity activities > evidence/activity-state.txt || true' EXIT
+          adb install --no-incremental work/trial.apk | tee evidence/install.txt
+          adb shell input keyevent 82
+          adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
+          sleep 12
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb exec-out screencap -p > evidence/after-start.png
+          if ! grep -q 'DUAL_APPLICATION_CALLBACKS_RETURNED' evidence/startup-log.txt; then
+            echo DUAL_INITIALIZATION_NOT_VERIFIED | tee evidence/result.txt
+            exit 1
+          fi
+          # Preserve normal permission and onboarding path; never bypass app gates.
+          timeout 20s adb shell uiautomator dump /data/local/tmp/startup.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/startup.xml evidence/current-ui.xml >/dev/null 2>&1 || true
+          # The permission page is rendered in a WebView: its label is not exposed
+          # in the UI dump. The run-7 screenshot confirms the Continue button at
+          # (540,2220) on this fixed 1080x2400 emulator profile.
+          adb shell dumpsys activity activities > evidence/before-permission.txt
+          if grep -q 'topResumedActivity=.*testmungo.mok.android.ui.activity.permission.PermissionActivity' evidence/before-permission.txt && grep -q 'permission_web_view' evidence/current-ui.xml; then
+            adb shell wm size | tee evidence/display-size.txt
+            if grep -q '1080x2400' evidence/display-size.txt; then
+              adb shell input tap 540 2220
+              echo PERMISSION_CONTINUE_TAPPED | tee evidence/qa-interactions.txt
+              sleep 3
+            fi
+          fi
+          # Use ordinary runtime dialogs on the disposable QA device; decline optional ARS overlay.
+          # Do not set permissions with pm grant, skip onboarding or change app code.
+          for i in $(seq 1 6); do
+            timeout 20s adb shell uiautomator dump /data/local/tmp/startup.xml >/dev/null 2>&1 || true
+            adb pull /data/local/tmp/startup.xml evidence/permission-ui-$i.xml >/dev/null 2>&1 || true
+            adb exec-out screencap -p > evidence/permission-screen-$i.png
+            xy="$(python -c 'import sys,re,xml.etree.ElementTree as E; root=E.parse(sys.argv[1]); ns=list(root.iter("node")); ars=any("전화번호 이용 및 다른 앱 위에 표시" in n.get("text","") for n in ns); n=next((n for n in ns if n.get("package")=="testmungo.store" and n.get("resource-id")=="android:id/button2" and n.get("text")=="허용안함"),None) if ars else None; n=n if n is not None else next((n for n in ns if n.get("package") in ("com.google.android.permissioncontroller","com.android.permissioncontroller") and n.get("resource-id","").rsplit("/",1)[-1] in ("permission_allow_button","permission_allow_foreground_only_button")),None); b=list(map(int,re.findall(r"-?\d+",n.get("bounds","")))) if n is not None else []; print((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 else None' "evidence/permission-ui-$i.xml" 2>/dev/null || true)"
+            if [ -n "$xy" ]; then
+              adb shell input tap $xy
+              echo "ONBOARDING_DIALOG_TAPPED $i" | tee -a evidence/qa-interactions.txt
+              sleep 2
+            else
+              break
+            fi
+          done
+          sleep 15
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb shell dumpsys activity activities > evidence/activity-state.txt
+          adb exec-out screencap -p > evidence/after-normal-launch.png
+          if ! grep -q 'STORE_ACTIVITY_RESUMED testmungo.mok.android.ui.activity.main.MainActivity' evidence/startup-log.txt; then
+            echo STORE_MAIN_NOT_VERIFIED | tee evidence/result.txt
+            exit 1
+          fi
+          dump_ui() {
+            adb shell rm -f /data/local/tmp/menu.xml
+            timeout 20s adb shell uiautomator dump /data/local/tmp/menu.xml >/dev/null 2>&1 || return 1
+            adb pull /data/local/tmp/menu.xml "$1" >/dev/null 2>&1
+          }
+          tap_label() {
+            local xml="$1" label="$2"
+            local xy
+            xy="$(python -c 'import sys,re,xml.etree.ElementTree as E; ns=list(E.parse(sys.argv[1]).iter("node")); n=next((n for n in ns if n.get("package")=="testmungo.store" and (n.get("text")==sys.argv[2] or n.get("content-desc")==sys.argv[2]) and n.get("enabled")=="true"),None); b=list(map(int,re.findall(r"\d+",n.get("bounds","")))) if n is not None else []; print((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 else None' "$xml" "$label" 2>/dev/null || true)"
+            test -n "$xy" || return 1
+            adb shell input tap $xy
+          }
+          for i in $(seq 1 6); do
+            dump_ui "evidence/menu-search-$i.xml" || { sleep 2; continue; }
+            if tap_label "evidence/menu-search-$i.xml" "화면 전환"; then
+              echo FLOAT_QA_TOGGLE_TAPPED | tee -a evidence/qa-interactions.txt
+              break
+            fi
+            xy="$(python -c 'import sys,re,xml.etree.ElementTree as E; ns=list(E.parse(sys.argv[1]).iter("node")); n=next((n for n in ns if n.get("package") in ("com.google.android.permissioncontroller","com.android.permissioncontroller") and n.get("resource-id","").rsplit("/",1)[-1]=="permission_deny_button"),None); b=list(map(int,re.findall(r"\d+",n.get("bounds","")))) if n is not None else []; print((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 else None' "evidence/menu-search-$i.xml" 2>/dev/null || true)"
+            if [ -n "$xy" ]; then adb shell input tap $xy; fi
+            sleep 2
+          done
+          sleep 2
+          adb exec-out screencap -p > evidence/floating-menu.png
+          dump_ui evidence/floating-menu.xml
+          tap_label evidence/floating-menu.xml "전자책"
+          echo FLOAT_QA_EBOOK_TAPPED | tee -a evidence/qa-interactions.txt
+          sleep 8
+          adb exec-out screencap -p > evidence/after-ebook-attempt.png
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          capture_crashes
+          if ! grep -q 'EBOOK_FACTORY_CLASS_LOADED .*MainV3Activity' evidence/startup-log.txt; then
+            echo EBOOK_FACTORY_CLASS_LOAD_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          if ! grep -q 'EBOOK_FACTORY_INSTANCE_CREATED .*MainV3Activity' evidence/startup-log.txt; then
+            echo EBOOK_FACTORY_CLASS_LOADED_INSTANCE_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          if ! grep -q 'EBOOK_ACTIVITY_RESUMED .*MainV3Activity' evidence/startup-log.txt || [ -s evidence/crash.txt ]; then
+            echo EBOOK_FACTORY_INSTANCE_CREATED_ACTIVITY_LIFECYCLE_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          adb shell dumpsys activity activities > evidence/ebook-activity-state.txt
+          if ! grep -q 'topResumedActivity=.*MainV3Activity' evidence/ebook-activity-state.txt; then
+            echo EBOOK_ACTIVITY_NOT_TOP_RESUMED | tee evidence/result.txt
+            exit 1
+          fi
+          adb exec-out screencap -p > evidence/ebook-main.png
+          dump_ui evidence/ebook-main.xml
+          # Navigate via a visible login control, never enter or submit credentials.
+          if ! tap_label evidence/ebook-main.xml "로그인하기"; then
+            echo EBOOK_LOGIN_CONTROL_NOT_FOUND | tee evidence/result.txt
+            exit 1
+          fi
+          echo EBOOK_LOGIN_TAPPED | tee -a evidence/qa-interactions.txt
+          sleep 8
+          adb shell dumpsys activity activities > evidence/login-activity-state.txt
+          capture_crashes
+          adb exec-out screencap -p > evidence/login-screen.png
+          if grep -q 'topResumedActivity=.*\(LoginActivity\|EinkLoginActivity\)' evidence/login-activity-state.txt && [ ! -s evidence/crash.txt ]; then
+            echo EBOOK_LOGIN_ACTIVITY_RESUMED_PASS | tee evidence/result.txt
+          else
+            echo EBOOK_LOGIN_ACTIVITY_RUNTIME_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          SH
+      - name: Run Android 36 emulator compatibility test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: timeout 300s bash work/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integrated-all-activity-login-evidence
+          path: evidence
