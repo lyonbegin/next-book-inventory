@@ -17,9 +17,13 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
           mkdir -p evidence
-          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | head -1)"
+          test -x "$sdkmanager_path"
+          if [ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/d8" ]; then
+            "$sdkmanager_path" 'platforms;android-36' 'build-tools;35.0.0'
+          fi
           if [ ! -d "${ANDROID_NDK_LATEST_HOME:-/nonexistent}/toolchains/llvm" ]; then
-            sdkmanager 'ndk;27.2.12479018'
+            "$sdkmanager_path" 'ndk;27.2.12479018'
             echo "NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           else
             echo "NDK=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
@@ -108,7 +112,7 @@ jobs:
           printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  tools/smali.jar' | sha256sum -c -
           java -jar tools/baksmali.jar disassemble --api 29 -o before old-dex/classes.dex
           python - <<'PY'
-          import pathlib,re,json,os
+          import pathlib,re,json,os,subprocess
           old=pathlib.Path('before'); new=pathlib.Path('after')
           mapping={}
           for f in sorted(old.rglob('*.smali')):
@@ -126,7 +130,16 @@ jobs:
               assert c not in definitions
               definitions[c]=set(re.findall(r'^\.method\s+.*?([^\s]+\([^\s]*\)[^\s]+)\s*$',s,re.M))
               assert 'namespace/demo/' not in s and 'namespace.demo.' not in s and '"probe_original"' not in s
-          missing=[];types=0;members=0
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'],'platforms','android-36','android.jar')
+          framework=subprocess.check_output(['javap','-s','-public','-classpath',str(sdk),'android.app.Activity','android.content.ContextWrapper','android.content.Context'],text=True)
+          inherited=set()
+          previous=''
+          for line in framework.splitlines():
+              if 'descriptor:' in line and '(' in line:
+                  m=re.search(r'([\w$]+)\(',previous)
+                  if m:inherited.add(m[1]+line.split('descriptor:',1)[1].strip())
+              previous=line
+          missing=[];external_inherited=[];types=0;members=0
           for f in new.rglob('*.smali'):
               s=f.read_text()
               for c in re.findall(r'Lnamespace/relocated/[^;\s]+;',s):
@@ -134,8 +147,10 @@ jobs:
                   if c not in definitions:missing.append(c)
               for c,m in re.findall(r'(Lnamespace/relocated/[^;\s]+;)->([^\s,{}]+\([^\s)]*\)[^\s,{}]+)',s):
                   members+=1
-                  if m not in definitions[c]:missing.append(c+'->'+m)
-          report={'classes':len(mapping),'mapping':mapping,'type_references':types,'method_references':members,'missing':missing}
+                  if m not in definitions[c]:
+                      if c in ('Lnamespace/relocated/MainActivity;','Lnamespace/relocated/DetailActivity;') and m in inherited:external_inherited.append(c+'->'+m)
+                      else:missing.append(c+'->'+m)
+          report={'classes':len(mapping),'mapping':mapping,'type_references':types,'method_references':members,'missing':missing,'inherited_framework_methods':external_inherited}
           pathlib.Path(os.environ['GITHUB_WORKSPACE'],'evidence','static.json').write_text(json.dumps(report,indent=2))
           print(json.dumps(report,indent=2));assert not missing
           PY
