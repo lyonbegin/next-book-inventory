@@ -11,6 +11,9 @@ public final class ModuleLoader extends DexClassLoader {
     }
     @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
             throws ClassNotFoundException {
+        if ("kr.reader.unified.StartupTrialBridge".equals(name)) {
+            return Class.forName(name,false,ModuleLoader.class.getClassLoader());
+        }
         Class<?> type = findLoadedClass(name);
         if (type == null) {
             try { type = Class.forName(name, false, Object.class.getClassLoader()); }
@@ -22,3 +25,4 @@ public final class ModuleLoader extends DexClassLoader {
     @Override public URL getResource(String name) { return findResource(name); }
     @Override public Enumeration<URL> getResources(String name) { return findResources(name); }
 }
+

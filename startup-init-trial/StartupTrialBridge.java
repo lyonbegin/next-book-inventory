@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.app.Instrumentation;
 import android.content.ContentProvider;
+import android.content.Context;
 import android.content.pm.ProviderInfo;
 import android.util.Log;
 
@@ -12,10 +13,24 @@ import android.util.Log;
 public final class StartupTrialBridge {
     private static final String TAG = "DUAL_INIT_TRIAL";
     private static boolean complete;
+    private static int hostTheme;
     private static ModuleFiles files;
     private static ModuleResources resources;
     private static Application ebook;
     private StartupTrialBridge() {}
+    public static Context wrapEbookActivityContext(Context base) {
+        requireEbookActivityLoader();
+        ModuleContext context=new ModuleContext(base,files,resources,resources.defaultThemeId);
+        context.bindApplication(ebook);
+        Log.i(TAG,"EBOOK_ACTIVITY_CONTEXT_READY loader="+context.getClassLoader().getClass().getName()+" app="+context.getApplicationContext().getClass().getName());
+        return context;
+    }
+    public static int mapEbookActivityTheme(int requested) {
+        requireEbookActivityLoader();
+        int result=(requested==0||requested==hostTheme)?resources.defaultThemeId:requested;
+        Log.i(TAG,"EBOOK_ACTIVITY_THEME requested=0x"+Integer.toHexString(requested)+" effective=0x"+Integer.toHexString(result));
+        return result;
+    }
     static ClassLoader requireEbookActivityLoader() {
         if (!complete||files==null||ebook==null) throw new IllegalStateException("eBook initialization not complete");
         return files.loader;
@@ -24,6 +39,7 @@ public final class StartupTrialBridge {
         if (complete) return;
         String stage = "stage";
         Log.i(TAG, "STORE_ONCREATE_RETURN");
+        hostTheme=host.getApplicationInfo().theme;
         try {
             if (!host.getPackageName().equals(Application.getProcessName()))
                 throw new IllegalStateException("Unexpected host process");

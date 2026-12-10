@@ -30,6 +30,13 @@ public final class ModuleContext extends ContextWrapper {
     @Override public ClassLoader getClassLoader(){return module.loader;}
     @Override public Resources.Theme getTheme(){return theme;}
     @Override public void setTheme(int id){theme.applyStyle(id,true);}
+    @Override public Context createConfigurationContext(Configuration override) {
+        ModuleContext adjusted=new ModuleContext(super.createConfigurationContext(override),module,resources,0);
+        if(application!=null)adjusted.bindApplication(application);
+        adjusted.theme.setTo(theme);
+        android.util.Log.i("DUAL_INIT_TRIAL","EBOOK_CONFIGURATION_CONTEXT_PRESERVED");
+        return adjusted;
+    }
     @Override public Object getSystemService(String name) {
         if(LAYOUT_INFLATER_SERVICE.equals(name)) {
             if(inflater==null)inflater=((LayoutInflater)super.getSystemService(name)).cloneInContext(this);
@@ -98,3 +105,4 @@ public final class ModuleContext extends ContextWrapper {
     @Override public SharedPreferences getSharedPreferences(String name,int mode){return super.getSharedPreferences(preference(name),mode);}
     @Override public boolean deleteSharedPreferences(String name){return super.deleteSharedPreferences(preference(name));}
 }
+

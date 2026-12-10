@@ -13,6 +13,7 @@ import java.io.IOException;
  * The running app identity and package manager remain unchanged. */
 public final class ModuleResources implements AutoCloseable {
     public final Resources resources;
+    public final int defaultThemeId;
     public ModuleResources(Context host,ModuleFiles module) throws IOException {
         if (module.apks.size()!=1) throw new IOException("Expected one complete input APK");
         File apk=module.apks.get(0);
@@ -20,6 +21,7 @@ public final class ModuleResources implements AutoCloseable {
         PackageInfo archived=pm.getPackageArchiveInfo(apk.getAbsolutePath(),0);
         if(archived==null||archived.applicationInfo==null) throw new IOException("Archive metadata unavailable");
         ApplicationInfo info=new ApplicationInfo(archived.applicationInfo);
+        defaultThemeId=info.theme;
         info.sourceDir=apk.getAbsolutePath();
         info.publicSourceDir=apk.getAbsolutePath();
         try {
@@ -33,3 +35,4 @@ public final class ModuleResources implements AutoCloseable {
     }
     @Override public void close() {}
 }
+
