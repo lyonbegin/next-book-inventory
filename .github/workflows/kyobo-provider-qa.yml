@@ -1,0 +1,71 @@
+name: Verify provider startup on exact published APK
+on:
+  push:
+    branches: [feature/kyobo-runtime-components-20261211]
+    paths: [.github/workflows/kyobo-provider-qa.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  provider-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-integrated-runtime-components-debug
+          run-id: 48597804445
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Verify published artifact
+        run: |
+          mkdir -p evidence
+          (cd apk && sha256sum -c SHA256SUMS.txt)
+          echo 'c2b91338fa8a955967c6c78e9e5ac639b722da6b40ba02d3cbcc4b2843b1e15f  apk/test-mungo-integrated-runtime-components-debug.apk' | sha256sum -c - | tee evidence/apk-verification.txt
+      - name: Prepare and boot Android emulator without instrumentation downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64' > evidence/sdkmanager.txt 2>&1
+          echo no | avdmanager create avd --force -n provider_qa -k 'system-images;android-36;google_apis;x86_64' -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd provider_qa -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -cores 2 -memory 4096 > evidence/emulator.txt 2>&1 &
+          timeout 360 adb wait-for-device
+          for i in $(seq 1 150); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Verify all four providers through framework startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=testmungo.store
+          trap 'adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true; adb logcat -d -b crash > evidence/crash.txt || true; adb shell dumpsys activity activities > evidence/activity-state.txt || true; adb shell dumpsys package "$pkg" > evidence/package-state.txt || true' EXIT
+          adb shell input keyevent 82
+          adb logcat -c
+          adb install --no-incremental apk/test-mungo-integrated-runtime-components-debug.apk | tee evidence/install.txt
+          adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
+          sleep 15
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb exec-out screencap -p > evidence/startup.png
+          python - <<'PYTHON'
+          from pathlib import Path
+          s=Path('evidence/startup-log.txt').read_text()
+          names=['androidx.core.content.FileProvider','androidx.startup.InitializationProvider','com.google.firebase.provider.FirebaseInitProvider','com.squareup.picasso.PicassoProvider']
+          checks={n:('EBOOK_PROVIDER_FACTORY '+n in s) for n in names}
+          checks['provider_contexts']=s.count('EBOOK_PROVIDER_CONTEXT_READY')>=4
+          checks['dual_application_callbacks']='DUAL_APPLICATION_CALLBACKS_RETURNED' in s
+          checks['no_fatal_exception']='FATAL EXCEPTION' not in s
+          p=Path('evidence/result.txt')
+          p.write_text('\n'.join(f'{k}: {v}' for k,v in checks.items())+'\n')
+          print(p.read_text())
+          assert all(checks.values())
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-apk-provider-startup-evidence
+          path: evidence
