@@ -1,0 +1,187 @@
+name: eBook original trial baseline
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-ebook-trial-original.yml]
+  workflow_dispatch:
+concurrency:
+  group: ebook-trial-original
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p original single split evidence
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: TestMungo_EBook_ARM64_single_APK
+          run-id: 48496489198
+          github-token: ${{ github.token }}
+          path: single
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-ebook-ipc-evidence
+          run-id: 48493298171
+          github-token: ${{ github.token }}
+          path: split
+      - name: Verify exact inputs
+        run: |
+          set -euo pipefail
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  '"$RUNNER_TEMP/kyobo-originals/splits.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/kyobo-originals/splits.zip" -d original
+          echo '7fa01c59a71b146586f6b8ca808527fa33b5152821bcd20ca3d9b9aaf85f6d4f  single/TestMungo_EBook_ARM64.apk' | sha256sum -c -
+      - name: Prepare UI and log diagnostics
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/trial.py" <<'PY'
+          import pathlib, subprocess, time, re, xml.etree.ElementTree as ET, hashlib, json
+          P=pathlib.Path
+          def adb(*a, timeout=45, check=False):
+              return subprocess.run(['adb',*a],capture_output=True,timeout=timeout,check=check)
+          def out(*a,**kw):
+              r=adb(*a,**kw);return (r.stdout+r.stderr).decode('utf-8','replace')
+          def tap(x,y):
+              return out('shell','input','tap',str(x),str(y))
+          def capture(d,n,pkg):
+              (d/(n+'.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
+              act=out('shell','dumpsys','activity','activities')
+              (d/(n+'-activity.txt')).write_text(act)
+              (d/(n+'-pid.txt')).write_text(out('shell','pidof',pkg))
+              try:
+                  out('shell','uiautomator','dump','/data/local/tmp/trial.xml',timeout=25)
+                  xml=adb('exec-out','cat','/data/local/tmp/trial.xml').stdout
+                  (d/(n+'.xml')).write_bytes(xml)
+                  root=ET.fromstring(xml)
+                  nodes=list(root.iter('node'))
+              except Exception as exc:
+                  print('DUMP_ERROR',n,str(exc),flush=True);nodes=[]
+              top=next((l.strip() for l in act.splitlines() if 'topResumedActivity' in l),'')
+              labels=[(x.get('text') or x.get('content-desc') or '').strip() for x in nodes]
+              labels=[x for x in labels if x]
+              print(d.name,n,top,'LABELS',labels[:50],flush=True)
+              return nodes,top
+          def pick(nodes,patterns,scope=None):
+              for n in nodes:
+                  label=re.sub(r'\s+','',(n.get('text') or n.get('content-desc') or '')).lower()
+                  if scope and n.get('package')!=scope:continue
+                  if any(re.search(p,label) for p in patterns):
+                      coords=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+                      if len(coords)==4:
+                          x,y,X,Y=coords
+                          if X>x and Y>y:return ((x+X)//2,(y+Y)//2,label)
+              return None
+          def sanitized_log(d,n,pkg):
+              raw=out('logcat','-d','-v','threadtime',timeout=90)
+              pid=out('shell','pidof',pkg).strip()
+              selected=[]
+              for l in raw.splitlines():
+                  if pkg in l or (pid and re.search(r'\s'+re.escape(pid.split()[0])+r'\s',l)) or re.search(r'FATAL EXCEPTION|AndroidRuntime|chromium|WebView|ActivityTaskManager|SSLHandshake|UnknownHost|CertPath|ERR_|SecurityException|ActivityNotFoundException',l,re.I):
+                      l=re.sub(r'(https?://[^\s?"\x27]+)\?[^\s"\x27]+',r'\1?<redacted>',l)
+                      l=re.sub(r'(?i)(authorization|cookie|access_token|refresh_token|api[_-]?key|password|bearer)(\s*[:=]\s*|\s+)[^\s,;]+',r'\1\2<redacted>',l)
+                      selected.append(l)
+              (d/(n+'-logcat.txt')).write_text('\n'.join(selected))
+              (d/(n+'-crash.txt')).write_text(out('logcat','-d','-b','crash','-v','threadtime'))
+          def run(name,pkg,files):
+              d=P('evidence')/name;d.mkdir(parents=True,exist_ok=True)
+              result={'case':name,'package':pkg}
+              try:
+                  out('uninstall',pkg)
+                  out('logcat','-c')
+                  args=['install','--no-incremental'] if len(files)==1 else ['install-multiple','--no-incremental','--abi','arm64-v8a']
+                  inst=out(*args,*map(str,files),timeout=180)
+                  (d/'install.txt').write_text(inst);print(name,'INSTALL',inst,flush=True)
+                  if 'Success' not in inst:raise RuntimeError('install failed')
+                  (d/'package-paths.txt').write_text(out('shell','pm','path',pkg))
+                  out('shell','input','keyevent','82')
+                  out('shell','monkey','-p',pkg,'-c','android.intent.category.LAUNCHER','1')
+                  time.sleep(20)
+                  nodes,top=capture(d,'start',pkg)
+                  # Normal onboarding gestures; overswipes at final page are harmless.
+                  if 'WorkThroughActivity' in top:
+                      for i in range(7):
+                          out('shell','input','swipe','950','1200','130','1200','450')
+                          time.sleep(2)
+                      nodes,top=capture(d,'guide-end',pkg)
+                      button=pick(nodes,[r'^시작하기$',r'^getstarted$',r'^start$'],pkg)
+                      tap(*(button[:2] if button else (540,2205)))
+                      time.sleep(7)
+                  for i in range(14):
+                      nodes,top=capture(d,f'nav-{i:02d}',pkg)
+                      trial=pick(nodes,[r'무료(?:ebook|전자책)?체험(?:하기)?',r'freetrial'],pkg)
+                      if trial:
+                          result['trial_found']=True;result['trial_label']=trial[2]
+                          result['before_activity']=top; result['trial_coords']=trial[:2]
+                          sanitized_log(d,'before-trial',pkg)
+                          out('logcat','-c')
+                          tap(*trial[:2])
+                          for wait in [3,8,15]:
+                              time.sleep(wait)
+                              _,t=capture(d,f'trial-after-{wait}',pkg)
+                              result[f'after_{wait}_activity']=t
+                          sanitized_log(d,'after-trial',pkg)
+                          result['trial_clicked']=True
+                          break
+                      # Only ordinary onboarding/permission dialogs; do not enroll, sign in or purchase.
+                      if any('업데이트' in (n.get('text') or '') for n in nodes):
+                          b=pick(nodes,[r'^취소$',r'^cancel$'],pkg)
+                      elif 'PermissionActivity' in top:
+                          b=pick(nodes,[r'^계속하기$',r'^확인$',r'^continue$',r'^ok$'],pkg)
+                      else:
+                          b=pick(nodes,[r'^허용$',r'^allow$',r'^whileusingtheapp$',r'^앱사용중에만허용$',r'^이번만허용$',r'^onlythistime$',r'^notnow$',r'^나중에$',r'^닫기$',r'^건너뛰기$',r'^skip$'])
+                          if not b and i<7:
+                              b=pick(nodes,[r'^내서재$',r'^서재$',r'^책장$',r'^bookshelf$',r'^library$'],pkg)
+                      if b:
+                          tap(*b[:2]);time.sleep(4)
+                      else:
+                          time.sleep(4)
+                  else: result['trial_found']=False
+                  sanitized_log(d,'final',pkg)
+              except Exception as exc:
+                  result['error']=str(exc)
+                  print(name,'ERROR',repr(exc),flush=True)
+                  try:sanitized_log(d,'error',pkg)
+                  except Exception:pass
+              finally:
+                  (d/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+                  (d/'uninstall.txt').write_text(out('uninstall',pkg,timeout=120))
+              return result
+          results=[]
+          for name,pkg,files in [
+              ('original','com.kyobo.ebook.common.b2c',list(sorted(P('original').glob('*.apk'))))
+          ]:
+              results.append(run(name,pkg,files))
+          P('evidence/summary.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+          print(json.dumps(results,ensure_ascii=False),flush=True)
+          PY
+      - name: Compare actual original, single and split eBook via UI and ADB
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: python "$RUNNER_TEMP/trial.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-trial-original-evidence
+          path: evidence/
