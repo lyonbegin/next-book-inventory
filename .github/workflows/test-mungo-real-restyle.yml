@@ -95,6 +95,12 @@ jobs:
           m.set('package','testmungo.store')
           for e in m.iter():
               for k,v in list(e.attrib.items()):
+                  if e.tag=='meta-data':
+                      if k==A+'name' and ':' in v:
+                          prefix,_,suffix=v.partition(':')
+                          if suffix in dotmap:e.set(k,prefix+':'+dotmap[suffix]);continue
+                      if k==A+'value' and v in dotmap:
+                          e.set(k,dotmap[v]);continue
                   if k in [A+'name',A+'targetActivity',A+'backupAgent',A+'appComponentFactory',A+'manageSpaceActivity']:
                       full=old+v if v.startswith('.') else (old+'.'+v if '.' not in v else v)
                       if full in dotmap:e.set(k,dotmap[full]);continue
