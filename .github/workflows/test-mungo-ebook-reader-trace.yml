@@ -1,0 +1,74 @@
+name: eBook Reader initialization diagnostic
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-ebook-reader-trace.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ebook-reader-trace.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-shelf-trace-debug-apk
+          run-id: 48527396051
+          github-token: ${{ github.token }}
+          path: single
+      - name: Incremental classes6 build and payload verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostic evidence
+          src=single/TestMungo_EBook_ARM64_ShelfTrace.apk
+          echo '3cbb09742422a9ba1f4a449fc6ece5212967349f38f5a29ddff5c7c6e0334ad7  single/TestMungo_EBook_ARM64_ShelfTrace.apk' | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o smali.jar
+          unzip -p "$src" classes6.dex > classes6.dex
+          java -Xmx3g -jar baksmali.jar disassemble --api 29 -j 2 -o smali classes6.dex
+          python tools/ebook-reader-trace.py smali evidence/instrumentation.json
+          java -Xmx3g -jar smali.jar assemble --api 29 -j 2 -o classes6-new.dex smali
+          python - <<'PY'
+          import pathlib,zipfile,copy,re,struct,json
+          new=pathlib.Path('classes6-new.dex').read_bytes()
+          old=pathlib.Path('classes6.dex').read_bytes()
+          n=lambda x:struct.unpack_from('<I',x,88)[0]
+          assert n(new)<=65535
+          src='single/TestMungo_EBook_ARM64_ShelfTrace.apk'
+          sig=lambda name: re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',name,re.I)
+          with zipfile.ZipFile(src) as a,zipfile.ZipFile('unsigned.apk','w') as b:
+              for f in a.infolist():
+                  if sig(f.filename):continue
+                  b.writestr(copy.copy(f),new if f.filename=='classes6.dex' else a.read(f))
+          with zipfile.ZipFile(src) as a,zipfile.ZipFile('unsigned.apk') as b:
+              assert set(k for k in a.namelist() if not sig(k))==set(b.namelist())
+              changed=[k for k in b.namelist() if a.read(k)!=b.read(k)]
+              assert changed==['classes6.dex'],changed
+          pathlib.Path('evidence/dex-check.json').write_text(json.dumps({'changed_payload':changed,'old_method_refs':n(old),'new_method_refs':n(new)},indent=2))
+          PY
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$bt/apksigner" ]; then sdkmanager 'build-tools;35.0.0'; fi
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias ebook -dname 'CN=Test EBook ReaderTrace Debug' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          "$bt/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android --out diagnostic/TestMungo_EBook_ARM64_ReaderTrace.apk aligned.apk
+          "$bt/apksigner" verify --verbose diagnostic/TestMungo_EBook_ARM64_ReaderTrace.apk > evidence/signature.txt
+          sha256sum diagnostic/*.apk > evidence/apk-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ebook-reader-trace-debug-apk
+          path: diagnostic/TestMungo_EBook_ARM64_ReaderTrace.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-reader-trace-build-evidence
+          path: evidence
