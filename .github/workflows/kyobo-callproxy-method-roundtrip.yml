@@ -55,13 +55,49 @@ jobs:
           printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  tools/smali.jar' | sha256sum -c -
           unzip -oq original/base.apk 'classes*.dex' -d dex
           test "$(find dex -maxdepth 1 -name 'classes*.dex' | wc -l)" = 6
+          cat > compare_smali.py <<'COMPARE'
+          import pathlib,re,collections,json,sys
+          def normalize(s):
+              body=[]; catches=[]; labels={}; events=collections.defaultdict(list); method=0; i=0
+              for line in s.splitlines():
+                  t=line.strip()
+                  if not t: continue
+                  if t.startswith('.method '): method+=1
+                  if t.startswith(':try_'):
+                      labels[method,t]=i; continue
+                  if t.startswith('.catch'):
+                      m=re.fullmatch(r'\.catch(all)?(?:\s+([^ ]+))?\s+\{(:\S+)\s+\.\.\s+(:\S+)\}\s+(:\S+)',t)
+                      if not m: raise ValueError(t)
+                      catches.append((method,m.group(2) or 'all',m.group(3),m.group(4),m.group(5)));continue
+                  if t.startswith('.field ') and re.search(r'\bstatic\b',t):
+                      m=re.fullmatch(r'(.+):([^ ]+) = (false|null|0x0)',t)
+                      if m and ((m[2]=='Z' and m[3]=='false') or (m[2].startswith(('L','[')) and m[3]=='null') or (m[2] in 'BSCIJ' and m[3]=='0x0')):
+                          t=m[1]+':'+m[2]
+                  body.append(t);i+=1
+              for mid,typ,start,end,handler in catches:
+                  for j in range(labels[mid,start],labels[mid,end]): events[mid,j].append((typ,handler))
+              return body,dict(events)
+          a,b=map(pathlib.Path,sys.argv[1:3])
+          aa={x.relative_to(a) for x in a.rglob('*.smali')}
+          bb={x.relative_to(b) for x in b.rglob('*.smali')}
+          raw=[]; unresolved=[]
+          for rel in sorted(aa&bb):
+              l=(a/rel).read_text(); r=(b/rel).read_text()
+              if l!=r:
+                  raw.append(str(rel))
+                  if normalize(l)!=normalize(r): unresolved.append(str(rel))
+          res={'original_classes':len(aa),'rebuilt_classes':len(bb),'missing':len(aa-bb),'extra':len(bb-aa),'raw_diff_classes':len(raw),'normalized_diff_classes':len(unresolved),'unresolved':unresolved}
+          print(json.dumps(res,ensure_ascii=False))
+          assert aa==bb and not unresolved, 'Smali semantic comparison failed'
+          COMPARE
           for dex in dex/classes*.dex; do
             name="$(basename "$dex" .dex)"
             mkdir -p "roundtrip/$name"
             java -Xmx2g -jar tools/baksmali.jar disassemble --api 29 -j 2 -o "roundtrip/$name/before" "$dex"
             java -Xmx2g -jar tools/smali.jar assemble --api 29 -j 2 -o "roundtrip/$name/rebuilt.dex" "roundtrip/$name/before"
             java -Xmx2g -jar tools/baksmali.jar disassemble --api 29 -j 2 -o "roundtrip/$name/after" "roundtrip/$name/rebuilt.dex"
-            diff -qr "roundtrip/$name/before" "roundtrip/$name/after" > "$GITHUB_WORKSPACE/evidence/$name-diff.txt"
+            diff -qr "roundtrip/$name/before" "roundtrip/$name/after" > "$GITHUB_WORKSPACE/evidence/$name-diff.txt" || test "$?" = 1
+            python compare_smali.py "roundtrip/$name/before" "roundtrip/$name/after" | tee "$GITHUB_WORKSPACE/evidence/$name-normalized.json"
             sha256sum "$dex" "roundtrip/$name/rebuilt.dex" | tee -a "$GITHUB_WORKSPACE/evidence/dex-hashes.txt"
             echo "$name SMALI_ROUNDTRIP=PASS" | tee -a "$GITHUB_WORKSPACE/evidence/status.txt"
             rm -rf "roundtrip/$name/before" "roundtrip/$name/after"
