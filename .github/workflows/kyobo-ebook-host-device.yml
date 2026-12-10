@@ -70,6 +70,7 @@ jobs:
           done
           python ebook-host-trial/generate_registry.py work/store.apk ebook-host-trial evidence/store-components.json
           python ebook-host-trial/patch_store_runtime.py work/store-smali evidence/store-components.json evidence/store-runtime-patch.json
+          python ebook-host-trial/split_patched_dex.py work/store-smali evidence/store-runtime-patch.json
           for d in work/store-smali/*; do
             n="$(basename "$d")"
             java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o "work/store-rebuilt/$n.dex" "$d"
