@@ -1,7 +1,7 @@
-name: Floating switch launch-attempt trial
+name: Module Activity factory compatibility trial
 on:
   push:
-    branches: [feature/kyobo-floating-launch-attempt-20261210]
+    branches: [feature/kyobo-activity-factory-20261211]
     paths: [.github/workflows/kyobo-dual-application-trial.yml, startup-init-trial/**]
 permissions:
   contents: read
@@ -157,10 +157,39 @@ jobs:
           sleep 8
           adb exec-out screencap -p > evidence/after-ebook-attempt.png
           adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
-          if grep -q 'FLOAT_START_ACTIVITY_BEGIN .*MainV3Activity' evidence/startup-log.txt; then
-            echo FLOAT_EBOOK_ACTIVITY_CALL_ATTEMPT_VERIFIED | tee evidence/result.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          if ! grep -q 'EBOOK_FACTORY_CLASS_LOADED .*MainV3Activity' evidence/startup-log.txt; then
+            echo EBOOK_FACTORY_CLASS_LOAD_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          if ! grep -q 'EBOOK_FACTORY_INSTANCE_CREATED .*MainV3Activity' evidence/startup-log.txt; then
+            echo EBOOK_FACTORY_CLASS_LOADED_INSTANCE_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          if ! grep -q 'EBOOK_ACTIVITY_RESUMED .*MainV3Activity' evidence/startup-log.txt || [ -s evidence/crash.txt ]; then
+            echo EBOOK_FACTORY_INSTANCE_CREATED_ACTIVITY_LIFECYCLE_FAILED | tee evidence/result.txt
+            exit 1
+          fi
+          adb shell dumpsys activity activities > evidence/ebook-activity-state.txt
+          if ! grep -q 'topResumedActivity=.*MainV3Activity' evidence/ebook-activity-state.txt; then
+            echo EBOOK_ACTIVITY_NOT_TOP_RESUMED | tee evidence/result.txt
+            exit 1
+          fi
+          dump_ui evidence/ebook-main.xml
+          adb exec-out screencap -p > evidence/ebook-main.png
+          tap_label evidence/ebook-main.xml "화면 전환"
+          sleep 2
+          dump_ui evidence/ebook-menu.xml
+          tap_label evidence/ebook-menu.xml "스토어"
+          sleep 8
+          adb shell dumpsys activity activities > evidence/returned-store-state.txt
+          adb exec-out screencap -p > evidence/returned-store.png
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          if grep -q 'FLOAT_START_ACTIVITY_BEGIN .*testmungo.mok.android.ui.activity.main.MainActivity' evidence/startup-log.txt && grep -q 'topResumedActivity=.*testmungo.mok.android.ui.activity.main.MainActivity' evidence/returned-store-state.txt && [ ! -s evidence/crash.txt ]; then
+            echo DUAL_ACTIVITY_ROUND_TRIP_VERIFIED | tee evidence/result.txt
           else
-            echo FLOAT_EBOOK_ACTIVITY_CALL_NOT_VERIFIED | tee evidence/result.txt
+            echo EBOOK_RESUMED_RETURN_SWITCH_FAILED | tee evidence/result.txt
             exit 1
           fi
           SH
@@ -179,6 +208,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: floating-activity-call-evidence
+          name: module-activity-factory-evidence
           path: evidence
+
 

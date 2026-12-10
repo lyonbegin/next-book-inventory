@@ -16,6 +16,10 @@ public final class StartupTrialBridge {
     private static ModuleResources resources;
     private static Application ebook;
     private StartupTrialBridge() {}
+    static ClassLoader requireEbookActivityLoader() {
+        if (!complete||files==null||ebook==null) throw new IllegalStateException("eBook initialization not complete");
+        return files.loader;
+    }
     public static synchronized void afterStoreOnCreate(Application host) {
         if (complete) return;
         String stage = "stage";
@@ -54,10 +58,14 @@ public final class StartupTrialBridge {
             inst.callApplicationOnCreate(ebook);
             Log.i(TAG,"EBOOK_ONCREATE_RETURN");
             host.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
-                public void onActivityCreated(Activity a, Bundle b) { Log.i(TAG,"STORE_ACTIVITY_CREATED "+a.getClass().getName()); }
+                public void onActivityCreated(Activity a, Bundle b) {
+                    boolean module=FloatingSwitchMenu.EBOOK.equals(a.getClass().getName());
+                    Log.i(TAG,(module?"EBOOK_ACTIVITY_CREATED ":"STORE_ACTIVITY_CREATED ")+a.getClass().getName());
+                    if(module) Log.i(TAG,"EBOOK_ACTIVITY_CONTEXT_OBSERVED loader="+a.getClassLoader().getClass().getName()+" app="+a.getApplication().getClass().getName());
+                }
                 public void onActivityStarted(Activity a) {}
                 public void onActivityResumed(Activity a) {
-                    Log.i(TAG,"STORE_ACTIVITY_RESUMED "+a.getClass().getName());
+                    Log.i(TAG,(FloatingSwitchMenu.EBOOK.equals(a.getClass().getName())?"EBOOK_ACTIVITY_RESUMED ":"STORE_ACTIVITY_RESUMED ")+a.getClass().getName());
                     if(FloatingSwitchMenu.STORE.equals(a.getClass().getName())||FloatingSwitchMenu.EBOOK.equals(a.getClass().getName())) {
                         a.getWindow().getDecorView().post(()->{if(!a.isFinishing())FloatingSwitchMenu.attach(a);});
                     }
@@ -75,4 +83,5 @@ public final class StartupTrialBridge {
         }
     }
 }
+
 

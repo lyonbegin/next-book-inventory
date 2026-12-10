@@ -149,6 +149,33 @@ def register_launch_target(manifest):
     return result, {'name':name,'exported':False,'routing':'manifest registration and real launch only'}
 
 
+def set_activity_factory(manifest):
+    c,ss,dd,rm,nn=parse(manifest)
+    old='testmungo.androidx.core.app.CoreComponentFactory'
+    new='kr.reader.unified.ModuleActivityFactory'
+    pos=next(i for i,t,tag,a in nn if tag=='application' and t==0x102 and a.get('appComponentFactory')==old)
+    if new not in ss:
+        ss.append(new);raw=new.encode('utf-16le')
+        dd.append(struct.pack('<H',len(raw)//2)+raw+b'\0\0')
+    ni=ss.index(new)
+    x=bytearray(c[pos][1]);st,stride,count=struct.unpack_from('<HHH',x,24)
+    found=0
+    for j in range(count):
+        off=16+st+j*stride
+        if ss[U32(x,off+4)]=='appComponentFactory':
+            assert x[off+15]==3 and ss[U32(x,off+16)]==old
+            struct.pack_into('<I',x,off+8,ni)
+            struct.pack_into('<I',x,off+16,ni)
+            found+=1
+    assert found==1
+    body=b''.join(make_pool(dd) if t==1 else bytes(x) if i==pos else z for i,(t,z) in enumerate(c))
+    result=struct.pack('<HHI',3,8,len(body)+8)+body
+    _,_,_,_,out=parse(result)
+    expected=[(t,tag,dict(a,appComponentFactory=new) if t==0x102 and tag=='application' else a) for _,t,tag,a in nn]
+    assert [(t,tag,a) for _,t,tag,a in out]==expected
+    return result,{'old':old,'new':new,'other_manifest_nodes_unchanged':True}
+
+
 import argparse,copy,hashlib,json,pathlib,re,zipfile
 p=argparse.ArgumentParser();p.add_argument('--store',type=pathlib.Path,required=True);p.add_argument('--ebook',type=pathlib.Path,required=True);p.add_argument('--patched',type=pathlib.Path,required=True);p.add_argument('--dex-name',required=True);p.add_argument('--bridge',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--report',type=pathlib.Path,required=True);a=p.parse_args()
 def signature(n):return re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',n,re.I)
@@ -158,6 +185,7 @@ with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out,'w',compression=zipfi
  with zipfile.ZipFile(a.ebook) as eb:
   manifest_bytes,discovery=patch(src.read('AndroidManifest.xml'),eb.read('AndroidManifest.xml'))
   manifest_bytes,launch_target=register_launch_target(manifest_bytes)
+  manifest_bytes,factory=set_activity_factory(manifest_bytes)
  for item in src.infolist():
   n=item.filename
   if signature(n):continue
@@ -176,5 +204,6 @@ with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out) as out:
  unchanged=[n for n in src.namelist() if not signature(n) and n not in (a.dex_name,'AndroidManifest.xml')]
  assert all(src.read(n)==out.read(n) for n in unchanged)
  assert out.testzip() is None
- a.report.write_text(json.dumps({'unchanged_entries':len(unchanged),'resources_identical':src.read('resources.arsc')==out.read('resources.arsc'),'modified_entries':[a.dex_name,'AndroidManifest.xml'],'manifest_discovery':discovery,'launch_target':launch_target,'added_entries':['classes3.dex','assets/modules/ebook/base.apk','assets/modules/ebook/parts.tsv']+added_native,'native_machine_code_unchanged':True},indent=2))
+ a.report.write_text(json.dumps({'unchanged_entries':len(unchanged),'resources_identical':src.read('resources.arsc')==out.read('resources.arsc'),'modified_entries':[a.dex_name,'AndroidManifest.xml'],'manifest_discovery':discovery,'launch_target':launch_target,'component_factory':factory,'added_entries':['classes3.dex','assets/modules/ebook/base.apk','assets/modules/ebook/parts.tsv']+added_native,'native_machine_code_unchanged':True},indent=2))
+
 
