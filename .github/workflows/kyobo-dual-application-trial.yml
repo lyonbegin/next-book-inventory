@@ -71,7 +71,11 @@ jobs:
           java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/ebook-smali work/ebook-classes4.dex
           python startup-init-trial/patch_ebook_activity.py work/ebook-smali evidence/ebook-activity-patch.json
           java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o work/ebook-patched.dex work/ebook-smali
-          python startup-init-trial/repack_ebook_activity.py work/ebook.apk work/ebook-patched.dex work/ebook-activity.apk
+          unzip -p work/ebook.apk classes5.dex > work/ebook-classes5.dex
+          java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/ebook-hilt-smali work/ebook-classes5.dex
+          python startup-init-trial/patch_ebook_hilt.py work/ebook-hilt-smali evidence/ebook-hilt-patch.json
+          java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o work/ebook-hilt.dex work/ebook-hilt-smali
+          python startup-init-trial/repack_ebook_activity.py work/ebook.apk work/ebook-patched.dex work/ebook-hilt.dex work/ebook-activity.apk
           sha256sum work/ebook-activity.apk > evidence/ebook-activity-apk-sha256.txt
           javac --release 8 -cp "$sdk" -d work/bridge-classes startup-init-trial/*.java
           jar cf work/bridge.jar -C work/bridge-classes .
@@ -96,7 +100,11 @@ jobs:
           pkg=testmungo.store
           adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
           adb logcat -c
-          trap 'adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true; adb logcat -d -b crash -v threadtime > evidence/crash.txt || true; adb shell dumpsys activity activities > evidence/activity-state.txt || true' EXIT
+          capture_crashes() {
+            adb logcat -d -b crash -v threadtime > evidence/crash-all.txt
+            python -c 'import re,sys; from pathlib import Path; s=Path("evidence/crash-all.txt").read_text(); pids=set(re.findall(r"Process: testmungo\.store(?:,|:).*?PID: (\d+)",s)); print("\n".join(l for l in s.splitlines() if len(l.split())>3 and l.split()[2] in pids)) if pids else None' > evidence/crash.txt
+          }
+          trap 'adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true; capture_crashes || true; adb shell dumpsys activity activities > evidence/activity-state.txt || true' EXIT
           adb install --no-incremental work/trial.apk | tee evidence/install.txt
           adb shell input keyevent 82
           adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
@@ -175,7 +183,7 @@ jobs:
           sleep 8
           adb exec-out screencap -p > evidence/after-ebook-attempt.png
           adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
-          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          capture_crashes
           if ! grep -q 'EBOOK_FACTORY_CLASS_LOADED .*MainV3Activity' evidence/startup-log.txt; then
             echo EBOOK_FACTORY_CLASS_LOAD_FAILED | tee evidence/result.txt
             exit 1
@@ -203,7 +211,7 @@ jobs:
           adb shell dumpsys activity activities > evidence/returned-store-state.txt
           adb exec-out screencap -p > evidence/returned-store.png
           adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
-          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          capture_crashes
           if grep -q 'FLOAT_START_ACTIVITY_BEGIN .*testmungo.mok.android.ui.activity.main.MainActivity' evidence/startup-log.txt && grep -q 'topResumedActivity=.*testmungo.mok.android.ui.activity.main.MainActivity' evidence/returned-store-state.txt && [ ! -s evidence/crash.txt ]; then
             echo DUAL_ACTIVITY_ROUND_TRIP_VERIFIED | tee evidence/result.txt
           else

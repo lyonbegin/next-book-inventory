@@ -31,6 +31,13 @@ public final class StartupTrialBridge {
         Log.i(TAG,"EBOOK_ACTIVITY_THEME requested=0x"+Integer.toHexString(requested)+" effective=0x"+Integer.toHexString(result));
         return result;
     }
+    public static Application ebookActivityApplication(Activity activity) {
+        ClassLoader loader=requireEbookActivityLoader();
+        if(activity.getClass().getClassLoader()!=loader)
+            throw new IllegalArgumentException("Not an ebook module activity");
+        Log.i(TAG,"EBOOK_HILT_APPLICATION_CONNECTED "+ebook.getClass().getName());
+        return ebook;
+    }
     static ClassLoader requireEbookActivityLoader() {
         if (!complete||files==null||ebook==null) throw new IllegalStateException("eBook initialization not complete");
         return files.loader;
