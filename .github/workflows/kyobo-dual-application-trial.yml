@@ -2,7 +2,7 @@ name: Initializer-only single-package compatibility trial
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: [.github/workflows/kyobo-dual-application-trial.yml]
+    paths: [.github/workflows/kyobo-dual-application-trial.yml, startup-init-trial/**]
 permissions:
   contents: read
   actions: read
