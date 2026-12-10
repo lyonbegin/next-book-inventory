@@ -47,13 +47,13 @@ def manifest(apk):
     return out
 
 def parse(root):
-    classes={};methods={};cp=re.compile(r'^\.class\s+[^\n]*? (L[^;]+;)\s*$',re.M);sp=re.compile(r'^\.super\s+(L[^;]+;)',re.M)
+    classes={};methods={};cp=re.compile(r'^\.class[ \t]+(?:[^\n]*?[ \t])?(L[^;]+;)[ \t]*$',re.M);sp=re.compile(r'^\.super\s+(L[^;]+;)',re.M)
     mp=re.compile(r'^\.method\s+([^\n]+)\n(.*?)^\.end method',re.M|re.S)
     ip=re.compile(r'^\s*invoke-[\w/-]+\s+\{[^}]*\},\s*(L[^;]+;)->([^\s,]+)',re.M)
     for f in sorted(root.rglob('*.smali')):
         t=f.read_text(errors='replace');c=cp.search(t);s=sp.search(t)
-        if not c:continue
-        c=c[1];classes[c]={'super':s[1] if s else None,'file':str(f.relative_to(root)),'initializer':'.implements Landroidx/startup/Initializer;' in t}
+        assert c, f'unparsed class declaration {f}'
+        c=c[1];assert c not in classes,c;classes[c]={'super':s[1] if s else None,'file':str(f.relative_to(root)),'initializer':'.implements Landroidx/startup/Initializer;' in t}
         for m in mp.finditer(t):
             header=m[1].split();name=header[-1];body=m[2];key=c+'->'+name
             calls=[x[1]+'->'+x[2] for x in ip.finditer(body)]
@@ -81,7 +81,10 @@ def roots(man,classes,methods):
     return raw
 
 def audit(apk,root,out):
-    man=manifest(apk);cs,ms=parse(root);rs=roots(man,cs,ms);depth={};q=collections.deque();edges=[];root_calls=[]
+    man=manifest(apk);cs,ms=parse(root)
+    with zipfile.ZipFile(apk) as z:expected=sum(struct.unpack_from('<I',z.read(n),96)[0] for n in z.namelist() if re.fullmatch(r'classes\d*\.dex',n))
+    assert len(cs)==expected,(len(cs),expected)
+    rs=roots(man,cs,ms);depth={};q=collections.deque();edges=[];root_calls=[]
     for r in rs:
         k=r['resolved']
         if k:
@@ -91,14 +94,14 @@ def audit(apk,root,out):
         k=q.popleft();d=depth[k]
         for ordinal,c in enumerate(ms[k]['calls'],1):
             target=resolve(c,cs,ms);edges.append([d,k,ordinal,c,target or 'external-or-unresolved'])
-            if target and d<4 and target not in depth:depth[target]=d+1;q.append(target)
+            if target and target not in depth:depth[target]=d+1;q.append(target)
     out.mkdir(parents=True,exist_ok=True)
     def write_csv(name,header,rows):
         with (out/name).open('w',newline='') as f:w=csv.writer(f);w.writerow(header);w.writerows(rows)
     (out/'manifest-startup.json').write_text(json.dumps(man,indent=2));(out/'roots.json').write_text(json.dumps(rs,indent=2));write_csv('root-calls.csv',['root_kind','component','method','order','call','resolved'],root_calls)
     write_csv('startup-edges.csv',['depth','caller','order','call','resolved'],edges)
     write_csv('reachable-methods.csv',['depth','method','body_sha256','native'],[[d,k,ms[k]['sha256'],ms[k]['native']] for k,d in sorted(depth.items(),key=lambda x:(x[1],x[0]))])
-    summary={'package':man['package'],'application':man['application'],'launchers':man['launchers'],'providers':len(man['providers']),'startup_metadata':len(man['startup_metadata']),'classes':len(cs),'all_methods':len(ms),'roots':len(rs),'resolved_roots':sum(bool(r['resolved']) for r in rs),'reachable_depth4':len(depth),'edges':len(edges),'external_or_unresolved_edges':sum(e[4]=='external-or-unresolved' for e in edges)}
+    summary={'package':man['package'],'application':man['application'],'launchers':man['launchers'],'providers':len(man['providers']),'startup_metadata':len(man['startup_metadata']),'classes':len(cs),'all_methods':len(ms),'roots':len(rs),'resolved_roots':sum(bool(r['resolved']) for r in rs),'reachable_static_closure':len(depth),'edges':len(edges),'external_or_unresolved_edges':sum(e[4]=='external-or-unresolved' for e in edges)}
     (out/'summary.json').write_text(json.dumps(summary,indent=2));return summary,cs,ms,depth
 
 def main():
@@ -109,5 +112,5 @@ def main():
         for k in sorted(shared):
             # Identical code is only a candidate: state, configuration and dependencies still require verification.
             w.writerow([k,sd[k],ed[k],k in same,'candidate-review' if k in same else 'separate-implementation'])
-    r={'store':S,'ebook':E,'duplicate_class_names':len(set(sc)&set(ec)),'reachable_shared_method_signatures':len(shared),'shared_same_normalized_body':len(same),'shared_different_body':len(different),'limits':'Static invoke scan, depth <=4; virtual dispatch, native implementation, reflection, dynamic registration and runtime execution not proven.'};(a.out/'comparison.json').write_text(json.dumps(r,indent=2));print(json.dumps(r,indent=2),flush=True)
+    r={'store':S,'ebook':E,'duplicate_class_names':len(set(sc)&set(ec)),'reachable_shared_method_signatures':len(shared),'shared_same_normalized_body':len(same),'shared_different_body':len(different),'limits':'Static invoke scan to fixed-point closure; no depth cap; virtual dispatch, native implementation, reflection, dynamic registration and runtime execution not proven.'};(a.out/'comparison.json').write_text(json.dumps(r,indent=2));print(json.dumps(r,indent=2),flush=True)
 if __name__=='__main__':main()
