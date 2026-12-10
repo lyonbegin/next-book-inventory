@@ -122,13 +122,18 @@ jobs:
           adb shell am force-stop com.kyobo.ebook.common.b2c
           adb shell monkey -p com.kyobo.ebook.common.b2c -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
           sleep 15
+          adb logcat -d -v threadtime > evidence/full-log.txt
           adb logcat -d -s EBOOK_HOST_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
           adb shell dumpsys activity activities > evidence/activity-state.txt
+          adb shell pidof com.kyobo.ebook.common.b2c | tee evidence/process-pid.txt
           adb exec-out screencap -p > evidence/after-launch.png
           grep -F 'STORE_ATTACH_RETURN' evidence/startup-log.txt
           grep -F 'STORE_ONCREATE_RETURN' evidence/startup-log.txt
           grep -F 'EBOOK_ONCREATE_RETURN' evidence/startup-log.txt
           grep -F 'STORE_INTRO_REQUESTED' evidence/startup-log.txt
+          grep -F 'ACTIVITY_RESUMED testmungo.mok.android.ui.activity.intro.IntroActivity' evidence/startup-log.txt
+          grep -F 'topResumedActivity' evidence/activity-state.txt | grep -F 'testmungo.mok.android.ui.activity.intro.IntroActivity'
+          test -s evidence/process-pid.txt
           if grep -F 'FATAL EXCEPTION' evidence/startup-log.txt; then exit 1; fi
           echo DEVICE_INITIALIZATION_PASS | tee evidence/device-result.txt
           SH
