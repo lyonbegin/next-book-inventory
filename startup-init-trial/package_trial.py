@@ -1,14 +1,131 @@
 #!/usr/bin/env python3
+"""Copy the non-exported SDK discovery registration (no UI or app identity edits).
+Original resource indices and all existing host XML nodes remain byte-identical.
+"""
+import json,struct
+U32=lambda b,p:struct.unpack_from('<I',b,p)[0]
+NIL=0xffffffff
+SERVICE='com.google.firebase.components.ComponentDiscoveryService'
+PREFIX='com.google.firebase.components:'
+VALUE='com.google.firebase.components.ComponentRegistrar'
+
+def chunks(b):
+    assert struct.unpack_from('<HHI',b,0)==(3,8,len(b))
+    p=8; out=[]
+    while p<len(b):
+        t,h,s=struct.unpack_from('<HHI',b,p)
+        assert 8<=h<=s and p+s<=len(b)
+        out.append((t,b[p:p+s]));p+=s
+    assert p==len(b)
+    return out
+
+def pool(b):
+    t,h,s,n,styles,flags,start,styleoff=struct.unpack_from('<HHIIIIII',b)
+    assert t==1 and h==28 and styles==0 and styleoff==0 and flags==0
+    strings=[]; data=[]
+    for i in range(n):
+        p=start+U32(b,h+4*i); length=struct.unpack_from('<H',b,p)[0]
+        assert length<32768
+        end=p+2+length*2+2
+        assert b[end-2:end]==b'\0\0'
+        strings.append(b[p+2:end-2].decode('utf-16le'));data.append(b[p:end])
+    return strings,data
+
+def make_pool(data):
+    n=len(data);off=0; offsets=[]
+    for d in data:offsets.append(off);off+=len(d)
+    raw=b''.join(data);raw+=b'\0'*(-len(raw)%4)
+    start=28+4*n
+    return struct.pack('<HHIIIIII',1,28,start+len(raw),n,0,0,start,0)+struct.pack('<'+'I'*n,*offsets)+raw
+
+def parse(b):
+    c=chunks(b); strings,data=pool(next(x for t,x in c if t==1))
+    rm=next(x for t,x in c if t==0x180)
+    m=[U32(rm,p) for p in range(8,len(rm),4)]
+    def s(i):return strings[i] if i!=NIL else None
+    def nodes():
+        for pos,(t,x) in enumerate(c):
+            if t not in (0x102,0x103):continue
+            tag=s(U32(x,20));attrs={}
+            if t==0x102:
+                st,stride,cnt=struct.unpack_from('<HHH',x,24)
+                assert stride==20
+                for j in range(cnt):
+                    ns,nm,raw,sz,z,typ,val=struct.unpack_from('<IIIHBBI',x,16+st+j*stride)
+                    assert sz==8 and z==0
+                    attrs[s(nm)]=s(val) if typ==3 else (typ,val)
+            yield pos,t,tag,attrs
+    return c,strings,data,m,list(nodes())
+
+def patch(host,ebook):
+    hc,hs,hd,hm,hn=parse(host);ec,es,ed,em,en=parse(ebook)
+    stack=[];start=end=None; regs=[]
+    for pos,t,tag,attrs in en:
+        if t==0x102:
+            stack.append(tag)
+            if tag=='service' and attrs.get('name')==SERVICE:
+                assert start is None and attrs.get('exported')==(18,0)
+                assert set(attrs)=={'name','exported','directBootAware'}
+                start=pos
+            elif start is not None and end is None:
+                assert tag=='meta-data' and set(attrs)=={'name','value'} and attrs['value']==VALUE and attrs['name'].startswith(PREFIX)
+                regs.append(attrs['name'])
+        else:
+            assert stack.pop()==tag
+            if tag=='service' and start is not None and end is None:end=pos
+    assert start is not None and end is not None and regs and len(set(regs))==len(regs)
+    assert not any(t==0x102 and a.get('name')==SERVICE for _,t,_,a in hn)
+    insert=[pos for pos,t,tag,a in hn if t==0x103 and tag=='application']
+    assert len(insert)==1
+    def mapidx(i):
+        if i==NIL:return i
+        val=es[i]
+        rid=em[i] if i<len(em) else 0
+        matches=[j for j,v in enumerate(hs) if v==val and (hm[j] if j<len(hm) else 0)==rid]
+        if matches:return matches[0]
+        assert rid==0,('unmapped attribute ID',val,hex(rid))
+        j=len(hs);hs.append(val);hd.append(ed[i]);return j
+    sub=[]
+    for t,x in ec[start:end+1]:
+        assert t in (0x102,0x103)
+        y=bytearray(x)
+        for p in [12,16,20]:struct.pack_into('<I',y,p,mapidx(U32(y,p)))
+        if t==0x102:
+            st,stride,cnt=struct.unpack_from('<HHH',y,24)
+            for j in range(cnt):
+                p=16+st+j*stride
+                for k in (0,4,8):struct.pack_into('<I',y,p+k,mapidx(U32(y,p+k)))
+                if y[p+15]==3:struct.pack_into('<I',y,p+16,mapidx(U32(y,p+16)))
+                else:assert y[p+15]==18
+        sub.append(bytes(y))
+    body=[]
+    for i,(t,x) in enumerate(hc):
+        if i==insert[0]:body.extend(sub)
+        body.append(make_pool(hd) if t==1 else x)
+    body=b''.join(body);result=struct.pack('<HHI',3,8,len(body)+8)+body
+    _,_,_,_,nodes=parse(result)
+    new=[a for _,t,tag,a in nodes if t==0x102 and a.get('name')==SERVICE]
+    assert len(new)==1 and new[0]['exported']==(18,0)
+    # Ensure all preexisting nodes retain both attributes and their order.
+    orig=[x[1:] for x in hn]
+    current=[x[1:] for x in nodes]
+    idx=next(i for i,x in enumerate(current) if x[0]==0x102 and x[2].get('name')==SERVICE)
+    assert current[:idx]+current[idx+2+2*len(regs):]==orig
+    return result,{'service':SERVICE,'registrars':regs,'exported':False,'existing_nodes_unchanged':True}
+
+
 import argparse,copy,hashlib,json,pathlib,re,zipfile
 p=argparse.ArgumentParser();p.add_argument('--store',type=pathlib.Path,required=True);p.add_argument('--ebook',type=pathlib.Path,required=True);p.add_argument('--patched',type=pathlib.Path,required=True);p.add_argument('--dex-name',required=True);p.add_argument('--bridge',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--report',type=pathlib.Path,required=True);a=p.parse_args()
 def signature(n):return re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',n,re.I)
 with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as out:
  names=src.namelist();assert len(set(names))==len(names)
  assert a.dex_name in names and 'classes3.dex' not in names
+ with zipfile.ZipFile(a.ebook) as eb:
+  manifest_bytes,discovery=patch(src.read('AndroidManifest.xml'),eb.read('AndroidManifest.xml'))
  for item in src.infolist():
   n=item.filename
   if signature(n):continue
-  out.writestr(copy.copy(item),a.patched.read_bytes() if n==a.dex_name else src.read(item))
+  out.writestr(copy.copy(item),a.patched.read_bytes() if n==a.dex_name else manifest_bytes if n=='AndroidManifest.xml' else src.read(item))
  out.write(a.bridge,'classes3.dex')
  out.write(a.ebook,'assets/modules/ebook/base.apk',compress_type=zipfile.ZIP_STORED)
  with zipfile.ZipFile(a.ebook) as eb:
@@ -20,7 +137,7 @@ with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out,'w',compression=zipfi
     added_native.append(n)
  out.writestr('assets/modules/ebook/parts.tsv','base.apk\t'+hashlib.sha256(a.ebook.read_bytes()).hexdigest()+'\n')
 with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out) as out:
- unchanged=[n for n in src.namelist() if not signature(n) and n!=a.dex_name]
+ unchanged=[n for n in src.namelist() if not signature(n) and n not in (a.dex_name,'AndroidManifest.xml')]
  assert all(src.read(n)==out.read(n) for n in unchanged)
  assert out.testzip() is None
- a.report.write_text(json.dumps({'unchanged_entries':len(unchanged),'resources_and_manifest_identical':all(src.read(n)==out.read(n) for n in ('resources.arsc','AndroidManifest.xml')),'modified_entry':a.dex_name,'added_entries':['classes3.dex','assets/modules/ebook/base.apk','assets/modules/ebook/parts.tsv']+added_native,'native_machine_code_unchanged':True},indent=2))
+ a.report.write_text(json.dumps({'unchanged_entries':len(unchanged),'resources_identical':src.read('resources.arsc')==out.read('resources.arsc'),'modified_entries':[a.dex_name,'AndroidManifest.xml'],'manifest_discovery':discovery,'added_entries':['classes3.dex','assets/modules/ebook/base.apk','assets/modules/ebook/parts.tsv']+added_native,'native_machine_code_unchanged':True},indent=2))
