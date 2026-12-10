@@ -1,0 +1,245 @@
+name: Namespace relocation and JNI proof
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/namespace-relocation-proof.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: KVM and Android toolchain
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p evidence
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          if [ ! -d "${ANDROID_NDK_LATEST_HOME:-/nonexistent}/toolchains/llvm" ]; then
+            sdkmanager 'ndk;27.2.12479018'
+            echo "NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          else
+            echo "NDK=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build original diagnostic code then relocate its DEX namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/namespace-proof"
+          mkdir -p "$work"/{src/namespace/demo,classes,old-dex,new-dex,tools,lib/x86_64}
+          cd "$work"
+          cat > src/namespace/demo/MainActivity.java <<'JAVA'
+          package namespace.demo;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.content.Intent;
+          import android.widget.*;
+          public class MainActivity extends Activity {
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout pane = new LinearLayout(this);
+              pane.setOrientation(LinearLayout.VERTICAL);
+              pane.setPadding(32,32,32,32);
+              TextView title = new TextView(this);
+              title.setText("Namespace laboratory"); title.setTextSize(26); pane.addView(title);
+              TextView status = new TextView(this);
+              status.setText("READY"); pane.addView(status);
+              Button run = new Button(this); run.setText("RUN LINK TEST"); pane.addView(run);
+              run.setOnClickListener(v -> {
+                try {
+                  Class<?> c = Class.forName("namespace.demo.Helper");
+                  int javaValue = ((Integer)c.getMethod("doubleValue", int.class).invoke(null, 21)).intValue();
+                  int nativeValue = NativeBridge.value(21);
+                  int dynamicValue = DynamicBridge.value(21);
+                  status.setText(javaValue==42 && nativeValue==42 && dynamicValue==43 ? "PASS JAVA 42 JNI 42 REGISTER 43" : "FAIL VALUES");
+                } catch(Throwable t) { status.setText("FAIL "+t); android.util.Log.e("NamespaceProof","link test failed",t); }
+              });
+              Button next = new Button(this); next.setText("OPEN DETAILS"); pane.addView(next);
+              next.setOnClickListener(v -> startActivity(new Intent(this, DetailActivity.class)));
+              setContentView(pane);
+            }
+          }
+          JAVA
+          cat > src/namespace/demo/Helper.java <<'JAVA'
+          package namespace.demo;
+          public class Helper { public static int doubleValue(int n) { return n*2; } }
+          JAVA
+          cat > src/namespace/demo/NativeBridge.java <<'JAVA'
+          package namespace.demo;
+          public class NativeBridge {
+            static { System.loadLibrary("probe_original"); }
+            public static native int value(int n);
+          }
+          JAVA
+          cat > src/namespace/demo/DynamicBridge.java <<'JAVA'
+          package namespace.demo;
+          public class DynamicBridge { public static native int value(int n); }
+          JAVA
+          cat > src/namespace/demo/DetailActivity.java <<'JAVA'
+          package namespace.demo;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.*;
+          public class DetailActivity extends Activity {
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout pane=new LinearLayout(this);
+              pane.setOrientation(LinearLayout.VERTICAL);
+              TextView title=new TextView(this); title.setText("DETAILS LOADED"); pane.addView(title);
+              Button back=new Button(this); back.setText("BACK TO LAB"); pane.addView(back);
+              back.setOnClickListener(v -> finish());
+              setContentView(pane);
+            }
+          }
+          JAVA
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          android="$ANDROID_HOME/platforms/android-36/android.jar"
+          javac --release 8 -cp "$android" -d classes $(find src -name '*.java')
+          "$bt/d8" --lib "$android" --min-api 26 --output old-dex $(find classes -name '*.class')
+          curl -fL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o tools/baksmali.jar
+          curl -fL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o tools/smali.jar
+          printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  tools/smali.jar' | sha256sum -c -
+          java -jar tools/baksmali.jar disassemble --api 29 -o before old-dex/classes.dex
+          python - <<'PY'
+          import pathlib,re,json,os
+          old=pathlib.Path('before'); new=pathlib.Path('after')
+          mapping={}
+          for f in sorted(old.rglob('*.smali')):
+              s=f.read_text()
+              m=re.search(r'^\.class\s+.*?(Lnamespace/demo/[^;]+;)',s,re.M)
+              assert m,(f,s[:200])
+              target=m[1].replace('namespace/demo/','namespace/relocated/')
+              mapping[m[1]]=target
+              s=s.replace('Lnamespace/demo/','Lnamespace/relocated/').replace('namespace.demo.','namespace.relocated.').replace('"probe_original"','"probe_relocated"')
+              dest=new/(target[1:-1]+'.smali');dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text(s)
+          definitions={};parents={}
+          for f in new.rglob('*.smali'):
+              s=f.read_text()
+              c=re.search(r'^\.class\s+.*?(Lnamespace/relocated/[^;]+;)',s,re.M)[1]
+              assert c not in definitions
+              definitions[c]=set(re.findall(r'^\.method\s+.*?([^\s]+\([^\s]*\)[^\s]+)\s*$',s,re.M))
+              assert 'namespace/demo/' not in s and 'namespace.demo.' not in s and '"probe_original"' not in s
+          missing=[];types=0;members=0
+          for f in new.rglob('*.smali'):
+              s=f.read_text()
+              for c in re.findall(r'Lnamespace/relocated/[^;\s]+;',s):
+                  types+=1
+                  if c not in definitions:missing.append(c)
+              for c,m in re.findall(r'(Lnamespace/relocated/[^;\s]+;)->([^\s,{}]+\([^\s)]*\)[^\s,{}]+)',s):
+                  members+=1
+                  if m not in definitions[c]:missing.append(c+'->'+m)
+          report={'classes':len(mapping),'mapping':mapping,'type_references':types,'method_references':members,'missing':missing}
+          pathlib.Path(os.environ['GITHUB_WORKSPACE'],'evidence','static.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2));assert not missing
+          PY
+          java -jar tools/smali.jar assemble --api 29 -o new-dex/classes.dex after
+          cat > native.c <<'C'
+          #include <jni.h>
+          JNIEXPORT jint JNICALL Java_namespace_relocated_NativeBridge_value(JNIEnv *env, jclass cls, jint n) {return n*2;}
+          static jint registered(JNIEnv *env,jclass cls,jint n){return n*2+1;}
+          JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm,void *reserved){
+            JNIEnv *env=0;
+            if((*vm)->GetEnv(vm,(void**)&env,JNI_VERSION_1_6)!=JNI_OK)return JNI_ERR;
+            jclass c=(*env)->FindClass(env,"namespace/relocated/DynamicBridge");
+            if(!c)return JNI_ERR;
+            JNINativeMethod m[]={{"value","(I)I",(void*)registered}};
+            if((*env)->RegisterNatives(env,c,m,1)!=0)return JNI_ERR;
+            return JNI_VERSION_1_6;
+          }
+          C
+          compiler="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android26-clang"
+          "$compiler" -shared -fPIC -Wl,-soname,libprobe_relocated.so native.c -o lib/x86_64/libprobe_relocated.so
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D lib/x86_64/libprobe_relocated.so | tee "$GITHUB_WORKSPACE/evidence/native-symbols.txt"
+          grep -q Java_namespace_relocated_NativeBridge_value "$GITHUB_WORKSPACE/evidence/native-symbols.txt"
+          grep -q JNI_OnLoad "$GITHUB_WORKSPACE/evidence/native-symbols.txt"
+          cat > AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="namespace.relocated" android:versionCode="1" android:versionName="1.0">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+            <application android:label="Namespace laboratory" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:extractNativeLibs="true">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <activity android:name=".DetailActivity" android:exported="false"/>
+            </application>
+          </manifest>
+          XML
+          "$bt/aapt2" link -I "$android" --manifest AndroidManifest.xml -o unsigned.apk
+          python - <<'PY'
+          from zipfile import ZipFile,ZIP_STORED
+          with ZipFile('unsigned.apk','a') as z:
+              z.write('new-dex/classes.dex','classes.dex',compress_type=ZIP_STORED)
+              z.write('lib/x86_64/libprobe_relocated.so','lib/x86_64/libprobe_relocated.so',compress_type=ZIP_STORED)
+          PY
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -dname 'CN=Namespace diagnostic' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out relocated.apk aligned.apk
+          "$bt/apksigner" verify --verbose relocated.apk | tee "$GITHUB_WORKSPACE/evidence/signatures.txt"
+      - name: Prepare actual button test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/run-proof.sh" <<'SH'
+          set -euo pipefail
+          pkg=namespace.relocated
+          adb shell input keyevent 82
+          adb logcat -c
+          adb install --no-incremental "$RUNNER_TEMP/namespace-proof/relocated.apk" | tee evidence/install.txt
+          adb shell am start -W -n "$pkg/.MainActivity" | tee evidence/launch.txt
+          capture() {
+            adb exec-out screencap -p > "evidence/$1.png"
+            adb shell uiautomator dump /data/local/tmp/probe.xml >/dev/null
+            adb pull /data/local/tmp/probe.xml "evidence/$1.xml" >/dev/null
+            adb shell pidof "$pkg" > "evidence/$1-pid.txt"
+          }
+          click() {
+            xy=$(python - "$1" "$2" <<'PY'
+          import sys,re,xml.etree.ElementTree as E
+          for n in E.parse('evidence/'+sys.argv[1]+'.xml').iter('node'):
+              if n.get('package')=='namespace.relocated' and n.get('text')==sys.argv[2] and n.get('clickable')=='true':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
+          else:raise SystemExit('button missing: '+sys.argv[2])
+          PY
+            )
+            adb shell input tap $xy
+            sleep 2
+          }
+          sleep 3;capture initial
+          click initial 'RUN LINK TEST'
+          capture linked
+          grep -q 'PASS JAVA 42 JNI 42 REGISTER 43' evidence/linked.xml
+          click linked 'OPEN DETAILS'
+          capture details
+          grep -q 'DETAILS LOADED' evidence/details.xml
+          click details 'BACK TO LAB'
+          capture returned
+          grep -q 'PASS JAVA 42 JNI 42 REGISTER 43' evidence/returned.xml
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb logcat -d -v threadtime > evidence/logcat.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          printf '%s\n' 'NAMESPACE_RELOCATION_PASS' 'JNI_STATIC_SYMBOL_PASS' 'JNI_REGISTER_NATIVES_PASS' 'REFLECTION_PASS' 'THREE_BUTTON_ACTIONS_PASS' > evidence/result.txt
+          SH
+          bash -n "$RUNNER_TEMP/run-proof.sh"
+      - name: Execute relocated APK on API36 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/run-proof.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: namespace-relocation-proof-evidence
+          path: evidence/
