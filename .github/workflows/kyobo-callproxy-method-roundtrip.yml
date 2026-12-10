@@ -101,6 +101,76 @@ jobs:
             "$bt/zipalign" -c -P 16 4 "rebuilt/$n"
           done
           echo APK_SIGN_VERIFY=PASS | tee -a "$GITHUB_WORKSPACE/evidence/status.txt"
+      - name: Prepare explicit Bash runtime harness
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/ebook-runtime.sh" <<'RUNTIME'
+          set -euo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/native-bridge.txt
+          adb shell input keyevent 82
+          adb shell am start -W -a android.settings.SETTINGS | tee evidence/control-launch.txt
+          sleep 8
+          adb exec-out screencap -p > evidence/control-screen.png
+          adb shell uiautomator dump /data/local/tmp/control.xml | tee evidence/control-dump.txt
+          adb pull /data/local/tmp/control.xml evidence/control-ui.xml
+          adb logcat -d -v threadtime > evidence/control-logcat.txt
+          python -c "import xml.etree.ElementTree as E; assert any(n.get('package')=='com.android.settings' and n.get('text') for n in E.parse('evidence/control-ui.xml').iter('node'))"
+          echo CONTROL_HEALTH_PASS | tee -a evidence/status.txt
+          adb shell input keyevent 3
+          phase_test() {
+            phase="$1"
+            folder="$RUNNER_TEMP/ebook-roundtrip/$2"
+            adb shell pm path "$pkg" > "evidence/$phase-before.txt" 2>&1 || true
+            if grep -q '^package:' "evidence/$phase-before.txt"; then echo UNEXPECTED_INSTALLED_PACKAGE; return 1; fi
+            adb logcat -c
+            if adb install-multiple --abi arm64-v8a --no-incremental "$folder/base.apk" "$folder/split_config.arm64_v8a.apk" "$folder/split_config.ko.apk" "$folder/split_config.xxhdpi.apk" | tee "evidence/$phase-install.txt"; then
+              echo "$phase INSTALL=PASS" | tee -a evidence/status.txt
+              adb shell pm path "$pkg" > "evidence/$phase-paths.txt"
+              adb shell am start -W -n "$pkg/.ui.introV2.IntroV2DefaultAlias" | tee "evidence/$phase-launch.txt" || true
+              for i in 1 2 3; do
+                sleep 20
+                adb exec-out screencap -p > "evidence/$phase-screen-$i.png"
+                adb shell pidof "$pkg" > "evidence/$phase-pid-$i.txt" || true
+                adb shell dumpsys activity activities > "evidence/$phase-activity-$i.txt"
+                adb shell rm -f /data/local/tmp/window.xml
+                if timeout 35 adb shell uiautomator dump /data/local/tmp/window.xml > "evidence/$phase-dump-$i.txt" 2>&1; then adb pull /data/local/tmp/window.xml "evidence/$phase-ui-$i.xml" || true; fi
+              done
+            else
+              echo "$phase INSTALL=FAIL" | tee -a evidence/status.txt
+            fi
+            adb logcat -d -v threadtime > "evidence/$phase-logcat.txt"
+            adb logcat -d -b crash -v threadtime > "evidence/$phase-crash.txt"
+            adb shell dumpsys cpuinfo > "evidence/$phase-cpu.txt"
+            if adb shell pm path "$pkg" | grep -q '^package:'; then
+              adb uninstall "$pkg" | tee "evidence/$phase-uninstall.txt"
+            fi
+            adb shell pm path "$pkg" > "evidence/$phase-after.txt" 2>&1 || true
+            if grep -q '^package:' "evidence/$phase-after.txt"; then return 1; fi
+            echo "$phase REMOVAL_VERIFIED" | tee -a evidence/status.txt
+          }
+          phase_test ORIGINAL original
+          phase_test REBUILT rebuilt
+          python - <<'PY'
+          import pathlib,xml.etree.ElementTree as E,json
+          result={}
+          for phase in ('ORIGINAL','REBUILT'):
+            p=pathlib.Path('evidence')
+            visible=[]
+            for f in sorted(p.glob(phase+'-ui-*.xml')):
+              try:
+                nodes=E.parse(f).iter('node')
+                visible.append({'file':f.name,'app_text':[n.get('text') for n in nodes if n.get('package')=='com.kyobo.ebook.common.b2c' and n.get('text')]})
+              except E.ParseError: pass
+            launch=p/(phase+'-launch.txt')
+            result[phase]={'activity_status_ok':launch.exists() and 'Status: ok' in launch.read_text(),'observed_xml':visible,'app_text_observed':any(v['app_text'] for v in visible),'crash_log':(p/(phase+'-crash.txt')).read_text()[:4000]}
+          (p/'runtime-comparison.json').write_text(json.dumps(result,indent=2,ensure_ascii=False))
+          print(json.dumps(result,ensure_ascii=False))
+          assert all(r['activity_status_ok'] and r['app_text_observed'] and 'com.kyobo.ebook.common.b2c' not in r['crash_log'] for r in result.values()),'Runtime not proven'
+          PY
+          RUNTIME
+          bash -n "$RUNNER_TEMP/ebook-runtime.sh"
       - name: CallProxy API34 Pixel 6 accelerated emulator - independent ordered runtime checks
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -112,71 +182,7 @@ jobs:
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 600
-          script: |
-            set -euo pipefail
-            pkg=com.kyobo.ebook.common.b2c
-            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
-            adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/native-bridge.txt
-            adb shell input keyevent 82
-            adb shell am start -W -a android.settings.SETTINGS | tee evidence/control-launch.txt
-            sleep 8
-            adb exec-out screencap -p > evidence/control-screen.png
-            adb shell uiautomator dump /data/local/tmp/control.xml | tee evidence/control-dump.txt
-            adb pull /data/local/tmp/control.xml evidence/control-ui.xml
-            adb logcat -d -v threadtime > evidence/control-logcat.txt
-            python -c "import xml.etree.ElementTree as E; assert any(n.get('package')=='com.android.settings' and n.get('text') for n in E.parse('evidence/control-ui.xml').iter('node'))"
-            echo CONTROL_HEALTH_PASS | tee -a evidence/status.txt
-            adb shell input keyevent 3
-            phase_test() {
-              phase="$1"
-              folder="$RUNNER_TEMP/ebook-roundtrip/$2"
-              adb shell pm path "$pkg" > "evidence/$phase-before.txt" 2>&1 || true
-              if grep -q '^package:' "evidence/$phase-before.txt"; then echo UNEXPECTED_INSTALLED_PACKAGE; return 1; fi
-              adb logcat -c
-              if adb install-multiple --abi arm64-v8a --no-incremental "$folder/base.apk" "$folder/split_config.arm64_v8a.apk" "$folder/split_config.ko.apk" "$folder/split_config.xxhdpi.apk" | tee "evidence/$phase-install.txt"; then
-                echo "$phase INSTALL=PASS" | tee -a evidence/status.txt
-                adb shell pm path "$pkg" > "evidence/$phase-paths.txt"
-                adb shell am start -W -n "$pkg/.ui.introV2.IntroV2DefaultAlias" | tee "evidence/$phase-launch.txt" || true
-                for i in 1 2 3; do
-                  sleep 20
-                  adb exec-out screencap -p > "evidence/$phase-screen-$i.png"
-                  adb shell pidof "$pkg" > "evidence/$phase-pid-$i.txt" || true
-                  adb shell dumpsys activity activities > "evidence/$phase-activity-$i.txt"
-                  adb shell rm -f /data/local/tmp/window.xml
-                  if timeout 35 adb shell uiautomator dump /data/local/tmp/window.xml > "evidence/$phase-dump-$i.txt" 2>&1; then adb pull /data/local/tmp/window.xml "evidence/$phase-ui-$i.xml" || true; fi
-                done
-              else
-                echo "$phase INSTALL=FAIL" | tee -a evidence/status.txt
-              fi
-              adb logcat -d -v threadtime > "evidence/$phase-logcat.txt"
-              adb logcat -d -b crash -v threadtime > "evidence/$phase-crash.txt"
-              adb shell dumpsys cpuinfo > "evidence/$phase-cpu.txt"
-              if adb shell pm path "$pkg" | grep -q '^package:'; then
-                adb uninstall "$pkg" | tee "evidence/$phase-uninstall.txt"
-              fi
-              adb shell pm path "$pkg" > "evidence/$phase-after.txt" 2>&1 || true
-              if grep -q '^package:' "evidence/$phase-after.txt"; then return 1; fi
-              echo "$phase REMOVAL_VERIFIED" | tee -a evidence/status.txt
-            }
-            phase_test ORIGINAL original
-            phase_test REBUILT rebuilt
-            python - <<'PY'
-            import pathlib,xml.etree.ElementTree as E,json
-            result={}
-            for phase in ('ORIGINAL','REBUILT'):
-              p=pathlib.Path('evidence')
-              visible=[]
-              for f in sorted(p.glob(phase+'-ui-*.xml')):
-                try:
-                  nodes=E.parse(f).iter('node')
-                  visible.append({'file':f.name,'app_text':[n.get('text') for n in nodes if n.get('package')=='com.kyobo.ebook.common.b2c' and n.get('text')]})
-                except E.ParseError: pass
-              launch=p/(phase+'-launch.txt')
-              result[phase]={'activity_status_ok':launch.exists() and 'Status: ok' in launch.read_text(),'observed_xml':visible,'app_text_observed':any(v['app_text'] for v in visible),'crash_log':(p/(phase+'-crash.txt')).read_text()[:4000]}
-            (p/'runtime-comparison.json').write_text(json.dumps(result,indent=2,ensure_ascii=False))
-            print(json.dumps(result,ensure_ascii=False))
-            assert all(r['activity_status_ok'] and r['app_text_observed'] and 'com.kyobo.ebook.common.b2c' not in r['crash_log'] for r in result.values()),'Runtime not proven'
-            PY
+          script: bash "$RUNNER_TEMP/ebook-runtime.sh"
       - name: Upload only diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
