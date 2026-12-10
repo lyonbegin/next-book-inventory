@@ -74,34 +74,14 @@ public final class ModuleFiles {
         for(String candidate:(Process.is64Bit()?Build.SUPPORTED_64_BIT_ABIS:Build.SUPPORTED_32_BIT_ABIS))
             if(available.contains(candidate)){abi=candidate;break;}
         if(!available.isEmpty()&&abi==null)throw new IOException("No process-compatible native ABI: "+available);
-        StringBuilder identity=new StringBuilder();for(File p:parts)identity.append(p.getName());
-        MessageDigest md=MessageDigest.getInstance("SHA-256");
-        StringBuilder key=new StringBuilder();for(byte b:md.digest(identity.toString().getBytes("UTF-8")))key.append(String.format(Locale.ROOT,"%02x",b&255));
-        File nativeDir=mkdir(new File(root,"native/"+key+"/"+(abi==null?"none":abi)));
-        Set<String> seen=new HashSet<>();
-        if(abi!=null)for(File part:parts)try(ZipFile zip=new ZipFile(part)) {
-            Enumeration<? extends ZipEntry> entries=zip.entries();
-            while(entries.hasMoreElements()) {
-                ZipEntry entry=entries.nextElement();String name=entry.getName();
-                if(!name.startsWith("lib/"+abi+"/")||!name.endsWith(".so"))continue;
-                String basename=name.substring(name.lastIndexOf('/')+1);
-                if(!basename.matches("[A-Za-z0-9_.+-]+\\.so")||!seen.add(basename))throw new IOException("Ambiguous native entry "+name);
-                File target=new File(nativeDir,basename);
-                File temp=File.createTempFile("native-",".tmp",nativeDir);
-                try {
-                    try(InputStream in=zip.getInputStream(entry);FileOutputStream out=new FileOutputStream(temp)) {
-                        byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);out.getFD().sync();
-                    }
-                    if(target.exists()) {
-                        if(!digest(temp).equals(digest(target)))throw new IOException("Native library hash mismatch");
-                    } else {
-                        if(!temp.setReadOnly()||!temp.renameTo(target))throw new IOException("Cannot seal native library");
-                    }
-                }finally{temp.delete();}
-            }
-        }
+        // Use Android's installed APK native library namespace rather than directly
+        // extracting ARM64 machine code into app-private data on x86 translation.
+        File nativeDir=new File(host.getApplicationInfo().nativeLibraryDir);
+        String installedNativePath=nativeDir.getAbsolutePath();
+        if(abi!=null) installedNativePath+=File.pathSeparator+host.getApplicationInfo().sourceDir+"!/lib/"+abi;
+        android.util.Log.i("DUAL_INIT_TRIAL","EBOOK_NATIVE_PATH "+installedNativePath+" abi="+abi);
         StringBuilder path=new StringBuilder();for(File part:parts){if(path.length()>0)path.append(File.pathSeparator);path.append(part.getAbsolutePath());}
         File cache=mkdir(new File(host.getCodeCacheDir(),"modules/"+owner));
-        return new ModuleFiles(owner,parts,nativeDir,new ModuleLoader(path.toString(),cache.getAbsolutePath(),nativeDir.getAbsolutePath()));
+        return new ModuleFiles(owner,parts,nativeDir,new ModuleLoader(path.toString(),cache.getAbsolutePath(),installedNativePath));
     }
 }
