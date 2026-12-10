@@ -1,0 +1,106 @@
+name: eBook original grayscale single APK
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/ebook-original-grayscale-single.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-original-resource-only
+          run-id: 48544733209
+          github-token: ${{ github.token }}
+          path: input
+      - name: Merge exact grayscale resource-only splits, preserve DEX and SO
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p splits evidence dist
+          echo '77452d6a5faf0fc1ad6a74325faaa4389b386abe357ce37b5911318d3a13f9ed  input/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.zip' | sha256sum -c -
+          unzip -oq input/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.zip -d splits
+          curl -fsSL --retry 3 https://api.github.com/repos/REAndroid/APKEditor/releases/tags/V1.4.3 -o release.json
+          url="$(python -c 'import json; x=json.load(open("release.json")); print(next(a["browser_download_url"] for a in x["assets"] if a["name"].endswith(".jar")))' )"
+          curl -fsSL --retry 3 "$url" -o APKEditor.jar
+          sha256sum APKEditor.jar > evidence/tool-sha256.txt
+          java -Xmx4g -jar APKEditor.jar m -i splits -o unsigned.apk -validate-modules -clean-meta | tee evidence/merge.log
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$bt/apksigner" ]; then sdkmanager 'build-tools;35.0.0'; fi
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias ebook -dname 'CN=Resource grayscale debug' -keyalg RSA -keysize 2048 -validity 90
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          "$bt/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android --out dist/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk aligned.apk
+          "$bt/apksigner" verify --verbose dist/*.apk > evidence/signature.txt
+          "$bt/aapt2" dump resources dist/*.apk > evidence/resources.txt
+          "$bt/aapt" dump badging dist/*.apk > evidence/badging.txt
+          grep -F "package: name='com.kyobo.ebook.common.b2c'" evidence/badging.txt
+          python - <<'PY'
+          import zipfile,pathlib,hashlib,json,re
+          relevant=lambda n: bool(re.fullmatch(r'classes(?:\d+)?\.dex',n)) or n.startswith('lib/') and n.endswith('.so')
+          before={}
+          for p in pathlib.Path('splits').glob('*.apk'):
+              with zipfile.ZipFile(p) as z:
+                  for n in z.namelist():
+                      if relevant(n):
+                          h=hashlib.sha256(z.read(n)).hexdigest()
+                          assert n not in before or before[n]==h,n
+                          before[n]=h
+          with zipfile.ZipFile(next(pathlib.Path('dist').glob('*.apk'))) as z:
+              after={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if relevant(n)}
+          assert before==after
+          assert sum(n.endswith('.dex') for n in after)==6
+          assert sum(n.endswith('.so') for n in after)==14
+          pathlib.Path('evidence/payload-check.json').write_text(json.dumps({'unchanged_dex':6,'unchanged_so':14,'sha256':after},indent=2))
+          PY
+          sha256sum dist/*.apk > evidence/apk-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          path: dist/*.apk
+      - name: KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Prepare single APK launch check
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/single-gray.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge >> evidence/abi.txt
+          adb logcat -c
+          adb install --abi arm64-v8a --no-incremental dist/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk | tee evidence/install.txt
+          adb shell am start -W -n "$pkg/.ui.introV2.IntroV2DefaultAlias" | tee evidence/launch.txt
+          sleep 12
+          adb shell pidof "$pkg" | tee evidence/pid.txt
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' > evidence/top.txt || true
+          adb logcat -b crash -d -v threadtime > evidence/crash.txt
+          adb exec-out screencap -p > evidence/screen.png
+          test -s evidence/pid.txt
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/single-gray.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-grayscale-single-evidence
+          path: evidence
