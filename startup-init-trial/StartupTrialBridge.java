@@ -4,6 +4,8 @@ import android.app.Application;
 import android.app.Activity;
 import android.os.Bundle;
 import android.app.Instrumentation;
+import android.content.ContentProvider;
+import android.content.pm.ProviderInfo;
 import android.util.Log;
 
 /** Initializer-only trial. No eBook UI, component routing, or package identity substitution. */
@@ -34,6 +36,19 @@ public final class StartupTrialBridge {
             ebook = inst.newApplication(files.loader,"com.kyobo.ebook.common.b2c.B2CApplication",context);
             context.bindApplication(ebook);
             Log.i(TAG,"EBOOK_ATTACH_RETURN");
+            stage="firebaseProvider";
+            Log.i(TAG,"EBOOK_FIREBASE_PROVIDER_BEGIN");
+            Class<?> p = Class.forName("com.google.firebase.provider.FirebaseInitProvider", true, files.loader);
+            ContentProvider provider = p.asSubclass(ContentProvider.class).getDeclaredConstructor().newInstance();
+            ProviderInfo info = new ProviderInfo();
+            info.name = p.getName();
+            info.packageName = host.getPackageName();
+            info.applicationInfo = host.getApplicationInfo();
+            info.authority = host.getPackageName()+".ebook.inittrial.firebase";
+            info.exported = false;
+            info.grantUriPermissions = false;
+            provider.attachInfo(context, info);
+            Log.i(TAG,"EBOOK_FIREBASE_PROVIDER_RETURN");
             stage="onCreate";
             Log.i(TAG,"EBOOK_ONCREATE_BEGIN");
             inst.callApplicationOnCreate(ebook);
