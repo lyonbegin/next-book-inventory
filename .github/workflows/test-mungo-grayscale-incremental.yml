@@ -1,0 +1,200 @@
+name: Test Mungo grayscale resource-only incremental APK
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-grayscale-incremental.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: KVM and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p evidence input
+          sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | head -1)"
+          if [ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]; then "$sdk" 'build-tools;35.0.0'; fi
+          python -c 'import PIL' || python -m pip install pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-actual-apk-and-evidence
+          run-id: 48487532714
+          github-token: ${{ github.token }}
+          path: input
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - name: Match original bitmap paths by resource ID and configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'f7a64353c5fe109f51b5a04c8b459aa48107a9707a17472f67ecb87e33928cc7  input/test-mungo-debug.apk' | sha256sum -c -
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  '"$RUNNER_TEMP/kyobo-originals/store.apk" | sha256sum -c -
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt2" dump resources "$RUNNER_TEMP/kyobo-originals/store.apk" > "$RUNNER_TEMP/original-resources.txt"
+          "$bt/aapt2" dump resources input/test-mungo-debug.apk > "$RUNNER_TEMP/baseline-resources.txt"
+          cat > "$RUNNER_TEMP/patch.py" <<'PY'
+          import pathlib,re,zipfile,io,struct,zlib,hashlib,json,os,collections
+          from PIL import Image,ImageOps
+          tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          original=tmp/'kyobo-originals/store.apk'
+          baseline=pathlib.Path('input/test-mungo-debug.apk')
+          out=pathlib.Path('evidence')
+          ext=('.png','.jpg','.jpeg','.webp')
+          def isimage(p):return p.lower().endswith(ext)
+          def resource_map(p):
+              result={}; rid=None
+              for line in p.read_text().splitlines():
+                  m=re.search(r'\bresource\s+(0x[0-9a-fA-F]+)\b',line)
+                  if m:rid=m[1];continue
+                  m=re.search(r'^\s*\(([^)]*)\).*?\b(res/[^\s,)]+\.(?:png|jpg|jpeg|webp))(?=\s|$|[,)])',line,re.I)
+                  if m and rid:
+                      key=rid,m[1]
+                      if key in result and result[key]!=m[2]:raise ValueError(('ambiguous',key))
+                      result[key]=m[2]
+              return result
+          a=resource_map(tmp/'original-resources.txt');b=resource_map(tmp/'baseline-resources.txt')
+          print('Compiled image resource ID/config matches:',len(a),len(b),len(a.keys()&b.keys()))
+          mapping={}
+          for k in a.keys()&b.keys():
+              dst,src=b[k],a[k]
+              if dst in mapping and mapping[dst]!=src:raise ValueError(('conflicting image paths',dst))
+              mapping[dst]=src
+          def chunks(blob):
+              assert blob[:8]==b'\x89PNG\r\n\x1a\n'
+              offset=8
+              while offset<len(blob):
+                  n=struct.unpack_from('>I',blob,offset)[0];t=blob[offset+4:offset+8]
+                  yield t,blob[offset+8:offset+8+n]
+                  offset+=n+12
+          def pack(t,d):return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+          def gray(raw,name):
+              with Image.open(io.BytesIO(raw)) as im:
+                  src=im.convert('RGBA');l=ImageOps.grayscale(src)
+                  result=Image.merge('RGBA',(l,l,l,src.getchannel('A')))
+              target=io.BytesIO()
+              if name.lower().endswith('.png'):
+                  result.save(target,format='PNG')
+                  android_chunks=[]
+                  for t,d in chunks(raw):
+                      if t in (b'npTc',b'npLb',b'npOl'):
+                          if t==b'npTc':
+                              # Keep stretch/padding geometry; invalidate cached nontransparent cell colors.
+                              count=d[3];start=len(d)-count*4
+                              assert start>=32
+                              color=bytearray(d)
+                              for off in range(start,len(d),4):
+                                  if struct.unpack_from('>I',color,off)[0] not in (0,1):
+                                      struct.pack_into('>I',color,off,1)
+                              d=bytes(color)
+                          android_chunks.append((t,d))
+                  fresh=target.getvalue()
+                  encoded=fresh[:8]+b''.join(pack(t,d)+(b''.join(pack(x,y) for x,y in android_chunks) if t==b'IHDR' else b'') for t,d in chunks(fresh))
+              elif name.lower().endswith(('.jpg','.jpeg')):
+                  result.convert('RGB').save(target,format='JPEG',quality=95);encoded=target.getvalue()
+              else:
+                  result.save(target,format='WEBP',lossless=True);encoded=target.getvalue()
+              with Image.open(io.BytesIO(encoded)) as im:
+                  check=im.convert('RGBA')
+                  assert check.size==src.size
+                  r,g,b,alpha=check.split()
+                  assert r.tobytes()==g.tobytes()==b.tobytes()
+                  if not name.lower().endswith(('.jpg','.jpeg')):assert alpha.tobytes()==src.getchannel('A').tobytes()
+              return encoded,src.size
+          def sig(n):
+              return bool(re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',n,re.I))
+          with zipfile.ZipFile(original) as za,zipfile.ZipFile(baseline) as zb:
+              names=set(za.namelist());dest={n for n in zb.namelist() if isimage(n)}
+              for n in dest:
+                  if n.startswith('assets/') and n in names:mapping[n]=n
+              missing=dest-mapping.keys()
+              if missing:
+                  print('Missing image mapping:',sorted(missing)[:20])
+                  print('Original resource dump sample:',[x for x in (tmp/'original-resources.txt').read_text().splitlines() if 'png' in x][:10])
+                  raise AssertionError(f'{len(missing)} image paths unmatched')
+              rows=[]
+              with zipfile.ZipFile(tmp/'unsigned.apk','w') as z:
+                  for info in zb.infolist():
+                      n=info.filename
+                      if sig(n):continue
+                      raw=zb.read(n)
+                      if n in dest:
+                          source=mapping[n];new,size=gray(za.read(source),source)
+                          rows.append({'target':n,'source':source,'size':size,'sha256':hashlib.sha256(new).hexdigest()})
+                          raw=new
+                      z.writestr(info,raw)
+              with zipfile.ZipFile(tmp/'unsigned.apk') as z:
+                  untouched=[n for n in zb.namelist() if n not in dest and not sig(n)]
+                  assert all(z.read(n)==zb.read(n) for n in untouched)
+                  assert set(z.namelist())==set(zb.namelist())-{n for n in zb.namelist() if sig(n)}
+                  assert len(rows)==len(dest)==365
+                  assert z.testzip() is None
+              report={'bitmap_count':len(rows),'non_image_entries_byte_identical':len(untouched),'dex_byte_identical':all(n in untouched for n in ('classes.dex','classes2.dex')),'manifest_byte_identical':'AndroidManifest.xml' in untouched,'resource_table_byte_identical':'resources.arsc' in untouched,'mode':'grayscale only; source geometry and alpha retained; no DEX, XML, or resources table recompilation','files':rows}
+              (out/'resource-patch-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+              print(json.dumps({k:v for k,v in report.items() if k!='files'},indent=2))
+          PY
+          python "$RUNNER_TEMP/patch.py"
+          "$bt/zipalign" -P 16 -f 4 "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/gray.jks" -storepass android -keypass android -alias debug -dname 'CN=Test Mungo grayscale debug' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/gray.jks" --ks-pass pass:android --key-pass pass:android --out evidence/test-mungo-grayscale-debug.apk "$RUNNER_TEMP/aligned.apk"
+          "$bt/apksigner" verify --verbose evidence/test-mungo-grayscale-debug.apk | tee evidence/signature.txt
+          sha256sum evidence/test-mungo-grayscale-debug.apk | tee evidence/sha256.txt
+      - name: Prepare runtime
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/gray-test.sh" <<'SH'
+          set -euo pipefail
+          pkg=testmungo.store
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt; adb logcat -d -v threadtime > evidence/logcat.txt' EXIT
+          adb shell input keyevent 82
+          adb install --no-incremental evidence/test-mungo-grayscale-debug.apk | tee evidence/install.txt
+          adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt
+          for i in 1 2 3; do
+            sleep 8
+            adb exec-out screencap -p > "evidence/screen-$i.png"
+            adb shell pidof "$pkg" > "evidence/pid-$i.txt" || true
+            adb shell uiautomator dump /data/local/tmp/gray.xml >/dev/null && adb pull /data/local/tmp/gray.xml "evidence/ui-$i.xml"
+          done
+          grep -q '테스트 문고' evidence/ui-3.xml
+          grep -q '계속하기' evidence/ui-3.xml
+          for i in 1 2 3; do test -s "evidence/pid-$i.txt"; done
+          adb shell input tap 540 2220
+          sleep 5
+          adb exec-out screencap -p > evidence/after-button.png
+          adb shell uiautomator dump /data/local/tmp/gray-after.xml >/dev/null && adb pull /data/local/tmp/gray-after.xml evidence/after-button.xml
+          grep -q 'com.google.android.permissioncontroller' evidence/after-button.xml
+          adb shell pidof "$pkg" | tee evidence/after-button-pid.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          echo GRAYSCALE_INITIAL_UI_AND_BUTTON_PASS | tee evidence/result.txt
+          SH
+      - name: Test resource-only APK on API36 KVM
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/gray-test.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-mungo-grayscale-incremental-evidence
+          path: evidence/
