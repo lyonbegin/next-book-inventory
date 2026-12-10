@@ -2,7 +2,7 @@ name: Kyobo eBook host integrated APK
 on:
   push:
     branches: [feature/kyobo-ebook-host-20261211]
-    paths: [.github/workflows/kyobo-ebook-host-device.yml, ebook-host-trial/**]
+    paths: [.github/workflows/kyobo-ebook-host-device.yml, ebook-host-trial/**, startup-init-trial/ModuleContext.java]
   workflow_dispatch:
 permissions:
   contents: read
