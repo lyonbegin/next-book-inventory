@@ -1,0 +1,559 @@
+name: Test Mungo eBook independent grayscale variant
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-ebook-independent.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: KVM and tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p evidence
+          sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | head -1)"
+          if [ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]; then "$sdk" 'build-tools;35.0.0'; fi
+          python -c 'import PIL' || python -m pip install pillow
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - name: Verify original split APKs and disassemble six DEX
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ebook-variant"
+          mkdir -p "$work"/{original,dex,tools,rebuilt-dex}
+          cd "$work"
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  '"$RUNNER_TEMP/kyobo-originals/splits.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/kyobo-originals/splits.zip" -d original
+          cd original
+          sha256sum -c <<'HASHES'
+          fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  base.apk
+          db54ddde0e8695444eea504adad31fda093aa38b0290baedeef4fa61ab41e66f  split_config.arm64_v8a.apk
+          2dba0d53171d5921ca2291f1bcb6e496d3244393b38f1b87a7e8def95f95d339  split_config.ko.apk
+          b063e06305341a96fa391b5185506929417c8192790b51b84a75a8d95f9404a7  split_config.xxhdpi.apk
+          HASHES
+          cd ..
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o tools/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o tools/smali.jar
+          unzip -oq original/base.apk 'classes*.dex' -d dex
+          for n in classes classes2 classes3 classes4 classes5 classes6; do
+            java -Xmx3g -jar tools/baksmali.jar disassemble --api 29 -j 2 -o "$n" "dex/$n.dex"
+          done
+      - name: Relocate internal class names, preserve native contracts, grayscale original resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ebook-variant"
+          cat > transform.py <<'PY'
+          import pathlib,re,struct,zipfile,io,zlib,copy,os,json,collections
+          from PIL import Image,ImageOps,ImageSequence
+          OLD='com.kyobo.ebook.common.b2c'
+          NEW='testmungo.ebook'
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'ebook-variant'
+          out=pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'evidence'
+          out.mkdir(exist_ok=True)
+          groups=['classes']+['classes'+str(i) for i in range(2,7)]
+          classes={}
+          classpat=re.compile(r'^\.class\s+.*?\b(L[^;]+;)\s*
+          PY
+          python transform.py
+          for n in classes classes2 classes3 classes4 classes5 classes6; do
+            java -Xmx3g -jar tools/smali.jar assemble --api 29 -j 2 -o "rebuilt-dex/$n.dex" "relocated/$n"
+          done
+          PACK=1 python transform.py
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias ebook -dname 'CN=Test EBook Internal Debug' -keyalg RSA -keysize 2048 -validity 30
+          mkdir -p "$GITHUB_WORKSPACE/evidence/apk"
+          for p in unsigned/*.apk; do
+            n="$(basename "$p")"
+            "$bt/zipalign" -P 16 -f 4 "$p" "aligned-$n"
+            "$bt/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out "$GITHUB_WORKSPACE/evidence/apk/$n" "aligned-$n"
+            "$bt/apksigner" verify --verbose "$GITHUB_WORKSPACE/evidence/apk/$n" >> "$GITHUB_WORKSPACE/evidence/signatures.txt"
+            "$bt/aapt2" dump resources "$GITHUB_WORKSPACE/evidence/apk/$n" > /dev/null
+          done
+          "$bt/aapt" dump badging "$GITHUB_WORKSPACE/evidence/apk/base.apk" | grep -E "^(package:|application-label:|launchable-activity:|sdkVersion:|targetSdkVersion:)" | tee "$GITHUB_WORKSPACE/evidence/badging.txt"
+          cd "$GITHUB_WORKSPACE/evidence/apk"
+          sha256sum *.apk > ../apk-sha256.txt
+      - name: Prepare actual first-run integration test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/test-ebook.sh" <<'SH'
+          set -euo pipefail
+          pkg=testmungo.ebook
+          adb shell input keyevent 82
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt; adb logcat -d -v threadtime > evidence/logcat.txt' EXIT
+          adb install-multiple --abi arm64-v8a --no-incremental evidence/apk/base.apk evidence/apk/split_config.arm64_v8a.apk evidence/apk/split_config.ko.apk evidence/apk/split_config.xxhdpi.apk | tee evidence/install.txt
+          adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tee evidence/resolved.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          capture(){
+            n="$1"
+            adb shell pidof "$pkg" > "evidence/$n-pid.txt" || true
+            adb shell dumpsys activity activities > "evidence/$n-activity.txt"
+            adb exec-out screencap -p > "evidence/$n.png"
+            adb shell uiautomator dump /data/local/tmp/ebook.xml >/dev/null && adb pull /data/local/tmp/ebook.xml "evidence/$n.xml"
+          }
+          sleep 12;capture guide-1
+          test -s evidence/guide-1-pid.txt
+          for page in 2 3 4 5; do
+            adb shell input swipe 950 1200 130 1200 450
+            sleep 4;capture "guide-$page"
+            test -s "evidence/guide-$page-pid.txt"
+          done
+          xy="$(python - <<'PY'
+          import re,xml.etree.ElementTree as E
+          for n in E.parse('evidence/guide-5.xml').iter('node'):
+              if n.get('package')=='testmungo.ebook' and n.get('class')=='android.widget.Button' and n.get('clickable')=='true':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
+          else:
+              if 'WorkThroughActivity' in open('evidence/guide-5-activity.txt').read():print(540,2205)
+              else:raise SystemExit('Expected guide button not found')
+          PY
+          )"
+          echo "$xy" > evidence/click.txt
+          adb shell input tap $xy
+          sleep 8;capture after-button
+          test -s evidence/after-button-pid.txt
+          grep -q 'PermissionActivity' evidence/after-button-activity.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          echo EBOOK_INITIAL_GUIDE_AND_BUTTON_PASS > evidence/result.txt
+          SH
+      - name: Test eBook split set on API36 KVM with ARM64 native bridge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/test-ebook.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-mungo-ebook-independent-evidence
+          path: evidence/
+,re.M)
+          for group in groups:
+              for p in (root/group).rglob('*.smali'):
+                  k=classpat.search(p.read_text())[1][1:-1]
+                  assert k not in classes,k
+                  classes[k]=(group,p)
+          assert len(classes)==42962,len(classes)
+          # Native vendor bridges, DRM, security and OS contracts are preserved intact.
+          prefixes=('android/','androidx/graphics/path/','com/scottyab/rootbeer/','com/sec/detectfrida/','com/diotek/','com/fasoo/','udk/android/','com/kyobo/ebook/common/b2c/drm/','kr/co/unidocs/')
+          keep={k for k in classes if k.startswith(prefixes)}
+          mapping={k:(k if k in keep else 'testebook/'+k) for k in classes}
+          dotmap={k.replace('/','.'):v.replace('/','.') for k,v in mapping.items()}
+          descriptor=re.compile(r'L([A-Za-z0-9_$/-]+);')
+          qualified=re.compile(r'(?<![\w$./])(?:[A-Za-z0-9_$]+[./])+[A-Za-z0-9_$]+')
+          def rewrite_token(t):
+              if t in dotmap:return dotmap[t]
+              if t in mapping:return mapping[t]
+              if t==OLD or t.startswith(OLD+'.'):return NEW+t[len(OLD):]
+              return t
+          def names(s):
+              s=descriptor.sub(lambda m:'L'+mapping.get(m[1],m[1])+';',s)
+              return qualified.sub(lambda m:rewrite_token(m[0]),s)
+          brand=[('교보문고 eBook','테스트 전자책'),('교보eBook','테스트 전자책'),('교보 eBook','테스트 전자책'),('교보이북','테스트 전자책'),('교보 이북','테스트 전자책'),('교보문고','테스트 문고'),('교보전자책','테스트 전자책'),('KYOBO eBook','TEST EBOOK'),('Kyobo eBook','Test eBook')]
+          def branding(s):
+              for a,b in brand:s=s.replace(a,b)
+              return s
+          labels={'확인':'계속하기','다음':'다음 단계','시작하기':'전자책 시작','건너뛰기':'안내 건너뛰기','앱 접근 권한 안내':'테스트 전자책 · 권한 설정','필수 접근 권한':'필요한 권한','선택 접근 권한':'기능별 추가 권한'}
+          def label(s):
+              return labels.get(s,branding(s))
+          def manifest_string(s):
+              # Resolve relative component/alias names to explicit full name.
+              if s.startswith('.') and len(s)>1 and (OLD+s in dotmap or s.startswith('.ui.')):
+                  return dotmap.get(OLD+s,NEW+s)
+              if s.startswith('com.google.firebase.components:'):
+                  p,_,v=s.partition(':');return p+':'+dotmap.get(v,v)
+              return label(names(s))
+          stale=collections.Counter()
+          if os.getenv('PACK')!='1':
+              for k,(group,p) in classes.items():
+                  s=branding(names(p.read_text()))
+                  dest=root/'relocated'/group/(mapping[k]+'.smali')
+                  dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text(s)
+                  assert classpat.search(s)[1][1:-1]==mapping[k]
+                  for q in descriptor.findall(s):
+                      if q in mapping and mapping[q]!=q:stale[q]+=1
+              assert not stale,stale.most_common(20)
+              print('Class mappings:',len(classes),len(keep),'stale',len(stale),flush=True)
+              
+          # Android string-pool transform: indices, styles, XML hierarchy and resource IDs are retained.
+          def u16(a,o):return struct.unpack_from('<H',a,o)[0]
+          def u32(a,o):return struct.unpack_from('<I',a,o)[0]
+          def set32(a,o,x):struct.pack_into('<I',a,o,x)
+          def len8(a,o):
+              n=a[o];o+=1
+              if n&128:n=((n&127)<<8)|a[o];o+=1
+              return n,o
+          def len16(a,o):
+              n=u16(a,o);o+=2
+              if n&0x8000:n=((n&0x7fff)<<16)|u16(a,o);o+=2
+              return n,o
+          def out8(n):
+              assert n<32768
+              return bytes((n,)) if n<128 else bytes((0x80|(n>>8),n&255))
+          def out16(n):
+              return struct.pack('<H',n) if n<32768 else struct.pack('<HH',0x8000|(n>>16),n&65535)
+          def pool(a,fn):
+              hs=u16(a,2);cnt,sc,flags,ss,st=struct.unpack_from('<IIIII',a,8)
+              utf=bool(flags&0x100);offsets=[];payload=bytearray();changed=0
+              for i in range(cnt):
+                  pos=ss+u32(a,hs+i*4)
+                  if utf:
+                      _,q=len8(a,pos);n,q=len8(a,q);v=a[q:q+n].decode('utf-8',errors='surrogatepass')
+                  else:
+                      n,q=len16(a,pos);v=a[q:q+2*n].decode('utf-16-le',errors='surrogatepass')
+                  styled=i<sc and u32(a,hs+cnt*4+i*4)!=0xffffffff
+                  nv=fn(v) if not styled else v
+                  changed+=nv!=v
+                  offsets.append(len(payload))
+                  if utf:
+                      b=nv.encode('utf-8',errors='surrogatepass');n=len(nv.encode('utf-16-le',errors='surrogatepass'))//2
+                      payload+=out8(n)+out8(len(b))+b+b'\0'
+                  else:
+                      b=nv.encode('utf-16-le',errors='surrogatepass');payload+=out16(len(b)//2)+b+b'\0\0'
+              if not changed:return a,0
+              while len(payload)%4:payload.append(0)
+              header=bytearray(a[:hs]);set32(header,16,flags&~1)
+              offsets_bytes=b''.join(struct.pack('<I',x) for x in offsets)
+              style_offsets=a[hs+cnt*4:hs+(cnt+sc)*4]
+              start=hs+len(offsets_bytes)+len(style_offsets)
+              stdata=a[st:] if st else b''
+              set32(header,20,start);set32(header,24,start+len(payload) if st else 0)
+              res=header+offsets_bytes+style_offsets+payload+stdata;set32(res,4,len(res))
+              return bytes(res),changed
+          def recolor(v):
+              aa=(v>>24)&255;r=(v>>16)&255;g=(v>>8)&255;b=v&255
+              if aa==0:return v
+              if max(r,g,b)-min(r,g,b)<15:
+                  if min(r,g,b)>238:rgb=0xf5f1e8
+                  elif max(r,g,b)<45:rgb=0x25233b
+                  else:return v
+              else:rgb=0x7554ba if (r+g+b)/3<155 else 0xd2a875
+              return (aa<<24)|rgb
+          def color_value(a,p):
+              if p+8<=len(a) and u16(a,p)==8 and 0x1c<=a[p+3]<=0x1f:
+                  old=u32(a,p+4);new=recolor(old)
+                  if old!=new:
+                      set32(a,p+4,new);return 1
+              return 0
+          def xml(a,fn):
+              if len(a)<8 or u16(a,0)!=3:return a,0,0
+              h=u16(a,2);res=bytearray(a[:h]);i=h;n=c=0
+              while i<len(a):
+                  typ=u16(a,i);size=u32(a,i+4);assert size>=8 and i+size<=len(a)
+                  child=a[i:i+size]
+                  if typ==1:child,k=pool(child,fn);n+=k
+                  elif typ==0x102:
+                      child=bytearray(child);base=u16(child,2);start=u16(child,base+8);stride=u16(child,base+10);count=u16(child,base+12)
+                      if stride>=20:
+                          for j in range(count):c+=color_value(child,base+start+j*stride+12)
+                  res+=child;i+=size
+              set32(res,4,len(res));return bytes(res),n,c
+          def typechunk(a):
+              a=bytearray(a);hs=u16(a,2);flags=a[9];cnt=u32(a,12);start=u32(a,16)
+              if start>len(a):return bytes(a),0
+              offsets=[]
+              if flags&1:
+                  for i in range((start-hs)//4):offsets.append(u16(a,hs+i*4+2)*4)
+              elif flags&2:
+                  for i in range(min(cnt,(start-hs)//2)):
+                      x=u16(a,hs+i*2)
+                      if x!=0xffff:offsets.append(x*4)
+              else:
+                  for i in range(min(cnt,(start-hs)//4)):
+                      x=u32(a,hs+i*4)
+                      if x!=0xffffffff:offsets.append(x)
+              changed=0
+              for off in set(offsets):
+                  p=start+off
+                  if p+8>len(a):continue
+                  sz=u16(a,p);fl=u16(a,p+2)
+                  if fl&8:continue
+                  if fl&1 and p+16<=len(a):
+                      n=u32(a,p+12)
+                      if p+sz+n*12<=len(a):
+                          for i in range(n):changed+=color_value(a,p+sz+12*i+4)
+                  elif sz>=8:changed+=color_value(a,p+sz)
+              return bytes(a),changed
+          def table(a):
+              if len(a)<12 or u16(a,0)!=2:return a,0,0
+              h=u16(a,2);res=bytearray(a[:h]);i=h;ns=cs=0
+              while i<len(a):
+                  t=u16(a,i);size=u32(a,i+4);assert size>=8 and i+size<=len(a)
+                  ch=a[i:i+size]
+                  if t==1:ch,k=pool(ch,label);ns+=k
+                  elif t==0x200:
+                      ph=u16(ch,2);p=bytearray(ch[:ph]);old=ch[12:268].decode('utf-16-le').split('\0',1)[0]
+                      if old==OLD:
+                          b=NEW.encode('utf-16-le');p[12:268]=b+bytes(256-len(b))
+                      j=ph
+                      while j<len(ch):
+                          z=u32(ch,j+4);assert z>=8 and j+z<=len(ch)
+                          v=ch[j:j+z]
+                          if u16(v,0)==0x201:v,k=typechunk(v);cs+=k
+                          p+=v;j+=z
+                      set32(p,4,len(p));ch=bytes(p)
+                  res+=ch;i+=size
+              set32(res,4,len(res));return bytes(res),ns,cs
+          def chunks(raw):
+              i=8
+              while i<len(raw):
+                  n=struct.unpack_from('>I',raw,i)[0];yield raw[i+4:i+8],raw[i+8:i+8+n];i+=n+12
+          def pack(t,d):return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+          def grayscale(raw,name):
+              with Image.open(io.BytesIO(raw)) as im:
+                  frames=[];times=[]
+                  loop=im.info.get('loop',0);size=im.size
+                  for frame in ImageSequence.Iterator(im):
+                      rgba=frame.convert('RGBA');l=ImageOps.grayscale(rgba);frames.append(Image.merge('RGBA',(l,l,l,rgba.getchannel('A'))));times.append(frame.info.get('duration',100))
+              o=io.BytesIO();suf=pathlib.Path(name).suffix.lower()
+              if suf=='.png':
+                  frames[0].save(o,format='PNG')
+                  special=[]
+                  for t,d in chunks(raw):
+                      if t in (b'npTc',b'npLb',b'npOl'):
+                          if t==b'npTc':
+                              count=d[3];start=len(d)-count*4;assert start>=32
+                              d=bytearray(d)
+                              for off in range(start,len(d),4):
+                                  if struct.unpack_from('>I',d,off)[0] not in (0,1):struct.pack_into('>I',d,off,1)
+                              d=bytes(d)
+                          special.append((t,d))
+                  new=o.getvalue();encoded=new[:8]+b''.join(pack(t,d)+(b''.join(pack(x,y) for x,y in special) if t==b'IHDR' else b'') for t,d in chunks(new))
+              elif suf=='.gif':
+                  frames[0].save(o,format='GIF',save_all=True,append_images=frames[1:],loop=loop,duration=times,disposal=2);encoded=o.getvalue()
+              elif suf=='.webp':
+                  frames[0].save(o,format='WEBP',lossless=True,save_all=len(frames)>1,append_images=frames[1:],duration=times,loop=loop);encoded=o.getvalue()
+              else:
+                  frames[0].convert('RGB').save(o,format='JPEG',quality=95);encoded=o.getvalue()
+              with Image.open(io.BytesIO(encoded)) as im:
+                  for f in ImageSequence.Iterator(im):
+                      assert f.size==size
+                      r,g,b=f.convert('RGB').split();assert r.tobytes()==g.tobytes()==b.tobytes(),name
+              return encoded
+          def sig(n):return bool(re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))
+          PY
+          python transform.py
+          for n in classes classes2 classes3 classes4 classes5 classes6; do
+            java -Xmx3g -jar tools/smali.jar assemble --api 29 -j 2 -o "rebuilt-dex/$n.dex" "relocated/$n"
+          done
+          PACK=1 python transform.py
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias ebook -dname 'CN=Test EBook Internal Debug' -keyalg RSA -keysize 2048 -validity 30
+          mkdir -p "$GITHUB_WORKSPACE/evidence/apk"
+          for p in unsigned/*.apk; do
+            n="$(basename "$p")"
+            "$bt/zipalign" -P 16 -f 4 "$p" "aligned-$n"
+            "$bt/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out "$GITHUB_WORKSPACE/evidence/apk/$n" "aligned-$n"
+            "$bt/apksigner" verify --verbose "$GITHUB_WORKSPACE/evidence/apk/$n" >> "$GITHUB_WORKSPACE/evidence/signatures.txt"
+            "$bt/aapt2" dump resources "$GITHUB_WORKSPACE/evidence/apk/$n" > /dev/null
+          done
+          "$bt/aapt" dump badging "$GITHUB_WORKSPACE/evidence/apk/base.apk" | grep -E "^(package:|application-label:|launchable-activity:|sdkVersion:|targetSdkVersion:)" | tee "$GITHUB_WORKSPACE/evidence/badging.txt"
+          cd "$GITHUB_WORKSPACE/evidence/apk"
+          sha256sum *.apk > ../apk-sha256.txt
+      - name: Prepare actual first-run integration test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/test-ebook.sh" <<'SH'
+          set -euo pipefail
+          pkg=testmungo.ebook
+          adb shell input keyevent 82
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt; adb logcat -d -v threadtime > evidence/logcat.txt' EXIT
+          adb install-multiple --abi arm64-v8a --no-incremental evidence/apk/base.apk evidence/apk/split_config.arm64_v8a.apk evidence/apk/split_config.ko.apk evidence/apk/split_config.xxhdpi.apk | tee evidence/install.txt
+          adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tee evidence/resolved.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          capture(){
+            n="$1"
+            adb shell pidof "$pkg" > "evidence/$n-pid.txt" || true
+            adb shell dumpsys activity activities > "evidence/$n-activity.txt"
+            adb exec-out screencap -p > "evidence/$n.png"
+            adb shell uiautomator dump /data/local/tmp/ebook.xml >/dev/null && adb pull /data/local/tmp/ebook.xml "evidence/$n.xml"
+          }
+          sleep 12;capture guide-1
+          test -s evidence/guide-1-pid.txt
+          for page in 2 3 4 5; do
+            adb shell input swipe 950 1200 130 1200 450
+            sleep 4;capture "guide-$page"
+            test -s "evidence/guide-$page-pid.txt"
+          done
+          xy="$(python - <<'PY'
+          import re,xml.etree.ElementTree as E
+          for n in E.parse('evidence/guide-5.xml').iter('node'):
+              if n.get('package')=='testmungo.ebook' and n.get('class')=='android.widget.Button' and n.get('clickable')=='true':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
+          else:
+              if 'WorkThroughActivity' in open('evidence/guide-5-activity.txt').read():print(540,2205)
+              else:raise SystemExit('Expected guide button not found')
+          PY
+          )"
+          echo "$xy" > evidence/click.txt
+          adb shell input tap $xy
+          sleep 8;capture after-button
+          test -s evidence/after-button-pid.txt
+          grep -q 'PermissionActivity' evidence/after-button-activity.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          echo EBOOK_INITIAL_GUIDE_AND_BUTTON_PASS > evidence/result.txt
+          SH
+      - name: Test eBook split set on API36 KVM with ARM64 native bridge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/test-ebook.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-mungo-ebook-independent-evidence
+          path: evidence/
+,n,re.I))
+          report={'classes':len(classes),'relocated_classes':len(classes)-len(keep),'preserved_native_platform_classes':len(keep),'native_libraries':'unchanged; security/DRM untouched','old_application_id':OLD,'new_application_id':NEW,'stale_types':len(stale),'splits':{}}
+          # Reassembly occurs in a separate step before this script's packaging phase.
+          (root/'report.json').write_text(json.dumps(report,indent=2))
+          if os.getenv('PACK')!='1':raise SystemExit(0)
+          for source in sorted((root/'original').glob('*.apk')):
+              stats={'bitmaps':0,'empty_bitmap_placeholders':0,'string_changes':0,'color_changes':0,'binary_xml_changed':0,'dex':0}
+              dest=root/'unsigned'/source.name;dest.parent.mkdir(exist_ok=True)
+              with zipfile.ZipFile(source) as za,zipfile.ZipFile(dest,'w') as zb:
+                  for info in za.infolist():
+                      n=info.filename
+                      if sig(n) or n in ('assets/dexopt/baseline.prof','assets/dexopt/baseline.profm'):continue
+                      data=za.read(n)
+                      if re.fullmatch(r'classes(?:\d+)?\.dex',n):
+                          data=(root/'rebuilt-dex'/n).read_bytes();stats['dex']+=1
+                      elif n=='AndroidManifest.xml':
+                          data,x,y=xml(data,manifest_string);stats['string_changes']+=x
+                      elif n=='resources.arsc':
+                          data,x,y=table(data);stats['string_changes']+=x;stats['color_changes']+=y
+                      elif n.startswith('res/') and n.endswith('.xml'):
+                          data,x,y=xml(data,lambda s:label(names(s)))
+                          stats['string_changes']+=x;stats['color_changes']+=y;stats['binary_xml_changed']+=bool(x+y)
+                      elif n.lower().endswith(('.png','.jpg','.jpeg','.webp','.gif')):
+                          if data:data=grayscale(data,n);stats['bitmaps']+=1
+                          else:stats['empty_bitmap_placeholders']+=1
+                      elif n.startswith('META-INF/services/'):
+                          try:
+                              data=names(data.decode('utf-8')).encode('utf-8')
+                              name=n.split('/')[-1];new=dotmap.get(name,name);info=copy.copy(info);info.filename='META-INF/services/'+new
+                          except UnicodeError:pass
+                      zb.writestr(copy.copy(info),data)
+              with zipfile.ZipFile(dest) as z:assert z.testzip() is None
+              report['splits'][source.name]=stats
+              print(source.name,stats,flush=True)
+          assert sum(x['bitmaps']+x['empty_bitmap_placeholders'] for x in report['splits'].values())==951
+          (out/'transform-summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          PY
+          python transform.py
+          for n in classes classes2 classes3 classes4 classes5 classes6; do
+            java -Xmx3g -jar tools/smali.jar assemble --api 29 -j 2 -o "rebuilt-dex/$n.dex" "relocated/$n"
+          done
+          PACK=1 python transform.py
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias ebook -dname 'CN=Test EBook Internal Debug' -keyalg RSA -keysize 2048 -validity 30
+          mkdir -p "$GITHUB_WORKSPACE/evidence/apk"
+          for p in unsigned/*.apk; do
+            n="$(basename "$p")"
+            "$bt/zipalign" -P 16 -f 4 "$p" "aligned-$n"
+            "$bt/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out "$GITHUB_WORKSPACE/evidence/apk/$n" "aligned-$n"
+            "$bt/apksigner" verify --verbose "$GITHUB_WORKSPACE/evidence/apk/$n" >> "$GITHUB_WORKSPACE/evidence/signatures.txt"
+            "$bt/aapt2" dump resources "$GITHUB_WORKSPACE/evidence/apk/$n" > /dev/null
+          done
+          "$bt/aapt" dump badging "$GITHUB_WORKSPACE/evidence/apk/base.apk" | grep -E "^(package:|application-label:|launchable-activity:|sdkVersion:|targetSdkVersion:)" | tee "$GITHUB_WORKSPACE/evidence/badging.txt"
+          cd "$GITHUB_WORKSPACE/evidence/apk"
+          sha256sum *.apk > ../apk-sha256.txt
+      - name: Prepare actual first-run integration test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/test-ebook.sh" <<'SH'
+          set -euo pipefail
+          pkg=testmungo.ebook
+          adb shell input keyevent 82
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt; adb logcat -d -v threadtime > evidence/logcat.txt' EXIT
+          adb install-multiple --abi arm64-v8a --no-incremental evidence/apk/base.apk evidence/apk/split_config.arm64_v8a.apk evidence/apk/split_config.ko.apk evidence/apk/split_config.xxhdpi.apk | tee evidence/install.txt
+          adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tee evidence/resolved.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          capture(){
+            n="$1"
+            adb shell pidof "$pkg" > "evidence/$n-pid.txt" || true
+            adb shell dumpsys activity activities > "evidence/$n-activity.txt"
+            adb exec-out screencap -p > "evidence/$n.png"
+            adb shell uiautomator dump /data/local/tmp/ebook.xml >/dev/null && adb pull /data/local/tmp/ebook.xml "evidence/$n.xml"
+          }
+          sleep 12;capture guide-1
+          test -s evidence/guide-1-pid.txt
+          for page in 2 3 4 5; do
+            adb shell input swipe 950 1200 130 1200 450
+            sleep 4;capture "guide-$page"
+            test -s "evidence/guide-$page-pid.txt"
+          done
+          xy="$(python - <<'PY'
+          import re,xml.etree.ElementTree as E
+          for n in E.parse('evidence/guide-5.xml').iter('node'):
+              if n.get('package')=='testmungo.ebook' and n.get('class')=='android.widget.Button' and n.get('clickable')=='true':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
+          else:
+              if 'WorkThroughActivity' in open('evidence/guide-5-activity.txt').read():print(540,2205)
+              else:raise SystemExit('Expected guide button not found')
+          PY
+          )"
+          echo "$xy" > evidence/click.txt
+          adb shell input tap $xy
+          sleep 8;capture after-button
+          test -s evidence/after-button-pid.txt
+          grep -q 'PermissionActivity' evidence/after-button-activity.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          echo EBOOK_INITIAL_GUIDE_AND_BUTTON_PASS > evidence/result.txt
+          SH
+      - name: Test eBook split set on API36 KVM with ARM64 native bridge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/test-ebook.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-mungo-ebook-independent-evidence
+          path: evidence/
