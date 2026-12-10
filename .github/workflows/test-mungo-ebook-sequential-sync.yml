@@ -1,0 +1,192 @@
+name: eBook sequential bookshelf sync comparison
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/test-mungo-ebook-sequential-sync.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p original single evidence
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-signature-repaired-single-apk
+          run-id: 48501522872
+          github-token: ${{ github.token }}
+          path: single
+      - name: Verify exact original
+        run: |
+          set -euo pipefail
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  '"$RUNNER_TEMP/kyobo-originals/splits.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/kyobo-originals/splits.zip" -d original
+      - name: Verify exact user Fix1 APK
+        run: |
+          echo '6301679714c7236b629a847fb4e4a34bb358e88bd54783ff0a27f5c91f77fe3c  single/diagnostic.apk' | sha256sum -c -
+      - name: Prepare sequential comparison script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/sync_compare.py" <<'PY'
+          import pathlib, subprocess, time, re, xml.etree.ElementTree as ET, json, os, shlex, collections
+          P=pathlib.Path
+          def adb(*a, timeout=45):
+              return subprocess.run(['adb',*a],capture_output=True,timeout=timeout)
+          def out(*a,**kw):
+              r=adb(*a,**kw);return (r.stdout+r.stderr).decode('utf8','replace')
+          def tap(x,y):out('shell','input','tap',str(x),str(y))
+          def nodes_top():
+              act=out('shell','dumpsys','activity','activities')
+              top=next((l.strip() for l in act.splitlines() if 'topResumedActivity' in l),'')
+              adb('shell','uiautomator','dump','/data/local/tmp/sync-ui.xml',timeout=30)
+              try:
+                  nodes=list(ET.fromstring(adb('exec-out','cat','/data/local/tmp/sync-ui.xml').stdout).iter('node'))
+              except ET.ParseError:nodes=[]
+              return nodes,top
+          def label(n):return re.sub(r'\s+','',(n.get('text') or n.get('content-desc') or '')).lower()
+          def coord(n):
+              v=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+              if len(v)==4 and v[2]>v[0] and v[3]>v[1]:return ((v[0]+v[2])//2,(v[1]+v[3])//2)
+          def pick(ns,pats,scope=None):
+              for n in ns:
+                  if scope and n.get('package')!=scope:continue
+                  if any(re.search(p,label(n)) for p in pats) and coord(n):return coord(n)
+          def evidence(pkg):
+              # Never write raw logcat, URL, exception messages, account fields, XML or screenshots after login.
+              pid=out('shell','pidof',pkg).strip().split()
+              lines=out('logcat','-d','-v','threadtime',timeout=90).splitlines()
+              errors=collections.Counter(); frames=collections.Counter(); codes=collections.Counter()
+              for line in lines:
+                  cols=line.split()
+                  if len(cols)<6 or not pid or cols[2] not in pid:continue
+                  for k in re.findall(r'\b(?:[A-Za-z_$][\w$]*\.)*((?:[A-Za-z_$][\w$]*)(?:Exception|Error))\b',line):
+                      errors[k]+=1
+                  m=re.search(r'\bat ((?:testebook\.)?(?:com\.kyobo\.ebook\.common\.b2c|retrofit2|com\.google\.gson|androidx\.room)\.[\w.$]+)\(',line)
+                  if m:frames[m[1]]+=1
+                  for k in re.findall(r'(?i)\b(?:HTTP(?:_STATUS| status)?|responseCode|statusCode)\s*[:= ]\s*([1-5][0-9]{2})\b',line):codes[k]+=1
+              return {'exception_types':dict(errors),'stack_methods':dict(frames),'http_codes_observed':dict(codes)}
+          def state(ns,top):
+              labs=[label(n) for n in ns]
+              # Only boolean and UI count fields from personal bookshelf. Never export book titles.
+              counts=[int(m[1]) for s in labs for m in re.finditer(r'^(\d{1,6})권$',s)]
+              return {'main_activity': 'MainV3Activity' in top,'login_hub_activity':'KStoreHubActivity' in top,
+                      'login_button_present':any(s in ('로그인','로그인하기') for s in labs),
+                      'bookshelf_label_present':any(s in ('기본책장','내서재','서재','책장') for s in labs),
+                      'sync_error_visible':any('동기화' in s and ('실패' in s or '오류' in s) for s in labs),
+                      'sync_count_labels':counts}
+          def type_field(n,value):
+              # Android input text is limited to printable ASCII; reject unsupported characters safely.
+              if not value or any(ord(c)<32 or ord(c)>126 for c in value) or '%s' in value:raise ValueError('unsupported input characters')
+              tap(*coord(n));time.sleep(.5)
+              raw=value.replace(' ','%s')
+              r=adb('shell','input text '+shlex.quote(raw))
+              if r.returncode:raise RuntimeError('input failed')
+          def run(name,pkg,files,creds):
+              result={'case':name,'credentials_configured':bool(creds),'installed':False}
+              try:
+                  out('uninstall',pkg);out('logcat','-c')
+                  args=['install','--no-incremental'] if len(files)==1 else ['install-multiple','--no-incremental','--abi','arm64-v8a']
+                  result['installed']='Success' in out(*args,*map(str,files),timeout=180)
+                  if not result['installed']:return result
+                  out('shell','input','keyevent','82');out('shell','monkey','-p',pkg,'-c','android.intent.category.LAUNCHER','1')
+                  time.sleep(20);ns,top=nodes_top()
+                  if 'WorkThroughActivity' in top:
+                      for i in range(7):
+                          out('shell','input','swipe','950','1200','130','1200','450');time.sleep(2)
+                      ns,top=nodes_top();tap(*(pick(ns,[r'^시작하기$',r'^getstarted$',r'^start$'],pkg) or (540,2205)));time.sleep(7)
+                  for i in range(14):
+                      ns,top=nodes_top()
+                      b=pick(ns,[r'^로그인하기$',r'^로그인$',r'^login$'],pkg)
+                      if b and 'MainV3Activity' in top:
+                          result['prelogin']=state(ns,top)
+                          result['prelogin_log']=evidence(pkg)
+                          out('logcat','-c');tap(*b);break
+                      if any('업데이트' in label(n) for n in ns):b=pick(ns,[r'^취소$',r'^cancel$'],pkg)
+                      elif 'PermissionActivity' in top:b=pick(ns,[r'^계속하기$',r'^확인$',r'^continue$',r'^ok$'],pkg)
+                      else:
+                          b=pick(ns,[r'^허용$',r'^allow$',r'^whileusingtheapp$',r'^앱사용중에만허용$',r'^이번만허용$',r'^onlythistime$',r'^notnow$',r'^나중에$',r'^닫기$',r'^건너뛰기$',r'^skip$'])
+                          if not b and i<7:b=pick(ns,[r'^내서재$',r'^서재$',r'^책장$',r'^bookshelf$',r'^library$'],pkg)
+                      if b:tap(*b)
+                      time.sleep(4)
+                  else:result['stage']='bookshelf_login_button_not_found';return result
+                  for t in (5,5,5,5):
+                      time.sleep(t);ns,top=nodes_top()
+                      edits=[n for n in ns if n.get('class')=='android.widget.EditText' and coord(n)]
+                      ids=[n for n in edits if n.get('password')!='true']
+                      pws=[n for n in edits if n.get('password')=='true']
+                      if len(ids)==1 and len(pws)==1:break
+                  else:result['stage']='login_form_not_found';return result
+                  result['login_form_found']=True
+                  if not creds:result['stage']='credentials_not_configured';return result
+                  type_field(ids[0],creds[0])
+                  ns,top=nodes_top()
+                  pws=[n for n in ns if n.get('class')=='android.widget.EditText' and n.get('password')=='true' and coord(n)]
+                  if len(pws)!=1:result['stage']='password_field_unavailable';return result
+                  type_field(pws[0],creds[1])
+                  out('shell','input','keyevent','4');time.sleep(2)
+                  ns,top=nodes_top();submit=pick(ns,[r'^로그인$'],pkg)
+                  if not submit:result['stage']='submit_not_found';return result
+                  out('logcat','-c');tap(*submit);result['login_submitted']=True
+                  for t in (3,8,15,30):
+                      time.sleep(t);ns,top=nodes_top();result['after_'+str(t)]=state(ns,top)
+                  result['postlogin_log']=evidence(pkg)
+                  last=result['after_30']
+                  result['stage']='main_after_login' if last['main_activity'] and not last['login_button_present'] else 'login_not_confirmed'
+                  return result
+              except Exception as ex:
+                  result['stage']='test_exception';result['exception_type']=type(ex).__name__;return result
+              finally:
+                  # Always remove test app and any on-device UI dump.
+                  out('shell','rm','-f','/data/local/tmp/sync-ui.xml')
+                  out('logcat','-c')
+                  result['uninstalled']='Success' in out('uninstall',pkg,timeout=120)
+                  P('evidence').mkdir(exist_ok=True)
+                  P('evidence',name+'.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+                  print(name, 'stage', result.get('stage','install_failed'), 'installed', result['installed'], 'uninstalled', result['uninstalled'],flush=True)
+          uid=os.environ.pop('KYOBO_TEST_ID','')
+          pwd=os.environ.pop('KYOBO_TEST_PASSWORD','')
+          creds=(uid,pwd) if uid and pwd else None
+          print('Authenticated comparison configured:',bool(creds),flush=True)
+          orig=run('original','com.kyobo.ebook.common.b2c',sorted(P('original').glob('*.apk')),creds)
+          # Never make a second credential attempt after unconfirmed original authentication.
+          if creds and orig.get('stage')!='main_after_login':
+              fix={'case':'fix1','stage':'skipped_original_login_not_confirmed'}
+          else:
+              fix=run('fix1','testmungo.ebook',list(P('single').glob('*.apk')),creds)
+          P('evidence/summary.json').write_text(json.dumps([orig,fix],ensure_ascii=False,indent=2))
+          
+          PY
+      - name: Compare original first, then Fix1 on the same emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          KYOBO_TEST_ID: ${{ secrets.KYOBO_TEST_ID }}
+          KYOBO_TEST_PASSWORD: ${{ secrets.KYOBO_TEST_PASSWORD }}
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: python "$RUNNER_TEMP/sync_compare.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-sequential-sync-evidence
+          path: evidence/
