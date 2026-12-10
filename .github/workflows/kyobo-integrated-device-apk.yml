@@ -1,0 +1,105 @@
+name: Integrated device APK build only
+on:
+  push:
+    branches: [feature/kyobo-integrated-resource-id-20261211]
+    paths: [.github/workflows/kyobo-integrated-device-apk.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            startup-init-trial
+            store-id-trial
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-store-resource-id-remap-debug
+          run-id: 48584188702
+          github-token: ${{ github.token }}
+          path: store-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: ebook-final
+      - name: Integrate previously validated remapped store and ebook environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence work/dex work/bridge-classes work/bridge-dex
+          cp store-final/test-mungo-store-resource-id-remap-debug.apk work/store.apk
+          cp ebook-final/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk work/ebook.apk
+          echo '1c57ce3c0389302f1f280642810ab7c52c9b45ec970d3bb903ce2e934e2c0b38  work/store.apk' | sha256sum -c -
+          echo '9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  work/ebook.apk' | sha256sum -c -
+          sha256sum work/store.apk work/ebook.apk > evidence/input-sha256.txt
+          python - <<'PYTHON'
+          import sys,zipfile,json
+          sys.path.insert(0,'store-id-trial')
+          from remap import inventory
+          with zipfile.ZipFile('work/store.apk') as st,zipfile.ZipFile('work/ebook.apk') as eb:
+              store=inventory(st.read('resources.arsc')); ebook=inventory(eb.read('resources.arsc'))
+          report={'store_ids':len(store),'ebook_ids':len(ebook),'overlap':len(store&ebook)}
+          assert len(store)==3972 and len(ebook)==12366 and not store&ebook
+          open('evidence/id-conflicts.json','w').write(json.dumps(report,indent=2))
+          PYTHON
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager "platforms;android-35"
+          test -x "$bt/d8" || sdkmanager "build-tools;35.0.0"
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o work/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/smali.jar
+          unzip -oq work/store.apk 'classes*.dex' -d work/dex
+          for f in work/dex/*.dex; do
+            java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/smali/$(basename "$f" .dex) "$f"
+          done
+          python startup-init-trial/patch_store.py --smali work/smali --report evidence/patch-scope.json
+          found="$(find work/smali -path '*/testmungo/mok/android/common/MainApplication.smali')"
+          dex_name="$(echo "$found" | cut -d/ -f3)"
+          test -n "$dex_name"
+          java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o work/patched.dex "work/smali/$dex_name"
+          unzip -p work/ebook.apk classes4.dex > work/ebook-classes4.dex
+          java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/ebook-smali work/ebook-classes4.dex
+          python startup-init-trial/patch_ebook_activity.py work/ebook-smali evidence/ebook-activity-patch.json
+          java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o work/ebook-patched.dex work/ebook-smali
+          unzip -p work/ebook.apk classes5.dex > work/ebook-classes5.dex
+          java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/ebook-hilt-smali work/ebook-classes5.dex
+          python startup-init-trial/patch_ebook_hilt.py work/ebook-hilt-smali evidence/ebook-hilt-patch.json
+          java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o work/ebook-hilt.dex work/ebook-hilt-smali
+          python startup-init-trial/repack_ebook_activity.py work/ebook.apk work/ebook-patched.dex work/ebook-hilt.dex work/ebook-activity.apk
+          sha256sum work/ebook-activity.apk > evidence/ebook-activity-apk-sha256.txt
+          javac --release 8 -cp "$sdk" -d work/bridge-classes startup-init-trial/*.java
+          jar cf work/bridge.jar -C work/bridge-classes .
+          "$bt/d8" --lib "$sdk" --min-api 30 --output work/bridge-dex work/bridge.jar
+          python startup-init-trial/package_trial.py --store work/store.apk --ebook work/ebook-activity.apk --patched work/patched.dex --dex-name "$dex_name.dex" --bridge work/bridge-dex/classes.dex --out work/unsigned.apk --report evidence/package-scope.json
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/qa.jks -storepass android -keypass android -alias qa -dname 'CN=Offline initialization trial' -keyalg RSA -keysize 2048 -validity 7
+          "$bt/apksigner" sign --ks work/qa.jks --ks-pass pass:android --key-pass pass:android --out work/trial.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose work/trial.apk > evidence/signature.txt
+          sha256sum work/trial.apk > evidence/candidate-sha256.txt
+          echo BUILD_PASS | tee evidence/build-result.txt
+      - name: Package real-device trial APK
+        run: |
+          mkdir -p downloadable
+          cp work/trial.apk downloadable/test-mungo-integrated-resource-id-debug.apk
+          (cd downloadable && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-mungo-integrated-resource-id-debug
+          path: downloadable
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integrated-device-build-evidence
+          path: evidence
+
