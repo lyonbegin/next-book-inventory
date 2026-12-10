@@ -73,7 +73,7 @@ jobs:
           assert len(set(mapping.values()))==len(classes)
           dotmap={k.replace('/','.'):v.replace('/','.') for k,v in mapping.items()}
           descriptor=re.compile(r'L([^;\s]+);')
-          qualified=re.compile(r'(?<![\w$/])(?:[A-Za-z0-9_$]+[./])+[A-Za-z0-9_$]+')
+          qualified=re.compile(r'(?<![\w$./])(?:[A-Za-z0-9_$]+[./])+[A-Za-z0-9_$]+')
           native={'toolChecker':'testChecker','androidx.graphics.path':'testmong.graphics.path'}
           def names(s):
               s=descriptor.sub(lambda m:'L'+mapping.get(m[1],m[1])+';',s)
@@ -122,7 +122,8 @@ jobs:
               s=p.read_text();orig=s
               s=re.sub(r'(</?)([A-Za-z0-9_.$]+)(?=[\s/>])',lambda m:m[1]+dotmap.get(m[2],m[2]),s)
               s=cp.sub(color,branding(names(s)))
-              ET.fromstring(s)
+              try:ET.fromstring(s)
+              except ET.ParseError as e:raise ValueError(f'{p.relative_to(root)}: {e}') from e
               if p.parent.name.startswith('values') and p.name.startswith('strings'):
                   for a,b in labels.items():s=s.replace('>'+a+'<','>'+b+'<')
                   string_changes+=int(s!=orig)
