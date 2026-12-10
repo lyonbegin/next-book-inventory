@@ -12,6 +12,7 @@ public final class StartupTrialBridge {
     private static ModuleResources resources;
     private static Application store;
     private static boolean complete;
+    private static boolean storeLaunchRequested;
     private static int hostTheme;
     private StartupTrialBridge() {}
 
@@ -50,24 +51,37 @@ public final class StartupTrialBridge {
         }
     }
 
-    public static synchronized void afterEbookOnCreate(Application ebook) {
+    public static synchronized void afterEbookOnCreate(final Application ebook) {
         if(complete)return;
         complete=true;
         Log.i(TAG,"EBOOK_ONCREATE_RETURN");
         ebook.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             public void onActivityCreated(Activity a,Bundle b){Log.i(TAG,"ACTIVITY_CREATED "+a.getClass().getName());}
             public void onActivityStarted(Activity a){}
-            public void onActivityResumed(Activity a){Log.i(TAG,"ACTIVITY_RESUMED "+a.getClass().getName());}
+            public void onActivityResumed(final Activity a){
+                Log.i(TAG,"ACTIVITY_RESUMED "+a.getClass().getName());
+                final String name=a.getClass().getName();
+                if(!name.startsWith("com.kyobo.ebook.") || storeLaunchRequested)return;
+                storeLaunchRequested=true;
+                // Starting from a resumed foreground Activity avoids Android 14+ BAL blocking.
+                a.getWindow().getDecorView().post(new Runnable(){public void run(){
+                    try {
+                        Intent launch=new Intent();
+                        launch.setClassName(a.getPackageName(),"testmungo.mok.android.ui.activity.intro.IntroActivity");
+                        a.startActivity(launch);
+                        Log.i(TAG,"STORE_INTRO_REQUESTED_FOREGROUND from="+name);
+                    } catch(RuntimeException e) {
+                        storeLaunchRequested=false;
+                        Log.e(TAG,"STORE_INTRO_REQUEST_FAILED",e);
+                    }
+                }});
+            }
             public void onActivityPaused(Activity a){}
             public void onActivityStopped(Activity a){}
             public void onActivitySaveInstanceState(Activity a,Bundle b){}
             public void onActivityDestroyed(Activity a){}
         });
-        Intent launch=new Intent();
-        launch.setClassName(ebook.getPackageName(),"testmungo.mok.android.ui.activity.intro.IntroActivity");
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        ebook.startActivity(launch);
-        Log.i(TAG,"STORE_INTRO_REQUESTED");
+        Log.i(TAG,"STORE_LAUNCH_ARMED");
     }
 
     static ClassLoader requireStoreActivityLoader() {
