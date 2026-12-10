@@ -1,0 +1,124 @@
+name: eBook original grayscale resources only
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/ebook-original-grayscale-only.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ebook-grayscale-only.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - name: Verify original and transform ONLY UI resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p original unsigned signed evidence dist
+          echo '774c7c1f9746e37cbd3984abdef471bb0f1439585ff55220a70343da82fcec86  '"$RUNNER_TEMP/kyobo-originals/splits.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/kyobo-originals/splits.zip" -d original
+          (cd original && sha256sum -c <<'HASHES'
+          fee563b2157a0e522f6c5f060b5359194901c1acc3544ee82d64d0b1362ec734  base.apk
+          db54ddde0e8695444eea504adad31fda093aa38b0290baedeef4fa61ab41e66f  split_config.arm64_v8a.apk
+          2dba0d53171d5921ca2291f1bcb6e496d3244393b38f1b87a7e8def95f95d339  split_config.ko.apk
+          b063e06305341a96fa391b5185506929417c8192790b51b84a75a8d95f9404a7  split_config.xxhdpi.apk
+          HASHES
+          )
+          python -m pip install pillow
+          python tools/ebook-grayscale-only.py original unsigned evidence/resources.json
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$bt/apksigner" ]; then sdkmanager 'build-tools;35.0.0'; fi
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias ebook -dname 'CN=Resource grayscale debug' -keyalg RSA -keysize 2048 -validity 90
+          for f in unsigned/*.apk; do
+            n="$(basename "$f")"
+            "$bt/zipalign" -P 16 -f 4 "$f" "aligned-$n"
+            "$bt/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android --out "signed/$n" "aligned-$n"
+            "$bt/apksigner" verify --verbose "signed/$n" >> evidence/signatures.txt
+            if unzip -Z1 "signed/$n" | grep -qx resources.arsc; then "$bt/aapt2" dump resources "signed/$n" > /dev/null; fi
+          done
+          python - <<'PY'
+          import pathlib,zipfile,re,hashlib,json
+          r=json.loads(pathlib.Path('evidence/resources.json').read_text())
+          result={}
+          for name,v in r.items():
+              sig=lambda n: bool(re.fullmatch(r'META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))',n,re.I))
+              with zipfile.ZipFile('original/'+name) as a,zipfile.ZipFile('signed/'+name) as b:
+                  common=set(n for n in a.namelist() if not sig(n))
+                  assert common==set(n for n in b.namelist() if not sig(n))
+                  changed=sorted(n for n in common if a.read(n)!=b.read(n))
+                  assert changed==sorted(v['changed']),name
+                  protected=sorted(n for n in common if n.endswith(('.dex','.so')) or n=='AndroidManifest.xml')
+                  assert all(a.read(n)==b.read(n) for n in protected)
+                  result[name]={'changed':len(changed),'unchanged_protected':{n:hashlib.sha256(a.read(n)).hexdigest() for n in protected}}
+          pathlib.Path('evidence/final-payload-check.json').write_text(json.dumps(result,indent=2))
+          PY
+          (cd signed && sha256sum *.apk) > evidence/apk-sha256.txt
+          (cd signed && zip -q ../dist/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.zip *.apk)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ebook-grayscale-original-resource-only
+          path: dist/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.zip
+      - name: KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Prepare original and grayscale ordered launch test
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/test-grayscale.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -uo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          component=$("$bt/aapt" dump badging original/base.apk | sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" | head -1)
+          test -n "$component" || exit 2
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge >> evidence/abi.txt
+          status=0
+          for phase in original signed; do
+            adb uninstall "$pkg" >/dev/null 2>&1 || true
+            adb logcat -c
+            if ! adb install-multiple --abi arm64-v8a --no-incremental "$phase/base.apk" "$phase/split_config.arm64_v8a.apk" "$phase/split_config.ko.apk" "$phase/split_config.xxhdpi.apk" | tee "evidence/$phase-install.txt"; then status=1; continue; fi
+            adb shell am start -W -n "$pkg/$component" | tee "evidence/$phase-launch.txt"
+            sleep 12
+            adb shell pidof "$pkg" | tee "evidence/$phase-pid.txt"
+            test -s "evidence/$phase-pid.txt" || status=1
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' > "evidence/$phase-top.txt" || true
+            adb logcat -b crash -d -v threadtime > "evidence/$phase-crash.txt"
+            adb exec-out screencap -p > "evidence/$phase-screen.png"
+            adb uninstall "$pkg" > "evidence/$phase-uninstall.txt"
+          done
+          exit "$status"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/test-grayscale.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ebook-grayscale-comparison-evidence
+          path: evidence
