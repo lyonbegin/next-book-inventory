@@ -49,7 +49,7 @@ public final class ModuleContext extends ContextWrapper {
     }
     private File directory(File base,String type) {
         File result=new File(base,"module-data/"+module.owner+"/"+type);
-        if(!result.isDirectory()&&!result.mkdirs())throw new IllegalStateException("Cannot create module directory");
+        if(!result.isDirectory()){ result.mkdirs(); if(!result.isDirectory())throw new IllegalStateException("Cannot create module directory: "+result); }
         return result;
     }
     private static String filename(String name) {
