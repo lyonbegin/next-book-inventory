@@ -24,7 +24,7 @@ jobs:
           python -c 'import PIL' || python -m pip install pillow
       - uses: actions/download-artifact@v4
         with:
-          name: test-mungo-ebook-incremental-evidence
+          name: test-mungo-ebook-independent-evidence
           run-id: 48492112210
           github-token: ${{ github.token }}
           path: input
@@ -310,5 +310,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-mungo-ebook-independent-evidence
+          name: test-mungo-ebook-incremental-evidence
           path: evidence/
