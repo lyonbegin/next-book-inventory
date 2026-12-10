@@ -2,7 +2,7 @@ name: Kyobo startup entrypoint and dependency audit
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
-    paths: [.github/workflows/kyobo-startup-graph.yml]
+    paths: [.github/workflows/kyobo-startup-graph.yml, tools/kyobo-startup-graph.py]
 permissions:
   contents: read
   actions: read
