@@ -8,7 +8,7 @@ import startup_graph as base
 METHOD=re.compile(r'^\.method[ \t]+([^\n]+)\n(.*?)^\.end method',re.M|re.S)
 CLASS=re.compile(r'^\.class[ \t]+(?:[^\n]*?[ \t])?(L[^;]+;)[ \t]*$',re.M)
 REG=re.compile(r'\b[vp]\d+\b')
-CALL=re.compile(r'^invoke-[\w/-]+\s+\{([^}]*)\},\s*(L[^;]+;)->([^\s,]+)')
+CALL=re.compile(r'^invoke-[\w/-]+\s+\{([^}]*)\},\s*(\[*(?:L[^;]+;|[ZBSCIJFD]))->([^\s,]+)')
 FIELD=re.compile(r'(L[^;]+;)->([^\s,]+:[^\s,]+)')
 LABEL=re.compile(r'^:[\w.$-]+')
 TYPE=re.compile(r'\[*(?:L[^;]+;|[VZBSCIJFD])')
@@ -22,10 +22,15 @@ def contract(name, body, header):
     args=name.split('(',1)[1].split(')',1)[0] if '(' in name else ''
     ret=name.rsplit(')',1)[-1]
     instructions=[];labels={};pending=[];payload={};payload_lines=[];current=None;catch=[]
-    modes=None; register_decl=None
+    modes=None; register_decl=None; annotation_depth=0
     for line in body.splitlines():
         s=line.strip()
         if not s or s.startswith('#'):continue
+        if s.startswith(('.annotation ','.subannotation ')) or (annotation_depth and '= .subannotation ' in s):
+            annotation_depth+=1;continue
+        if annotation_depth:
+            if s.startswith(('.end annotation','.end subannotation')):annotation_depth-=1
+            continue
         if s.startswith(('.locals ','.registers ')):register_decl=s;continue
         if s.startswith('.catch'):
             m=CATCH.search(s)
@@ -76,7 +81,7 @@ def contract(name, body, header):
             if argsreg:
                 writes.append((i,argsreg[0],op));reads.extend((i,r,op) for r in argsreg[1:])
                 if '/2addr' in op:reads.append((i,argsreg[0],op))
-        elif op.startswith(('return','throw','if-','aput','monitor-','packed-switch','sparse-switch','fill-array-data','check-cast')):
+        elif op.startswith(('return','throw','if-','aput','monitor-','packed-switch','sparse-switch','fill-array-data','filled-new-array','check-cast')):
             reads.extend((i,r,op) for r in argsreg)
             if op.startswith('return'):returns.append({'index':i,'opcode':op,'registers':argsreg})
             if op=='throw':flags.add('throws')
@@ -104,7 +109,7 @@ def contract(name, body, header):
     if 'suspend' in name.lower() or 'Continuation;' in name:flags.add('async_boundary')
     if unknown:flags.add('unclassified_register_op')
     # Def-use is conservative index-level evidence, not an SSA/dataflow proof.
-    return {'method':name,'parameter_types':TYPE.findall(args),'return_type':ret,'register_declaration':register_decl,'instruction_count':n,'calls':calls,'fields':fields,'return_sites':returns,'register_reads':reads,'register_writes':writes,'unclassified_ops':unknown,'normal_cfg_edges':edges,'try_handler_ranges':exceptions,'flags':sorted(flags),'body_sha256':hashlib.sha256(body.encode()).hexdigest()}
+    return {'method':name,'parameter_types':TYPE.findall(args),'return_type':ret,'register_declaration':register_decl,'instruction_count':n,'opcode_sha256':hashlib.sha256('\n'.join(op for op,_ in instructions).encode()).hexdigest(),'calls':calls,'fields':fields,'return_sites':returns,'register_reads':reads,'register_writes':writes,'unclassified_ops':unknown,'normal_cfg_edges':edges,'try_handler_ranges':exceptions,'flags':sorted(flags),'body_sha256':hashlib.sha256(body.encode()).hexdigest()}
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--apk',type=pathlib.Path,required=True);p.add_argument('--smali',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
