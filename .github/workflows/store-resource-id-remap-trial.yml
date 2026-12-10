@@ -1,0 +1,153 @@
+name: Standalone store resource ID remap trial
+on:
+  push:
+    branches: [feature/kyobo-store-resource-id-remap-20261211]
+    paths: [.github/workflows/store-resource-id-remap-trial.yml, store-id-trial/**]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: store-id-trial
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-grayscale-incremental-evidence
+          run-id: 48490252542
+          github-token: ${{ github.token }}
+          path: store-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: ebook-final
+      - name: Remap store resources and all DEX references
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence work/dex work/rebuilt
+          cp store-final/test-mungo-grayscale-debug.apk work/store.apk
+          cp ebook-final/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk work/ebook.apk
+          echo 'd74867c7d3d42bb4eb4474da2fb0b63564d9605133900adde98be449d3d810db  work/store.apk' | sha256sum -c -
+          echo '9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  work/ebook.apk' | sha256sum -c -
+          sha256sum work/store.apk work/ebook.apk > evidence/input-sha256.txt
+          python store-id-trial/remap.py prepare work/store.apk work/ebook.apk work/table.apk evidence/resource-report.json evidence/id-map.json
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/aapt2" || sdkmanager "build-tools;35.0.0"
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o work/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/smali.jar
+          unzip -oq work/store.apk 'classes*.dex' -d work/dex
+          for f in work/dex/*.dex; do
+            java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/smali/$(basename "$f" .dex) "$f"
+          done
+          python store-id-trial/remap.py smali work/smali evidence/id-map.json evidence/dex-report.json
+          for f in work/dex/*.dex; do
+            name="$(basename "$f" .dex)"
+            java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o "work/rebuilt/$name.dex" "work/smali/$name"
+            java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o "work/check/$name" "work/rebuilt/$name.dex"
+          done
+          python store-id-trial/remap.py check work/check evidence/id-map.json evidence/dex-old-id-check.json
+          python store-id-trial/remap.py repack work/table.apk work/rebuilt work/unsigned.apk
+          "$bt/aapt2" dump resources work/unsigned.apk > evidence/aapt-resource-dump.txt
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/qa.jks -storepass android -keypass android -alias qa -dname 'CN=Standalone resource QA' -keyalg RSA -keysize 2048 -validity 7
+          "$bt/apksigner" sign --ks work/qa.jks --ks-pass pass:android --key-pass pass:android --out work/trial.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose work/trial.apk > evidence/signature.txt
+          sha256sum work/trial.apk > evidence/candidate-sha256.txt
+          echo BUILD_PASS | tee evidence/build-result.txt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare launch QA
+        run: |
+          cat > work/run.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=testmungo.store
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb logcat -c
+          trap 'adb logcat -d -v threadtime > evidence/startup-log.txt || true; adb logcat -d -b crash -v threadtime > evidence/crash.txt || true; adb shell dumpsys activity activities > evidence/activity-state.txt || true' EXIT
+          adb install --no-incremental work/trial.apk | tee evidence/install.txt
+          adb shell input keyevent 82
+          adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
+          sleep 12
+          adb logcat -d -v threadtime > evidence/startup-log.txt
+          adb exec-out screencap -p > evidence/after-start.png
+          # Preserve normal permission and onboarding path; never bypass app gates.
+          adb shell uiautomator dump /data/local/tmp/startup.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/startup.xml evidence/current-ui.xml >/dev/null 2>&1 || true
+          # The permission page is rendered in a WebView: its label is not exposed
+          # in the UI dump. The run-7 screenshot confirms the Continue button at
+          # (540,2220) on this fixed 1080x2400 emulator profile.
+          adb shell dumpsys activity activities > evidence/before-permission.txt
+          if grep -q 'topResumedActivity=.*testmungo.mok.android.ui.activity.permission.PermissionActivity' evidence/before-permission.txt && grep -q 'permission_web_view' evidence/current-ui.xml; then
+            adb shell wm size | tee evidence/display-size.txt
+            if grep -q '1080x2400' evidence/display-size.txt; then
+              adb shell input tap 540 2220
+              echo PERMISSION_CONTINUE_TAPPED | tee evidence/qa-interactions.txt
+              sleep 3
+            fi
+          fi
+          # Use ordinary runtime dialogs on the disposable QA device; decline optional ARS overlay.
+          # Do not set permissions with pm grant, skip onboarding or change app code.
+          for i in $(seq 1 8); do
+            adb shell uiautomator dump /data/local/tmp/startup.xml >/dev/null 2>&1 || true
+            adb pull /data/local/tmp/startup.xml evidence/permission-ui-$i.xml >/dev/null 2>&1 || true
+            adb exec-out screencap -p > evidence/permission-screen-$i.png
+            xy="$(python -c 'import sys,re,xml.etree.ElementTree as E; root=E.parse(sys.argv[1]); ns=list(root.iter("node")); ars=any("전화번호 이용 및 다른 앱 위에 표시" in n.get("text","") for n in ns); n=next((n for n in ns if n.get("package")=="testmungo.store" and n.get("resource-id")=="android:id/button2" and n.get("text")=="허용안함"),None) if ars else None; n=n if n is not None else next((n for n in ns if n.get("package") in ("com.google.android.permissioncontroller","com.android.permissioncontroller") and n.get("resource-id","").rsplit("/",1)[-1] in ("permission_allow_button","permission_allow_foreground_only_button")),None); b=list(map(int,re.findall(r"-?\d+",n.get("bounds","")))) if n is not None else []; print((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 else None' "evidence/permission-ui-$i.xml" 2>/dev/null || true)"
+            if [ -n "$xy" ]; then
+              adb shell input tap $xy
+              echo "ONBOARDING_DIALOG_TAPPED $i" | tee -a evidence/qa-interactions.txt
+              sleep 2
+            else
+              break
+            fi
+          done
+          sleep 15
+          adb logcat -d -v threadtime > evidence/startup-log.txt
+          adb shell dumpsys activity activities > evidence/activity-state.txt
+          adb exec-out screencap -p > evidence/after-normal-launch.png
+          if ! grep -q 'testmungo.mok.android.ui.activity.main.MainActivity' evidence/activity-state.txt; then
+            echo STORE_MAIN_NOT_VERIFIED | tee evidence/result.txt
+            exit 1
+          fi
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          adb shell pidof "$pkg" > evidence/pid.txt
+          test -s evidence/pid.txt
+          test ! -s evidence/crash.txt
+          if ! grep -q 'topResumedActivity=.*testmungo.mok.android.ui.activity.main.MainActivity' evidence/activity-state.txt; then
+            echo MAIN_CREATED_NOT_TOP_RESUMED | tee evidence/result.txt
+            exit 1
+          fi
+          echo STORE_RESOURCE_REMAP_MAIN_RESUMED_PASS | tee evidence/result.txt
+          SH
+      - name: Run Android 36 emulator compatibility test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash work/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-resource-id-remap-evidence
+          path: evidence
+
+
