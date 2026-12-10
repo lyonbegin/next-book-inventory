@@ -165,5 +165,15 @@ jobs:
         with:
           name: store-resource-id-remap-evidence
           path: evidence
-
-
+      - name: Package verified real-device test APK
+        if: success()
+        run: |
+          mkdir -p downloadable
+          cp work/trial.apk downloadable/test-mungo-store-resource-id-remap-debug.apk
+          (cd downloadable && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: test-mungo-store-resource-id-remap-debug
+          path: downloadable
+          if-no-files-found: error
