@@ -81,13 +81,19 @@ jobs:
               return {'exception_types':dict(errors),'stack_methods':dict(frames),'http_codes_observed':dict(codes)}
           def state(ns,top):
               labs=[label(n) for n in ns]
-              # Only boolean and UI count fields from personal bookshelf. Never export book titles.
               counts=[int(m[1]) for s in labs for m in re.finditer(r'^(\d{1,6})권$',s)]
-              return {'main_activity': 'MainV3Activity' in top,'login_hub_activity':'KStoreHubActivity' in top,
+              top_component=re.search(r'\bu\d+ ([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)',top)
+              patterns={'device_limit':r'기기.{0,30}(초과|제한|등록|관리)|등록.{0,20}기기',
+                        'credential_error':r'(아이디|비밀번호).{0,30}(틀|잘못|확인|일치하지)',
+                        'challenge':r'인증번호|본인인증|보안문자|captcha|verificationcode',
+                        'network_error':r'네트워크.{0,30}(실패|오류|연결)|연결.{0,20}실패'}
+              return {'main_activity':'MainV3Activity' in top,'login_hub_activity':'KStoreHubActivity' in top,
+                      'top_component':top_component[1] if top_component else None,
                       'login_button_present':any(s in ('로그인','로그인하기') for s in labs),
                       'bookshelf_label_present':any(s in ('기본책장','내서재','서재','책장') for s in labs),
                       'sync_error_visible':any('동기화' in s and ('실패' in s or '오류' in s) for s in labs),
-                      'sync_count_labels':counts}
+                      'sync_count_labels':counts,
+                      'login_obstacle_categories':[k for k,p in patterns.items() if any(re.search(p,s) for s in labs)]}
           def type_field(n,value):
               # Android input text is limited to printable ASCII; reject unsupported characters safely.
               if not value or any(ord(c)<32 or ord(c)>126 for c in value) or '%s' in value:raise ValueError('unsupported input characters')
@@ -96,13 +102,30 @@ jobs:
               r=adb('shell','input text '+shlex.quote(raw))
               if r.returncode:raise RuntimeError('input failed')
           snapshots={}
-          def private_compare_snapshot(ns):
-              labels=set()
+          def private_compare_snapshot(ns,pkg):
+              # UI item text remains in RAM only. Count labels in the central book pane, excluding counters and controls.
+              controls=r'^(?:\d+(?:권|개|%)|기본책장|내책장|서재|다운로드|내려받기|전체|편집|정렬|검색|새로고침|동기화|책장동기화|최근읽은순|최근구매순|제목순|저자순|등록순|로그인하기|로그인|무료ebook체험하기|확인|취소|닫기|보기|목록형|격자형|유료|무료|대여|구매|선택|선택해제|전체선택)$'
+              labels=set();structure=[];image_nodes=0;clickable_nodes=0
               for n in ns:
                   c=coord(n)
+                  if not c or not 440<c[1]<2170 or n.get('package')!=pkg:continue
                   s=(n.get('text') or n.get('content-desc') or '').strip()
-                  if c and 390<c[1]<2190 and s:labels.add(s)
-              return labels
+                  lab=label(n);cl=n.get('class','')
+                  if 'Image' in cl:image_nodes+=1
+                  if n.get('clickable')=='true':clickable_nodes+=1
+                  if not s or re.fullmatch(controls,lab) or re.search(r'동기화.{0,20}(실패|오류|중)|도서가없|책이없|독서를시작|책을추가|교보ebook|테스트전자책',lab):continue
+                  if len(s)>1:
+                      labels.add(s)
+                      structure.append({'class':cl,'bounds':n.get('bounds',''),'clickable':n.get('clickable')=='true'})
+              return labels,{'candidate_item_labels':len(labels),'image_nodes':image_nodes,'clickable_nodes':clickable_nodes,'item_label_structure':structure,
+                             'empty_message':any(re.search(r'도서가없|책이없|등록된도서가없|독서를시작',label(n)) for n in ns)}
+          def log_sync_flags(pkg):
+              raw=out('logcat','-d','-v','threadtime',timeout=90)
+              p=out('shell','pidof',pkg).strip().split()
+              lines=[l for l in raw.splitlines() if len(l.split())>5 and (l.split()[2] in p or pkg in l)]
+              return {'sync_error_text_matches':sum('동기화' in l and ('실패' in l or '오류' in l) for l in lines),
+                      'sync_related_log_lines':sum(bool(re.search(r'(?i)SyncBookRepository|RequestBookshelfAndBooksFinally|BookshelfRepository|SyncBookDao|AppViewModelImpl.*sync',l)) for l in lines),
+                      'class_resolution_error':sum(bool(re.search(r'ClassNotFoundException|NoClassDefFoundError|TypeNotPresentException',l)) for l in lines)}
           def sync_check(name,pkg,result):
               ns,top=nodes_top()
               b=pick(ns,[r'^기본책장$'],pkg)
@@ -110,6 +133,8 @@ jobs:
               if b:tap(*b);time.sleep(3)
               ns,top=nodes_top()
               result['basic_shelf_before_refresh']=state(ns,top)
+              before,info=private_compare_snapshot(ns,pkg)
+              result['basic_book_pane_before_refresh']=info
               b=pick(ns,[r'^책장동기화$',r'^동기화$',r'^새로고침$',r'^refresh$',r'^sync$'],pkg)
               out('logcat','-c')
               if b:
@@ -118,15 +143,15 @@ jobs:
                   out('shell','input','swipe','540','520','540','1550','650')
                   result['refresh_action']='pull_to_refresh'
               result['refresh_samples']=[]
-              for delay in (2,3,4,8,12):
+              for delay in (1,2,4,8,12):
                   time.sleep(delay);ns,top=nodes_top()
                   result['refresh_samples'].append(state(ns,top))
               result['refresh_log']=evidence(pkg)
-              raw=out('logcat','-d','-v','threadtime',timeout=90)
-              result['refresh_log']['sync_error_text_matches']=sum('동기화' in l and ('실패' in l or '오류' in l) for l in raw.splitlines())
-              result['refresh_log']['sync_related_log_lines']=sum(bool(re.search(r'(?i)SyncBookRepository|RequestBookshelfAndBooksFinally|BookshelfRepository|SyncBookDao|AppViewModelImpl.*sync',l)) for l in raw.splitlines())
-              snapshots[name]=private_compare_snapshot(ns)
-              result['visible_central_label_count']=len(snapshots[name])
+              result['refresh_log'].update(log_sync_flags(pkg))
+              after,info=private_compare_snapshot(ns,pkg)
+              snapshots[name]=after
+              result['basic_book_pane_after_refresh']=info
+              result['visible_central_label_count']=len(after)
           def run(name,pkg,files,creds):
               result={'case':name,'credentials_configured':bool(creds),'installed':False}
               try:
@@ -176,6 +201,7 @@ jobs:
                   for t in (3,8,15,30):
                       time.sleep(t);ns,top=nodes_top();result['after_'+str(t)]=state(ns,top)
                   result['postlogin_log']=evidence(pkg)
+                  result['postlogin_log'].update(log_sync_flags(pkg))
                   last=result['after_30']
                   result['stage']='main_after_login' if last['main_activity'] and not last['login_button_present'] else 'login_not_confirmed'
                   if result['stage']=='main_after_login':sync_check(name,pkg,result)
