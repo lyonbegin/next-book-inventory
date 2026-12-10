@@ -114,6 +114,41 @@ def patch(host,ebook):
     return result,{'service':SERVICE,'registrars':regs,'exported':False,'existing_nodes_unchanged':True}
 
 
+def register_launch_target(manifest):
+    # Register only the private target name. No code loading/Activity factory or UI changes.
+    name='com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity'
+    c,strings,data,m,nodes=parse(manifest)
+    assert not any(t==0x102 and a.get('name')==name for _,t,tag,a in nodes)
+    def idx(value):
+        if value in strings:return strings.index(value)
+        strings.append(value)
+        raw=value.encode('utf-16le')
+        data.append(struct.pack('<H',len(raw)//2)+raw+b'\0\0')
+        return len(strings)-1
+    def attr_index(value,rid):
+        return next(i for i,v in enumerate(strings) if v==value and i<len(m) and m[i]==rid)
+    ns=idx('http://schemas.android.com/apk/res/android')
+    tag=idx('activity')
+    nam=attr_index('name',0x01010003); exp=attr_index('exported',0x01010010)
+    cls=idx(name)
+    attrs=struct.pack('<IIIHBBI',ns,nam,cls,8,0,3,cls)+struct.pack('<IIIHBBI',ns,exp,NIL,8,0,18,0)
+    start=struct.pack('<HHI',0x102,16,36+len(attrs))+struct.pack('<IIIIHHHHHH',0,NIL,NIL,tag,20,20,2,0,0,0)+attrs
+    end=struct.pack('<HHIIIII',0x103,16,24,0,NIL,NIL,tag)
+    insert=next(i for i,t,tag,a in nodes if t==0x103 and tag=='application')
+    parts=[]
+    for i,(t,x) in enumerate(c):
+        if i==insert:parts.extend([start,end])
+        parts.append(make_pool(data) if t==1 else x)
+    body=b''.join(parts); result=struct.pack('<HHI',3,8,len(body)+8)+body
+    _,_,_,_,after=parse(result)
+    found=[a for _,t,tag,a in after if t==0x102 and tag=='activity' and a.get('name')==name]
+    assert found==[{'name':name,'exported':(18,0)}],found
+    original=[x[1:] for x in nodes]; actual=[x[1:] for x in after]
+    i=next(i for i,x in enumerate(actual) if x[0]==0x102 and x[2].get('name')==name)
+    assert actual[:i]+actual[i+2:]==original
+    return result, {'name':name,'exported':False,'routing':'manifest registration and real launch only'}
+
+
 import argparse,copy,hashlib,json,pathlib,re,zipfile
 p=argparse.ArgumentParser();p.add_argument('--store',type=pathlib.Path,required=True);p.add_argument('--ebook',type=pathlib.Path,required=True);p.add_argument('--patched',type=pathlib.Path,required=True);p.add_argument('--dex-name',required=True);p.add_argument('--bridge',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--report',type=pathlib.Path,required=True);a=p.parse_args()
 def signature(n):return re.match(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',n,re.I)
@@ -122,6 +157,7 @@ with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out,'w',compression=zipfi
  assert a.dex_name in names and 'classes3.dex' not in names
  with zipfile.ZipFile(a.ebook) as eb:
   manifest_bytes,discovery=patch(src.read('AndroidManifest.xml'),eb.read('AndroidManifest.xml'))
+  manifest_bytes,launch_target=register_launch_target(manifest_bytes)
  for item in src.infolist():
   n=item.filename
   if signature(n):continue
@@ -140,4 +176,5 @@ with zipfile.ZipFile(a.store) as src,zipfile.ZipFile(a.out) as out:
  unchanged=[n for n in src.namelist() if not signature(n) and n not in (a.dex_name,'AndroidManifest.xml')]
  assert all(src.read(n)==out.read(n) for n in unchanged)
  assert out.testzip() is None
- a.report.write_text(json.dumps({'unchanged_entries':len(unchanged),'resources_identical':src.read('resources.arsc')==out.read('resources.arsc'),'modified_entries':[a.dex_name,'AndroidManifest.xml'],'manifest_discovery':discovery,'added_entries':['classes3.dex','assets/modules/ebook/base.apk','assets/modules/ebook/parts.tsv']+added_native,'native_machine_code_unchanged':True},indent=2))
+ a.report.write_text(json.dumps({'unchanged_entries':len(unchanged),'resources_identical':src.read('resources.arsc')==out.read('resources.arsc'),'modified_entries':[a.dex_name,'AndroidManifest.xml'],'manifest_discovery':discovery,'launch_target':launch_target,'added_entries':['classes3.dex','assets/modules/ebook/base.apk','assets/modules/ebook/parts.tsv']+added_native,'native_machine_code_unchanged':True},indent=2))
+

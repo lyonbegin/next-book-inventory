@@ -8,7 +8,7 @@ import android.content.ContentProvider;
 import android.content.pm.ProviderInfo;
 import android.util.Log;
 
-/** Initializer-only trial. No eBook UI, component routing, or package identity substitution. */
+/** Initializer trial with an explicit Activity launch attempt. */
 public final class StartupTrialBridge {
     private static final String TAG = "DUAL_INIT_TRIAL";
     private static boolean complete;
@@ -56,7 +56,12 @@ public final class StartupTrialBridge {
             host.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
                 public void onActivityCreated(Activity a, Bundle b) { Log.i(TAG,"STORE_ACTIVITY_CREATED "+a.getClass().getName()); }
                 public void onActivityStarted(Activity a) {}
-                public void onActivityResumed(Activity a) { Log.i(TAG,"STORE_ACTIVITY_RESUMED "+a.getClass().getName()); }
+                public void onActivityResumed(Activity a) {
+                    Log.i(TAG,"STORE_ACTIVITY_RESUMED "+a.getClass().getName());
+                    if(FloatingSwitchMenu.STORE.equals(a.getClass().getName())||FloatingSwitchMenu.EBOOK.equals(a.getClass().getName())) {
+                        a.getWindow().getDecorView().post(()->{if(!a.isFinishing())FloatingSwitchMenu.attach(a);});
+                    }
+                }
                 public void onActivityPaused(Activity a) {}
                 public void onActivityStopped(Activity a) {}
                 public void onActivitySaveInstanceState(Activity a, Bundle b) {}
@@ -70,3 +75,4 @@ public final class StartupTrialBridge {
         }
     }
 }
+
