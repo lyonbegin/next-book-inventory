@@ -62,7 +62,27 @@ public final class ModuleContext extends ContextWrapper {
     }
     @Override public boolean deleteFile(String name){return getFileStreamPath(name).delete();}
     @Override public String[] fileList(){String[] names=getFilesDir().list();return names==null?new String[0]:names;}
-    @Override public File getDatabasePath(String name){return new File(directory(super.getFilesDir(),"databases"),filename(name));}
+    @Override public File getDatabasePath(String name) {
+        if(name==null||name.isEmpty())throw new IllegalArgumentException("Expected database name");
+        File databaseDir=directory(super.getFilesDir(),"databases");
+        File requested=new File(name);
+        if(!requested.isAbsolute())return new File(databaseDir,filename(name));
+        // Room/WorkManager pass a complete path under getNoBackupFilesDir().
+        // Permit only the actual module-specific roots; reject host and other-module paths.
+        try {
+            File canonical=requested.getCanonicalFile();
+            File noBackup=getNoBackupFilesDir().getCanonicalFile();
+            File dbRoot=databaseDir.getCanonicalFile();
+            String path=canonical.getPath();
+            if(!path.startsWith(noBackup.getPath()+File.separator)&&
+               !path.startsWith(dbRoot.getPath()+File.separator))
+                throw new IllegalArgumentException("Database path outside module storage");
+            android.util.Log.i("DUAL_INIT_TRIAL","EBOOK_MODULE_DATABASE_PATH_ACCEPTED");
+            return canonical;
+        } catch(IOException e) {
+            throw new IllegalArgumentException("Cannot resolve module database path",e);
+        }
+    }
     @Override public SQLiteDatabase openOrCreateDatabase(String name,int mode,SQLiteDatabase.CursorFactory factory){return openOrCreateDatabase(name,mode,factory,null);}
     @Override public SQLiteDatabase openOrCreateDatabase(String name,int mode,SQLiteDatabase.CursorFactory factory,DatabaseErrorHandler errors){
         int allowed=MODE_ENABLE_WRITE_AHEAD_LOGGING|MODE_NO_LOCALIZED_COLLATORS;
