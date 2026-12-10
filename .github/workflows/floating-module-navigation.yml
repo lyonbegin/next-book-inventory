@@ -206,8 +206,25 @@ jobs:
           adb shell am start -W -n "$pkg/.MainActivity" --ez stress_registry true
           sleep 3;capture stress-default
           tap stress-default '모듈 선택';capture stress-menu
-          adb shell input swipe 780 1840 780 1280 450
-          sleep 2;capture stress-scroll
+          cp evidence/stress-menu.xml evidence/stress-scroll.xml
+          for try in 1 2 3 4 5; do
+            if python - <<'PY'
+          import xml.etree.ElementTree as E,sys
+          nodes=list(E.parse('evidence/stress-scroll.xml').iter('node'))
+          sys.exit(0 if any(x.get('content-desc')=='테스트 모듈 10' and x.get('clickable')=='true' for x in nodes) else 1)
+          PY
+            then break; fi
+            xy="$(python - <<'PY'
+          import re,xml.etree.ElementTree as E
+          for n in E.parse('evidence/stress-scroll.xml').iter('node'):
+              if n.get('class')=='android.widget.ScrollView' and n.get('package')=='lab.navigation':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds'))); print((x+X)//2,Y-35,(x+X)//2,y+35);break
+          else:raise SystemExit('scroll view not found')
+          PY
+            )"
+            adb shell input swipe $xy 350
+            sleep 1;capture stress-scroll
+          done
           tap stress-scroll '테스트 모듈 10';capture stress-selected
           grep -q 'ACTIVE MODULE: test10' evidence/stress-selected.xml
           adb logcat -d -b crash -v threadtime > evidence/crash.txt
