@@ -144,21 +144,38 @@ jobs:
           adb logcat -d -s EBOOK_HOST_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
           adb shell dumpsys activity activities > evidence/activity-state.txt
           adb shell pidof com.kyobo.ebook.common.b2c | tee evidence/process-pid.txt
-          adb exec-out screencap -p > evidence/after-launch.png
+          adb exec-out screencap -p > evidence/store-permission.png
           grep -F 'STORE_ATTACH_RETURN' evidence/startup-log.txt
           grep -F 'STORE_ONCREATE_RETURN' evidence/startup-log.txt
           grep -F 'EBOOK_ONCREATE_RETURN' evidence/startup-log.txt
           grep -F 'STORE_LAUNCH_ARMED' evidence/startup-log.txt
           grep -F 'STORE_INTRO_REQUESTED_FOREGROUND' evidence/startup-log.txt
           grep -F 'ACTIVITY_RESUMED testmungo.mok.android.ui.activity.intro.IntroActivity' evidence/startup-log.txt
-          grep -F 'topResumedActivity' evidence/activity-state.txt | grep -F 'testmungo.mok.android.ui.activity.intro.IntroActivity'
+          grep -F 'ACTIVITY_RESUMED testmungo.mok.android.ui.activity.permission.PermissionActivity' evidence/startup-log.txt
+          grep -F 'topResumedActivity' evidence/activity-state.txt | grep -F 'testmungo.mok.android.ui.activity.permission.PermissionActivity'
           test -s evidence/process-pid.txt
           if grep -F 'FATAL EXCEPTION' evidence/full-log.txt; then exit 1; fi
           if grep -F 'Background activity launch blocked' evidence/full-log.txt; then exit 1; fi
           if grep -F 'BAL_BLOCK' evidence/full-log.txt; then exit 1; fi
           if grep -F 'ERR_FILE_NOT_FOUND' evidence/full-log.txt; then exit 1; fi
           if grep -F 'permission_aos.html' evidence/full-log.txt | grep -F 'net::ERR_'; then exit 1; fi
-          echo DEVICE_INITIALIZATION_PASS | tee evidence/device-result.txt
+
+          pkg=com.kyobo.ebook.common.b2c
+          for permission in POST_NOTIFICATIONS READ_PHONE_STATE CALL_PHONE CAMERA READ_CONTACTS ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION READ_MEDIA_IMAGES READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE; do
+            adb shell pm grant "$pkg" "android.permission.$permission" >/dev/null 2>&1 || true
+          done
+          adb shell input tap 540 2220
+          sleep 20
+          adb logcat -d -v threadtime > evidence/full-log-after-continue.txt
+          adb shell dumpsys activity activities > evidence/activity-state-after-continue.txt
+          adb exec-out screencap -p > evidence/store-main.png
+          grep -F 'ACTIVITY_RESUMED testmungo.mok.android.ui.activity.main.MainActivity' evidence/full-log-after-continue.txt
+          grep -F 'topResumedActivity' evidence/activity-state-after-continue.txt | grep -F 'testmungo.mok.android.ui.activity.main.MainActivity'
+          adb shell pidof "$pkg" | tee evidence/process-pid-after-continue.txt
+          test -s evidence/process-pid-after-continue.txt
+          if grep -F 'FATAL EXCEPTION' evidence/full-log-after-continue.txt; then exit 1; fi
+          if grep -F 'ERR_FILE_NOT_FOUND' evidence/full-log-after-continue.txt; then exit 1; fi
+          echo DEVICE_STORE_MAIN_PASS | tee evidence/device-result.txt
           SH
           chmod +x work/device-check.sh
       - name: Install and initialize on Android 36
