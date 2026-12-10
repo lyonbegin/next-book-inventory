@@ -1,0 +1,24 @@
+name: Sequential startup coordinator contract test
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/startup-coordinator-contract.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: startup-coordinator
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and test sequential startup contract
+        run: |
+          cd startup-coordinator
+          javac SequentialStartupCoordinator.java SequentialStartupCoordinatorTest.java
+          java SequentialStartupCoordinatorTest
