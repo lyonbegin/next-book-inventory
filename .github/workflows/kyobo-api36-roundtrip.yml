@@ -1,4 +1,4 @@
-name: Kyobo eBook API36 native translation comparison
+name: Kyobo eBook API36 onboarding navigation comparison
 on:
   push:
     branches: [feature/kyobo-pair-roundtrip-20261206]
@@ -166,12 +166,42 @@ jobs:
               adb shell pm path "$pkg" > "evidence/$phase-paths.txt"
               adb shell am start -W -n "$pkg/.ui.introV2.IntroV2DefaultAlias" | tee "evidence/$phase-launch.txt" || true
               for i in 1 2 3; do
-                sleep 20
+                sleep 8
                 adb exec-out screencap -p > "evidence/$phase-screen-$i.png"
                 adb shell pidof "$pkg" > "evidence/$phase-pid-$i.txt" || true
                 adb shell dumpsys activity activities > "evidence/$phase-activity-$i.txt"
                 adb shell rm -f /data/local/tmp/window.xml
                 if timeout 35 adb shell uiautomator dump /data/local/tmp/window.xml > "evidence/$phase-dump-$i.txt" 2>&1; then adb pull /data/local/tmp/window.xml "evidence/$phase-ui-$i.xml" || true; fi
+              done
+              # Exercise the ordinary five-page onboarding UI after the stable baseline.
+              for page in 2 3 4 5; do
+                adb shell input swipe 950 1200 130 1200 450
+                sleep 3
+                adb exec-out screencap -p > "evidence/$phase-guide-$page.png"
+                adb shell uiautomator dump /data/local/tmp/guide.xml > /dev/null 2>&1 && adb pull /data/local/tmp/guide.xml "evidence/$phase-guide-$page.xml" || true
+              done
+              button="$(python - "$phase" <<'BTN'
+          import sys,re,xml.etree.ElementTree as E
+          try:
+              nodes=E.parse('evidence/'+sys.argv[1]+'-guide-5.xml').iter('node')
+              for n in nodes:
+                  if n.get('package')=='com.kyobo.ebook.common.b2c' and n.get('class')=='android.widget.Button' and n.get('clickable')=='true':
+                      x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')))
+                      print((x+X)//2,(y+Y)//2)
+                      break
+          except (OSError,E.ParseError): pass
+          BTN
+              )"
+              echo "$button" > "evidence/$phase-guide-button.txt"
+              if [ -n "$button" ]; then
+                adb shell input tap $button
+              fi
+              for i in 1 2 3; do
+                sleep 8
+                adb exec-out screencap -p > "evidence/$phase-next-screen-$i.png"
+                adb shell pidof "$pkg" > "evidence/$phase-next-pid-$i.txt" || true
+                adb shell dumpsys activity activities > "evidence/$phase-next-activity-$i.txt"
+                adb shell uiautomator dump /data/local/tmp/next.xml > /dev/null 2>&1 && adb pull /data/local/tmp/next.xml "evidence/$phase-next-ui-$i.xml" || true
               done
             else
               echo "$phase INSTALL=FAIL" | tee -a evidence/status.txt
@@ -196,14 +226,15 @@ jobs:
             visible=[]
             for f in sorted(p.glob(phase+'-ui-*.xml')):
               try:
-                nodes=E.parse(f).iter('node')
-                visible.append({'file':f.name,'app_text':[n.get('text') for n in nodes if n.get('package')=='com.kyobo.ebook.common.b2c' and n.get('text')]})
+                nodes=list(E.parse(f).iter('node'))
+                own=[n for n in nodes if n.get('package')=='com.kyobo.ebook.common.b2c']
+                visible.append({'file':f.name,'app_nodes':len(own),'app_text':[n.get('text') for n in own if n.get('text')],'app_resource_ids':[n.get('resource-id') for n in own if n.get('resource-id')]})
               except E.ParseError: pass
             launch=p/(phase+'-launch.txt')
-            result[phase]={'activity_status_ok':launch.exists() and 'Status: ok' in launch.read_text(),'observed_xml':visible,'app_text_observed':any(v['app_text'] for v in visible),'crash_log':(p/(phase+'-crash.txt')).read_text()[:4000]}
+            result[phase]={'activity_status_ok':launch.exists() and 'Status: ok' in launch.read_text(),'observed_xml':visible,'app_text_observed':any(v['app_text'] for v in visible),'app_ui_observed':len(visible)==3 and all(v['app_nodes']>0 for v in visible),'pid_alive':all((p/(phase+'-pid-'+str(i)+'.txt')).read_text().strip().isdigit() for i in (1,2,3)),'guide_button':(p/(phase+'-guide-button.txt')).read_text().strip() if (p/(phase+'-guide-button.txt')).exists() else '','crash_log':(p/(phase+'-crash.txt')).read_text()[:4000]}
           (p/'runtime-comparison.json').write_text(json.dumps(result,indent=2,ensure_ascii=False))
           print(json.dumps(result,ensure_ascii=False))
-          assert all(r['activity_status_ok'] and r['app_text_observed'] and 'com.kyobo.ebook.common.b2c' not in r['crash_log'] for r in result.values()),'Runtime not proven'
+          assert all(r['activity_status_ok'] and r['app_ui_observed'] and r['pid_alive'] and 'com.kyobo.ebook.common.b2c' not in r['crash_log'] for r in result.values()),'Runtime not proven'
           PY
           RUNTIME
           bash -n "$RUNNER_TEMP/ebook-runtime.sh"
