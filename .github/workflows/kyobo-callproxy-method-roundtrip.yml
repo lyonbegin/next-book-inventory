@@ -11,11 +11,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
-      - name: Require private repository and accelerated GitHub runner
+      - name: Require public repository and accelerated GitHub runner
         env:
           PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
-          test "$PRIVATE_REPO" = true
+          test "$PRIVATE_REPO" = false
           mkdir -p evidence
           uname -a | tee evidence/runner.txt
           test -c /dev/kvm
