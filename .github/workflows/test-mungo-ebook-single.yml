@@ -82,20 +82,20 @@ jobs:
             adb exec-out screencap -p > "evidence/$n.png"
             adb shell uiautomator dump /data/local/tmp/ebook.xml >/dev/null && adb pull /data/local/tmp/ebook.xml "evidence/$n.xml"
           }
-          sleep 12;capture guide-1
+          sleep 22;capture guide-1
           test -s evidence/guide-1-pid.txt
-          for page in 2 3 4 5; do
+          for page in 2 3 4 5 6 7; do
             adb shell input swipe 950 1200 130 1200 450
-            sleep 4;capture "guide-$page"
+            sleep 5;capture "guide-$page"
             test -s "evidence/guide-$page-pid.txt"
           done
           xy="$(python - <<'PY'
           import re,xml.etree.ElementTree as E
-          for n in E.parse('evidence/guide-5.xml').iter('node'):
+          for n in E.parse('evidence/guide-7.xml').iter('node'):
               if n.get('package')=='testmungo.ebook' and n.get('class')=='android.widget.Button' and n.get('clickable')=='true':
                   x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
           else:
-              if 'WorkThroughActivity' in open('evidence/guide-5-activity.txt').read():print(540,2205)
+              if 'WorkThroughActivity' in open('evidence/guide-7-activity.txt').read():print(540,2205)
               else:raise SystemExit('Expected guide button not found')
           PY
           )"
