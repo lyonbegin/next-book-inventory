@@ -120,7 +120,9 @@ jobs:
           xml_count=0;layout_count=0;string_changes=0
           for p in (root/'res').rglob('*.xml'):
               s=p.read_text();orig=s
+              s=re.sub(r'(</?)([A-Za-z0-9_.$]+)(?=[\s/>])',lambda m:m[1]+dotmap.get(m[2],m[2]),s)
               s=cp.sub(color,branding(names(s)))
+              ET.fromstring(s)
               if p.parent.name.startswith('values') and p.name.startswith('strings'):
                   for a,b in labels.items():s=s.replace('>'+a+'<','>'+b+'<')
                   string_changes+=int(s!=orig)
