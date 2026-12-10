@@ -45,7 +45,7 @@ jobs:
           "$bt/aapt2" dump resources "$RUNNER_TEMP/kyobo-originals/store.apk" > "$RUNNER_TEMP/original-resources.txt"
           "$bt/aapt2" dump resources input/test-mungo-debug.apk > "$RUNNER_TEMP/baseline-resources.txt"
           cat > "$RUNNER_TEMP/patch.py" <<'PY'
-          import pathlib,re,zipfile,io,struct,zlib,hashlib,json,os,collections
+          import pathlib,re,zipfile,io,struct,zlib,hashlib,json,os,collections,copy
           from PIL import Image,ImageOps
           tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
           original=tmp/'kyobo-originals/store.apk'
@@ -133,7 +133,7 @@ jobs:
                           source=mapping[n];new,size=gray(za.read(source),source)
                           rows.append({'target':n,'source':source,'size':size,'sha256':hashlib.sha256(new).hexdigest()})
                           raw=new
-                      z.writestr(info,raw)
+                      z.writestr(copy.copy(info),raw)
               with zipfile.ZipFile(tmp/'unsigned.apk') as z:
                   untouched=[n for n in zb.namelist() if n not in dest and not sig(n)]
                   assert all(z.read(n)==zb.read(n) for n in untouched)
