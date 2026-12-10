@@ -40,4 +40,11 @@ for p in root.rglob('*.smali'):
  if n:
   s=s.replace('invoke-virtual {p0}, Landroid/app/Activity;->getApplication()Landroid/app/Application;','invoke-static {p0}, Lkr/reader/unified/StartupTrialBridge;->storeActivityApplication(Landroid/app/Activity;)Landroid/app/Application;')
   p.write_text(s);changed.append({'kind':'application-access','file':str(p.relative_to(root)),'count':n})
+# The outer eBook must retain its original legacy Glide metadata.  The relocated
+# store Glide parser must ignore that foreign key, just as it did in its own APK.
+p=locate('testmungo.com.bumptech.glide.b');s=p.read_text()
+needle='''    check-cast v7, Ljava/lang/String;\n\n    const-string v11, "GlideModule"'''
+replacement='''    check-cast v7, Ljava/lang/String;\n\n    const-string v11, "testmungo."\n\n    invoke-virtual {v7, v11}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z\n\n    move-result v11\n\n    if-eqz v11, :goto_75\n\n    const-string v11, "GlideModule"'''
+assert s.count(needle)==1
+p.write_text(s.replace(needle,replacement));changed.append({'kind':'glide-metadata-isolation','file':str(p.relative_to(root))})
 report.write_text(json.dumps(changed,indent=2))
