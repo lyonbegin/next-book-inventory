@@ -1,0 +1,58 @@
+name: Kyobo startup entrypoint and dependency audit
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/kyobo-startup-graph.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/kyobo-startup-graph.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/kyobo-originals/store.apk
+            ${{ runner.temp }}/kyobo-originals/splits.zip
+          key: kyobo-original-inputs-v2-35f9f23ab992-774c7c1f9746
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: inputs
+      - name: Verify exact inputs and disassemble both real APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/store work/ebook dex/store dex/ebook report
+          cp "$RUNNER_TEMP/kyobo-originals/store.apk" inputs/store.apk
+          echo '35f9f23ab992a50ddcad16ddc33c14ad3fb90b03ef30250ac44c21472e27c5be  inputs/store.apk' | sha256sum -c -
+          echo '9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  inputs/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk' | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          unzip -oq inputs/store.apk 'classes*.dex' -d dex/store
+          unzip -oq inputs/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk 'classes*.dex' -d dex/ebook
+          for app in store ebook; do
+            for f in dex/$app/*.dex; do
+              n="$(basename "$f" .dex)"
+              java -Xmx3g -jar baksmali.jar disassemble --api 29 -j 4 -o work/$app/$n "$f"
+            done
+          done
+          python tools/kyobo-startup-graph.py --store-apk inputs/store.apk --ebook-apk inputs/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk --store-smali work/store --ebook-smali work/ebook --out report
+          sha256sum inputs/*.apk > report/input-sha256.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-startup-dependency-audit
+          path: report
