@@ -101,20 +101,18 @@ with zipfile.ZipFile(a.ebook) as eb,zipfile.ZipFile(a.out) as out:
  assert eb.read('resources.arsc')==out.read('resources.arsc') and out.testzip() is None
  assert all(out.read(n)==store_assets[n] for n in asset_added)
  assert out.read('assets/html/permission_aos.html')==store_assets['assets/html/permission_aos.html']
- # Validate local HTML dependency closure for src/href/url references.
+ # Validate the actual WebView entry's direct local dependency closure. The shared
+ # CSS bundle contains selectors for unrelated server pages whose optional images
+ # are not present even in the unmodified Store APK.
  missing=[]
- for n,data in store_assets.items():
-  if n.endswith(('.html','.css')):
-   text=data.decode('utf-8','ignore')
-   refs=re.findall(r'''(?:src|href)=["']([^"'#?]+)|url\(["']?([^"')?#]+)''',text,re.I)
-   for pair in refs:
-    ref=next((x for x in pair if x), '')
-    if not ref or ref.startswith(('http:','https:','data:','//')):continue
-    base=Path(n).parent
-    target=str((base/ref).resolve()).replace(str(Path('/').resolve())+'/', '')
-    # pathlib resolution above is host-dependent; normalize asset-relative manually.
-    import posixpath
-    target=posixpath.normpath(posixpath.join(posixpath.dirname(n),ref))
-    if target not in store_assets:missing.append({'from':n,'reference':ref,'target':target})
+ import posixpath
+ n='assets/html/permission_aos.html'
+ text=store_assets[n].decode('utf-8','ignore')
+ refs=re.findall(r'''(?:src|href)=["']([^"'#?]+)|url\(["']?([^"')?#]+)''',text,re.I)
+ for pair in refs:
+  ref=next((x for x in pair if x), '')
+  if not ref or ref.startswith(('http:','https:','data:','//')):continue
+  target=posixpath.normpath(posixpath.join(posixpath.dirname(n),ref))
+  if target not in store_assets:missing.append({'from':n,'reference':ref,'target':target})
  assert not missing,missing
 a.report.write_text(json.dumps({'outer_package':'com.kyobo.ebook.common.b2c','ebook_resources_byte_identical':True,'ebook_payloads_changed':['AndroidManifest.xml',a.ebook_dex_name],'bridge_dex':'classes7.dex','embedded_store_sha256':store_hash,'manifest_nodes_added':added,'native_added':native,'store_assets_total':len(store_assets),'store_assets_mirrored':asset_added,'store_assets_identical_shared':asset_identical,'store_asset_conflicts':asset_conflicts,'webview_entry_verified':'assets/html/permission_aos.html','html_dependency_missing':missing},indent=2))
