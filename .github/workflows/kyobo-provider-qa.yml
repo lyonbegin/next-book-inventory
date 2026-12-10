@@ -1,4 +1,4 @@
-name: Verify provider startup on exact published APK
+name: Compare startup of exact original and integrated APKs
 on:
   push:
     branches: [feature/kyobo-runtime-components-20261211]
@@ -11,6 +11,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: baseline
       - uses: actions/download-artifact@v4
         with:
           name: test-mungo-integrated-runtime-components-debug
@@ -20,6 +30,7 @@ jobs:
       - name: Verify published artifact
         run: |
           mkdir -p evidence
+          echo '9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  baseline/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk' | sha256sum -c - | tee evidence/baseline-verification.txt
           (cd apk && sha256sum -c SHA256SUMS.txt)
           echo 'c2b91338fa8a955967c6c78e9e5ac639b722da6b40ba02d3cbcc4b2843b1e15f  apk/test-mungo-integrated-runtime-components-debug.apk' | sha256sum -c - | tee evidence/apk-verification.txt
       - name: Prepare and boot Android emulator without instrumentation downloads
@@ -29,8 +40,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          sdkmanager 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64' > evidence/sdkmanager.txt 2>&1
-          echo no | avdmanager create avd --force -n provider_qa -k 'system-images;android-36;google_apis;x86_64' -d pixel_6
+          sdkroot="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(find "$sdkroot/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          test -x "$manager"
+          export PATH="$(dirname "$manager"):$sdkroot/platform-tools:$PATH"
+          "$manager" --sdk_root="$sdkroot" 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64' > evidence/sdkmanager.txt 2>&1
+          echo no | "$(dirname "$manager")/avdmanager" create avd --force -n provider_qa -k 'system-images;android-36;google_apis;x86_64' -d pixel_6
           nohup "$ANDROID_HOME/emulator/emulator" -avd provider_qa -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -cores 2 -memory 4096 > evidence/emulator.txt 2>&1 &
           timeout 360 adb wait-for-device
           for i in $(seq 1 150); do
@@ -38,6 +53,20 @@ jobs:
             sleep 2
           done
           exit 1
+      - name: Run exact known standalone APK first
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          adb shell input keyevent 82
+          adb logcat -c
+          adb install --no-incremental baseline/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk | tee evidence/baseline-install.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 > evidence/baseline-launch.txt 2>&1 || true
+          sleep 15
+          adb logcat -d -b all -v threadtime > evidence/baseline-logcat.txt
+          adb shell dumpsys activity activities > evidence/baseline-activity.txt
+          adb exec-out screencap -p > evidence/baseline-screen.png
+          adb shell am force-stop "$pkg"
       - name: Verify all four providers through framework startup
         shell: bash
         run: |
@@ -50,6 +79,7 @@ jobs:
           adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
           sleep 15
           adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb logcat -d -b all -v threadtime > evidence/integrated-logcat.txt
           adb exec-out screencap -p > evidence/startup.png
           python - <<'PYTHON'
           from pathlib import Path
