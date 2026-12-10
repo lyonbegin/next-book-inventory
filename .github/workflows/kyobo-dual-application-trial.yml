@@ -1,0 +1,126 @@
+name: Initializer-only single-package compatibility trial
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/kyobo-dual-application-trial.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: startup-init-trial
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-grayscale-incremental-evidence
+          run-id: 48490252542
+          github-token: ${{ github.token }}
+          path: store-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: ebook-final
+      - name: Build restricted initializer trial using existing modified store APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence work/dex work/bridge-classes work/bridge-dex
+          cp store-final/test-mungo-grayscale-debug.apk work/store.apk
+          cp ebook-final/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk work/ebook.apk
+          echo 'd74867c7d3d42bb4eb4474da2fb0b63564d9605133900adde98be449d3d810db  work/store.apk' | sha256sum -c -
+          echo '9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  work/ebook.apk' | sha256sum -c -
+          sha256sum work/store.apk work/ebook.apk > evidence/input-sha256.txt
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager "platforms;android-35"
+          test -x "$bt/d8" || sdkmanager "build-tools;35.0.0"
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o work/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/smali.jar
+          unzip -oq work/store.apk 'classes*.dex' -d work/dex
+          for f in work/dex/*.dex; do
+            java -Xmx3g -jar work/baksmali.jar disassemble --api 29 -j 4 -o work/smali/$(basename "$f" .dex) "$f"
+          done
+          python startup-init-trial/patch_store.py --smali work/smali --report evidence/patch-scope.json
+          found="$(find work/smali -path '*/testmungo/mok/android/common/MainApplication.smali')"
+          dex_name="$(echo "$found" | cut -d/ -f3)"
+          test -n "$dex_name"
+          java -Xmx3g -jar work/smali.jar assemble --api 29 -j 4 -o work/patched.dex "work/smali/$dex_name"
+          javac --release 8 -cp "$sdk" -d work/bridge-classes startup-init-trial/*.java
+          jar cf work/bridge.jar -C work/bridge-classes .
+          "$bt/d8" --lib "$sdk" --min-api 30 --output work/bridge-dex work/bridge.jar
+          python startup-init-trial/package_trial.py --store work/store.apk --ebook work/ebook.apk --patched work/patched.dex --dex-name "$dex_name.dex" --bridge work/bridge-dex/classes.dex --out work/unsigned.apk --report evidence/package-scope.json
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/qa.jks -storepass android -keypass android -alias qa -dname 'CN=Offline initialization trial' -keyalg RSA -keysize 2048 -validity 7
+          "$bt/apksigner" sign --ks work/qa.jks --ks-pass pass:android --key-pass pass:android --out work/trial.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose work/trial.apk > evidence/signature.txt
+          sha256sum work/trial.apk > evidence/candidate-sha256.txt
+          echo BUILD_PASS | tee evidence/build-result.txt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare launch QA
+        run: |
+          cat > work/run.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=testmungo.store
+          adb shell getprop ro.product.cpu.abilist > evidence/abi.txt
+          adb logcat -c
+          trap 'adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true; adb logcat -d -b crash -v threadtime > evidence/crash.txt || true; adb shell dumpsys activity activities > evidence/activity-state.txt || true' EXIT
+          adb install --no-incremental work/trial.apk | tee evidence/install.txt
+          adb shell input keyevent 82
+          adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt || true
+          sleep 12
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb exec-out screencap -p > evidence/after-start.png
+          if ! grep -q 'DUAL_APPLICATION_CALLBACKS_RETURNED' evidence/startup-log.txt; then
+            echo DUAL_INITIALIZATION_NOT_VERIFIED | tee evidence/result.txt
+            exit 1
+          fi
+          # Preserve normal permission and onboarding path; never bypass app gates.
+          adb shell uiautomator dump /data/local/tmp/startup.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/startup.xml evidence/current-ui.xml >/dev/null 2>&1 || true
+          if [ -f evidence/current-ui.xml ] && grep -q '계속하기' evidence/current-ui.xml; then
+            adb shell input tap 540 2220
+            sleep 4
+          fi
+          sleep 8
+          adb logcat -d -s DUAL_INIT_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb shell dumpsys activity activities > evidence/activity-state.txt
+          adb exec-out screencap -p > evidence/after-normal-launch.png
+          if grep -q 'STORE_ACTIVITY_RESUMED testmungo.mok.android.ui.activity.main.MainActivity' evidence/startup-log.txt; then
+            echo DUAL_CALLBACKS_AND_STORE_MAIN_RESUMED | tee evidence/result.txt
+          else
+            echo DUAL_CALLBACKS_RETURNED_BUT_MAIN_NOT_VERIFIED | tee evidence/result.txt
+            exit 1
+          fi
+          SH
+      - name: Run Android 36 emulator compatibility test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash work/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dual-init-store-startup-trial-evidence
+          path: evidence
