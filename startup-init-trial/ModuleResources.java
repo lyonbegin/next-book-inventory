@@ -1,35 +1,35 @@
 package kr.reader.unified;
 
 import android.content.Context;
-import android.content.res.Configuration;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
-import android.content.res.loader.ResourcesLoader;
-import android.content.res.loader.ResourcesProvider;
-import android.os.ParcelFileDescriptor;
-import java.io.*;
-import java.util.*;
+import android.util.Log;
+import java.io.File;
+import java.io.IOException;
 
-/** Keep alive for the entire module lifecycle; closes only after all consumers are gone. */
+/** Read the staged APK's own resource table, not a merge with the host 0x7f table.
+ * The running app identity and package manager remain unchanged. */
 public final class ModuleResources implements AutoCloseable {
     public final Resources resources;
-    private final ResourcesLoader loader=new ResourcesLoader();
-    private final List<ResourcesProvider> providers=new ArrayList<>();
-    private boolean closed;
     public ModuleResources(Context host,ModuleFiles module) throws IOException {
-        resources=host.createConfigurationContext(new Configuration(host.getResources().getConfiguration())).getResources();
+        if (module.apks.size()!=1) throw new IOException("Expected one complete input APK");
+        File apk=module.apks.get(0);
+        PackageManager pm=host.getPackageManager();
+        PackageInfo archived=pm.getPackageArchiveInfo(apk.getAbsolutePath(),0);
+        if(archived==null||archived.applicationInfo==null) throw new IOException("Archive metadata unavailable");
+        ApplicationInfo info=new ApplicationInfo(archived.applicationInfo);
+        info.sourceDir=apk.getAbsolutePath();
+        info.publicSourceDir=apk.getAbsolutePath();
         try {
-            for(File apk:module.apks) {
-                try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(apk,ParcelFileDescriptor.MODE_READ_ONLY)) {
-                    ResourcesProvider provider=ResourcesProvider.loadFromApk(fd);
-                    providers.add(provider);loader.addProvider(provider);
-                }
-            }
-            resources.addLoaders(loader);
-        }catch(IOException|RuntimeException failure){close();throw failure;}
+            resources=pm.getResourcesForApplication(info);
+        } catch(PackageManager.NameNotFoundException e) { throw new IOException("Archive resources unavailable",e); }
+        int probe=resources.getIdentifier("common_google_play_services_unknown_issue","string",archived.packageName);
+        String owner=probe==0?"missing":resources.getResourcePackageName(probe);
+        Log.i("DUAL_INIT_TRIAL","EBOOK_RESOURCE_OWNER "+owner+" expected="+archived.packageName);
+        if(!archived.packageName.equals(owner)) throw new IOException("Archive resource namespace mismatch");
+        Log.i("DUAL_INIT_TRIAL","EBOOK_FIREBASE_RESOURCE_PRESENT "+(resources.getIdentifier("google_app_id","string",owner)!=0));
     }
-    @Override public void close() {
-        if(closed)return;closed=true;
-        resources.removeLoaders(loader);loader.clearProviders();
-        for(ResourcesProvider provider:providers)provider.close();providers.clear();
-    }
+    @Override public void close() {}
 }
