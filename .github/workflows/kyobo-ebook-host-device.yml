@@ -85,6 +85,96 @@ jobs:
             --patched-ebook-dex work/ebook-patched.dex --ebook-dex-name "$ebook_dex.dex" \
             --bridge work/bridge-dex/classes.dex --out work/unsigned.apk --report evidence/package-scope.json
           cmp <(unzip -p work/ebook.apk resources.arsc) <(unzip -p work/unsigned.apk resources.arsc)
+          test "$(unzip -Z1 work/store-module.apk | grep -c '^assets/' || true)" -gt 0
+          while IFS= read -r asset; do
+            case "$asset" in
+              assets/FingerPush.properties) continue ;;
+            esac
+            cmp <(unzip -p work/store-module.apk "$asset") <(unzip -p work/unsigned.apk "$asset")
+          done < <(unzip -Z1 work/store-module.apk | grep '^assets/' | grep -v '/          "$bt/aapt2" dump badging work/unsigned.apk > evidence/badging.txt
+          grep -F "package: name='com.kyobo.ebook.common.b2c'" evidence/badging.txt
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml work/unsigned.apk > evidence/manifest.txt
+          grep -F 'testmungo.mok.android.ui.activity.intro.IntroActivity' evidence/manifest.txt
+          grep -F 'com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity' evidence/manifest.txt
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Kyobo eBook host trial' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/apksigner" sign --ks work/debug.jks --ks-pass pass:android --key-pass pass:android --out work/Kyobo_EBook_Host_Store_Integrated_Debug.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose work/Kyobo_EBook_Host_Store_Integrated_Debug.apk > evidence/signature.txt
+          cp work/Kyobo_EBook_Host_Store_Integrated_Debug.apk downloadable/
+          (cd downloadable && sha256sum *.apk > SHA256SUMS.txt)
+          sha256sum work/ebook.apk work/store.apk work/store-module.apk work/Kyobo_EBook_Host_Store_Integrated_Debug.apk > evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-ebook-host-store-integrated-debug
+          path: downloadable
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-ebook-host-build-evidence
+          path: evidence
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare device check
+        run: |
+          cat > work/device-check.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          adb logcat -c
+          adb install --no-incremental work/Kyobo_EBook_Host_Store_Integrated_Debug.apk | tee evidence/install.txt
+          adb shell am force-stop com.kyobo.ebook.common.b2c
+          adb shell monkey -p com.kyobo.ebook.common.b2c -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          sleep 30
+          adb logcat -d -v threadtime > evidence/full-log.txt
+          adb logcat -d -s EBOOK_HOST_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt
+          adb shell dumpsys activity activities > evidence/activity-state.txt
+          adb shell pidof com.kyobo.ebook.common.b2c | tee evidence/process-pid.txt
+          adb exec-out screencap -p > evidence/after-launch.png
+          grep -F 'STORE_ATTACH_RETURN' evidence/startup-log.txt
+          grep -F 'STORE_ONCREATE_RETURN' evidence/startup-log.txt
+          grep -F 'EBOOK_ONCREATE_RETURN' evidence/startup-log.txt
+          grep -F 'STORE_LAUNCH_ARMED' evidence/startup-log.txt
+          grep -F 'STORE_INTRO_REQUESTED_FOREGROUND' evidence/startup-log.txt
+          grep -F 'ACTIVITY_RESUMED testmungo.mok.android.ui.activity.intro.IntroActivity' evidence/startup-log.txt
+          grep -F 'topResumedActivity' evidence/activity-state.txt | grep -F 'testmungo.mok.android.ui.activity.intro.IntroActivity'
+          test -s evidence/process-pid.txt
+          if grep -F 'FATAL EXCEPTION' evidence/full-log.txt; then exit 1; fi
+          if grep -F 'Background activity launch blocked' evidence/full-log.txt; then exit 1; fi
+          if grep -F 'BAL_BLOCK' evidence/full-log.txt; then exit 1; fi
+          if grep -F 'ERR_FILE_NOT_FOUND' evidence/full-log.txt; then exit 1; fi
+          if grep -F 'permission_aos.html' evidence/full-log.txt | grep -F 'net::ERR_'; then exit 1; fi
+          echo DEVICE_INITIALIZATION_PASS | tee evidence/device-result.txt
+          SH
+          chmod +x work/device-check.sh
+      - name: Install and initialize on Android 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: ./work/device-check.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-ebook-host-device-evidence
+          path: evidence
+)
+          test -s <(unzip -p work/unsigned.apk assets/html/permission_aos.html)
+          python - <<'PY'
+          import json
+          r=json.load(open('evidence/package-scope.json'))
+          assert r['store_assets_total']==31,r
+          assert len(r['store_assets_mirrored'])==29,r
+          assert r['store_assets_identical_shared']==['assets/lotties/loading.json'],r
+          assert [x['path'] for x in r['store_asset_conflicts']]==['assets/FingerPush.properties'],r
+          assert not r['html_dependency_missing'],r
+          print('STORE_ASSET_MIRROR_PASS')
+          PY
           "$bt/aapt2" dump badging work/unsigned.apk > evidence/badging.txt
           grep -F "package: name='com.kyobo.ebook.common.b2c'" evidence/badging.txt
           "$bt/aapt2" dump xmltree --file AndroidManifest.xml work/unsigned.apk > evidence/manifest.txt
