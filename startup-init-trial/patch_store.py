@@ -7,7 +7,7 @@ assert len(matches)==1,matches
 f=matches[0];s=f.read_text();m=re.search(r'^\.method\s+[^\n]*\bonCreate\(\)V\n(.*?)^\.end method',s,re.M|re.S)
 assert m, target
 body=m.group(1)
-hook='    invoke-static {p0}, Lkr/reader/unified/StartupTrialBridge;->afterStoreOnCreate(Landroid/app/Application;)V\n'
+hook='    invoke-static/range {p0 .. p0}, Lkr/reader/unified/StartupTrialBridge;->afterStoreOnCreate(Landroid/app/Application;)V\n'
 body2,count=re.subn(r'(?m)^([ \t]*return-void[ \t]*)$',lambda m:hook+m.group(0),body)
 assert count>0
 out=s[:m.start(1)]+body2+s[m.end(1):];f.write_text(out)
