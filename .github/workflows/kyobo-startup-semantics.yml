@@ -1,0 +1,78 @@
+name: Kyobo dual startup semantic crosscheck (read-only)
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/kyobo-startup-semantics.yml, tools/startup_semantics.py, tools/startup_crosscheck.py, tools/startup_native_inventory.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-grayscale-incremental-evidence
+          run-id: 48490252542
+          github-token: ${{ github.token }}
+          path: store-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: ebook-final
+      - name: Verify exact grayscale APK inputs and install audit tools
+        run: |
+          set -euo pipefail
+          mkdir -p inputs report work
+          cp store-final/test-mungo-grayscale-debug.apk inputs/store.apk
+          cp ebook-final/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk inputs/ebook.apk
+          echo 'd74867c7d3d42bb4eb4474da2fb0b63564d9605133900adde98be449d3d810db  inputs/store.apk' | sha256sum -c -
+          echo '9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  inputs/ebook.apk' | sha256sum -c -
+          sha256sum inputs/*.apk > report/input-sha256.txt
+          cp tools/kyobo-startup-graph.py tools/startup_graph.py
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o baksmali.jar
+          curl -fsSL --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip -o jadx.zip
+          unzip -q jadx.zip -d jadx
+          chmod +x jadx/bin/jadx
+          python -m pip install androguard==4.1.3
+          (java -version; jadx/bin/jadx --version; python -m pip show androguard; readelf --version | head -1) > report/tool-versions.txt 2>&1
+      - name: Baksmali method contracts and control flow for each independent APK
+        run: |
+          set -euo pipefail
+          for app in store ebook; do
+            mkdir -p work/$app/dex work/$app/smali report/$app
+            unzip -oq inputs/$app.apk 'classes*.dex' -d work/$app/dex
+            for f in work/$app/dex/*.dex; do
+              java -Xmx3g -jar baksmali.jar disassemble --api 29 -j 4 -o work/$app/smali/$(basename "$f" .dex) "$f"
+            done
+            python tools/startup_semantics.py --apk inputs/$app.apk --smali work/$app/smali --out report/$app
+            python tools/startup_native_inventory.py --apk inputs/$app.apk --out report/$app/native-inventory.json
+          done
+      - name: Independently decode both apps with JADX and Androguard
+        run: |
+          set -euo pipefail
+          for app in store ebook; do
+            mkdir -p work/$app/jadx
+            CODE=0
+            timeout 420 jadx/bin/jadx --no-res --decompilation-mode simple -j 4 -d work/$app/jadx inputs/$app.apk > work/$app/jadx.log 2>&1 || CODE=$?
+            printf '%s\n' "$CODE" > report/$app/jadx-exit-code.txt
+            python tools/startup_crosscheck.py --apk inputs/$app.apk --report report/$app --jadx work/$app/jadx
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-dual-startup-semantic-evidence
+          path: report
