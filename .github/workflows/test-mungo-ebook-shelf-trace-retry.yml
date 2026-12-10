@@ -188,11 +188,25 @@ jobs:
                   if len(pws)!=1:result['stage']='password_field_unavailable';return result
                   type_field(pws[0],creds[1])
                   out('shell','input','keyevent','4');time.sleep(2)
-                  ns,top=nodes_top();submit=pick(ns,[r'^로그인$'],pkg)
-                  if not submit:result['stage']='submit_not_found';return result
-                  out('logcat','-c');tap(*submit);result['login_submitted']=True
+                  ns,top=nodes_top()
+                  edits=[n for n in ns if n.get('class')=='android.widget.EditText' and coord(n)]
+                  ids=[n for n in edits if n.get('password')!='true']
+                  pws=[n for n in edits if n.get('password')=='true']
+                  result['input_checks']={'identifier_field_present':len(ids)==1,'password_field_present':len(pws)==1,
+                      'identifier_text_matches':bool(len(ids)==1 and ids[0].get('text')==creds[0]),
+                      'password_field_nonempty':bool(len(pws)==1 and pws[0].get('text'))}
+                  if len(ids)!=1 or len(pws)!=1:result['stage']='login_fields_missing_before_submit';return result
+                  if ids[0].get('text') and ids[0].get('text')!=creds[0]:result['stage']='identifier_input_mismatch';return result
+                  buttons=[n for n in ns if label(n)=='로그인' and n.get('class')=='android.widget.Button' and n.get('enabled')=='true' and coord(n)]
+                  result['login_button_enabled']=bool(buttons)
+                  if not buttons:result['stage']='submit_not_found';return result
+                  out('logcat','-c');tap(*coord(buttons[0]));result['login_submitted']=True
                   for t in (3,8,15,30):
                       time.sleep(t);ns,top=nodes_top();result['after_'+str(t)]=state(ns,top)
+                  result['login_screen_diagnostic']={'edit_fields':sum(n.get('class')=='android.widget.EditText' for n in ns),
+                      'password_field_visible':any(n.get('password')=='true' for n in ns),
+                      'generic_error_present':any(re.search(r'실패|오류|잘못|일치하지|다시시도|error|invalid|failed',label(n)) for n in ns),
+                      'verification_prompt_present':any(re.search(r'인증|보안문자|captcha|verification',label(n)) for n in ns)}
                   result['postlogin_log']=evidence(pkg)
                   result['postlogin_log'].update(log_sync_flags(pkg))
                   last=result['after_30']
