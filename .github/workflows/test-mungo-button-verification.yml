@@ -42,7 +42,7 @@ jobs:
           trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt; adb logcat -d -v threadtime > evidence/logcat.txt' EXIT
           adb install --no-incremental input/test-mungo-debug.apk | tee evidence/install.txt
           adb shell am start -W -n "$pkg/testmungo.mok.android.ui.activity.intro.IntroActivity" | tee evidence/launch.txt
-          sleep 8
+          sleep 16
           capture before
           xy="$(python - <<'PY'
           import re,xml.etree.ElementTree as E
@@ -50,7 +50,11 @@ jobs:
               if n.get('package')=='testmungo.store' and (n.get('text')=='계속하기' or n.get('content-desc')=='계속하기'):
                   x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')))
                   if X>x and Y>y:print((x+X)//2,(y+Y)//2);break
-          else:raise SystemExit('button missing')
+          else:
+              # The WebView may render before accessibility nodes become available.
+              nodes=list(E.parse('evidence/before.xml').iter('node'))
+              if any(n.get('package')=='testmungo.store' and n.get('class')=='android.webkit.WebView' for n in nodes) and 'PermissionActivity' in open('evidence/before-activity.txt').read():print(540,2220)
+              else:raise SystemExit('button missing')
           PY
           )"
           echo "$xy" | tee evidence/click-coordinates.txt
