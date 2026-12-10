@@ -50,7 +50,7 @@ jobs:
               super.onCreate(b);
               LinearLayout pane = new LinearLayout(this);
               pane.setOrientation(LinearLayout.VERTICAL);
-              pane.setPadding(32,32,32,32);
+              pane.setPadding(32,160,32,32);
               TextView title = new TextView(this);
               title.setText("Namespace laboratory"); title.setTextSize(26); pane.addView(title);
               TextView status = new TextView(this);
@@ -96,6 +96,7 @@ jobs:
               super.onCreate(b);
               LinearLayout pane=new LinearLayout(this);
               pane.setOrientation(LinearLayout.VERTICAL);
+              pane.setPadding(32,160,32,32);
               TextView title=new TextView(this); title.setText("DETAILS LOADED"); pane.addView(title);
               Button back=new Button(this); back.setText("BACK TO LAB"); pane.addView(back);
               back.setOnClickListener(v -> finish());
@@ -202,6 +203,7 @@ jobs:
           cat > "$RUNNER_TEMP/run-proof.sh" <<'SH'
           set -euo pipefail
           pkg=namespace.relocated
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt || true; adb logcat -d -v threadtime > evidence/logcat.txt || true' EXIT
           adb shell input keyevent 82
           adb logcat -c
           adb install --no-incremental "$RUNNER_TEMP/namespace-proof/relocated.apk" | tee evidence/install.txt
