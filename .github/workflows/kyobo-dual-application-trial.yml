@@ -104,16 +104,16 @@ jobs:
               sleep 3
             fi
           fi
-          # Accept only normal Android runtime dialogs on the disposable QA device.
+          # Use ordinary runtime dialogs on the disposable QA device; decline optional ARS overlay.
           # Do not set permissions with pm grant, skip onboarding or change app code.
           for i in $(seq 1 8); do
             adb shell uiautomator dump /data/local/tmp/startup.xml >/dev/null 2>&1 || true
             adb pull /data/local/tmp/startup.xml evidence/permission-ui-$i.xml >/dev/null 2>&1 || true
             adb exec-out screencap -p > evidence/permission-screen-$i.png
-            xy="$(python -c 'import sys, re, xml.etree.ElementTree as E; p=sys.argv[1]; root=E.parse(p); nodes=[n for n in root.iter("node") if n.get("package") in ("com.google.android.permissioncontroller","com.android.permissioncontroller") and n.get("resource-id","").rsplit("/",1)[-1] in ("permission_allow_button","permission_allow_foreground_only_button")]; b=list(map(int,re.findall(r"-?\d+",nodes[0].get("bounds","")))) if nodes else []; print((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 else None' "evidence/permission-ui-$i.xml" 2>/dev/null || true)"
+            xy="$(python -c 'import sys,re,xml.etree.ElementTree as E; root=E.parse(sys.argv[1]); ns=list(root.iter("node")); ars=any("전화번호 이용 및 다른 앱 위에 표시" in n.get("text","") for n in ns); n=next((n for n in ns if n.get("package")=="testmungo.store" and n.get("resource-id")=="android:id/button2" and n.get("text")=="허용안함"),None) if ars else None; n=n if n is not None else next((n for n in ns if n.get("package") in ("com.google.android.permissioncontroller","com.android.permissioncontroller") and n.get("resource-id","").rsplit("/",1)[-1] in ("permission_allow_button","permission_allow_foreground_only_button")),None); b=list(map(int,re.findall(r"-?\d+",n.get("bounds","")))) if n is not None else []; print((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 else None' "evidence/permission-ui-$i.xml" 2>/dev/null || true)"
             if [ -n "$xy" ]; then
               adb shell input tap $xy
-              echo "RUNTIME_PERMISSION_DIALOG_TAPPED $i" | tee -a evidence/qa-interactions.txt
+              echo "ONBOARDING_DIALOG_TAPPED $i" | tee -a evidence/qa-interactions.txt
               sleep 2
             else
               break
