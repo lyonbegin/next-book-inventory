@@ -63,7 +63,12 @@ public final class StartupTrialBridge {
             ProviderInfo info = new ProviderInfo();
             info.name = p.getName();
             info.packageName = host.getPackageName();
-            info.applicationInfo = host.getApplicationInfo();
+            info.applicationInfo = context.getApplicationInfo();
+            int moduleIcon=info.applicationInfo.icon;
+            String owner=context.getResources().getResourcePackageName(moduleIcon);
+            int buildId=context.getResources().getIdentifier("com.google.firebase.crashlytics.mapping_file_id","string",owner);
+            int legacyId=context.getResources().getIdentifier("com.crashlytics.android.build_id","string",owner);
+            Log.i(TAG,"EBOOK_APPLICATION_RESOURCE_METADATA icon=0x"+Integer.toHexString(moduleIcon)+" owner="+owner+" crashlytics_build_id_present="+(buildId!=0||legacyId!=0));
             info.authority = host.getPackageName()+".ebook.inittrial.firebase";
             info.exported = false;
             info.grantUriPermissions = false;

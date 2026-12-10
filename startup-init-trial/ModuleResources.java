@@ -14,6 +14,7 @@ import java.io.IOException;
 public final class ModuleResources implements AutoCloseable {
     public final Resources resources;
     public final int defaultThemeId;
+    private final ApplicationInfo moduleInfo;
     public ModuleResources(Context host,ModuleFiles module) throws IOException {
         if (module.apks.size()!=1) throw new IOException("Expected one complete input APK");
         File apk=module.apks.get(0);
@@ -22,6 +23,7 @@ public final class ModuleResources implements AutoCloseable {
         if(archived==null||archived.applicationInfo==null) throw new IOException("Archive metadata unavailable");
         ApplicationInfo info=new ApplicationInfo(archived.applicationInfo);
         defaultThemeId=info.theme;
+        moduleInfo=new ApplicationInfo(info);
         info.sourceDir=apk.getAbsolutePath();
         info.publicSourceDir=apk.getAbsolutePath();
         try {
@@ -32,6 +34,19 @@ public final class ModuleResources implements AutoCloseable {
         Log.i("DUAL_INIT_TRIAL","EBOOK_RESOURCE_OWNER "+owner+" expected="+archived.packageName);
         if(!archived.packageName.equals(owner)) throw new IOException("Archive resource namespace mismatch");
         Log.i("DUAL_INIT_TRIAL","EBOOK_FIREBASE_RESOURCE_PRESENT "+(resources.getIdentifier("google_app_id","string",owner)!=0));
+    }
+    public ApplicationInfo resourceMetadata(ApplicationInfo hostInfo) {
+        // Keep the installed package identity, UID, data and executable paths.
+        // Resource-valued fields belong to the module's own resource table.
+        ApplicationInfo result=new ApplicationInfo(hostInfo);
+        result.icon=moduleInfo.icon;
+        result.labelRes=moduleInfo.labelRes;
+        result.logo=moduleInfo.logo;
+        result.banner=moduleInfo.banner;
+        result.theme=moduleInfo.theme;
+        result.descriptionRes=moduleInfo.descriptionRes;
+        result.nonLocalizedLabel=moduleInfo.nonLocalizedLabel;
+        return result;
     }
     @Override public void close() {}
 }

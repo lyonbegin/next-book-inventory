@@ -25,6 +25,9 @@ public final class ModuleContext extends ContextWrapper {
         application=app;
     }
     @Override public Context getApplicationContext(){return application==null?this:application;}
+    @Override public android.content.pm.ApplicationInfo getApplicationInfo(){
+        return resources.resourceMetadata(super.getApplicationInfo());
+    }
     @Override public Resources getResources(){return resources.resources;}
     @Override public AssetManager getAssets(){return resources.resources.getAssets();}
     @Override public ClassLoader getClassLoader(){return module.loader;}
