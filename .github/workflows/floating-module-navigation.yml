@@ -1,0 +1,236 @@
+name: Floating module navigation prototype
+on:
+  push:
+    branches: [feature/kyobo-pair-roundtrip-20261206]
+    paths: [.github/workflows/floating-module-navigation.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: KVM and SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p evidence
+          sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | head -1)"
+          test -x "$sdkmanager_path"
+          if [ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/d8" ]; then
+            "$sdkmanager_path" 'platforms;android-36' 'build-tools;35.0.0'
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile single APK with registry-driven floating menu
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/floating-nav"
+          mkdir -p "$work"/{src/lab/navigation,classes,dex,out}
+          cd "$work"
+          cat > src/lab/navigation/MainActivity.java <<'JAVA'
+          package lab.navigation;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+          public class MainActivity extends Activity {
+            static class Module {
+              final String id,label,heading,description;
+              Module(String id,String label,String heading,String description) {
+                this.id=id; this.label=label; this.heading=heading; this.description=description;
+              }
+            }
+            final List<Module> registry=new ArrayList<>();
+            FrameLayout root,content,overlay;
+            LinearLayout menu;
+            Button floating;
+            String current;
+            boolean expanded=false;
+            int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+            GradientDrawable shape(int color,int radius){
+              GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g;
+            }
+            void register(Module m) {
+              for(Module x:registry) if(x.id.equals(m.id)) throw new IllegalArgumentException("Duplicate module ID");
+              registry.add(m);
+            }
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              register(new Module("store","교보문고","서점 모듈 · 메인","독립 기능 화면 연결 시험"));
+              register(new Module("ebook","교보eBook","전자책 모듈 · 메인","독립 기능 화면 연결 시험"));
+              if(getIntent().getBooleanExtra("stress_registry",false))
+                for(int i=3;i<=10;i++)register(new Module("test"+i,"테스트 모듈 "+i,"확장 모듈 "+i,"등록 항목 확장 시험"));
+              root=new FrameLayout(this);root.setBackgroundColor(Color.rgb(244,246,250));
+              root.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars());
+                v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;
+              });
+              content=new FrameLayout(this);root.addView(content,new FrameLayout.LayoutParams(-1,-1));
+              overlay=new FrameLayout(this);root.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+              overlay.setClickable(false);
+              floating=new Button(this);floating.setText("모듈 선택");floating.setAllCaps(false);
+              floating.setTextColor(Color.WHITE);floating.setBackground(shape(Color.rgb(27,64,115),30));
+              floating.setElevation(dp(8));floating.setContentDescription("모듈 선택");
+              FrameLayout.LayoutParams fp=new FrameLayout.LayoutParams(dp(126),dp(58),Gravity.BOTTOM|Gravity.RIGHT);
+              fp.setMargins(dp(16),dp(16),dp(16),dp(16));overlay.addView(floating,fp);
+              floating.setOnClickListener(v->{if(expanded)closeMenu();else showMenu();});
+              setContentView(root);
+              root.requestApplyInsets();
+              select("store");
+            }
+            void select(String id) {
+              Module chosen=null;
+              for(Module m:registry)if(m.id.equals(id)){chosen=m;break;}
+              if(chosen==null)throw new IllegalArgumentException("Unknown module");
+              current=id;content.removeAllViews();
+              LinearLayout screen=new LinearLayout(this);screen.setOrientation(LinearLayout.VERTICAL);screen.setPadding(dp(24),dp(32),dp(24),dp(24));
+              TextView badge=new TextView(this);badge.setText("NAVIGATION LAB");badge.setTextColor(Color.rgb(27,64,115));badge.setTextSize(14);badge.setTypeface(null,Typeface.BOLD);screen.addView(badge);
+              TextView heading=new TextView(this);heading.setText(chosen.heading);heading.setTextSize(25);heading.setTextColor(Color.rgb(18,30,45));heading.setTypeface(null,Typeface.BOLD);screen.addView(heading);
+              TextView body=new TextView(this);body.setText(chosen.description);body.setTextSize(16);body.setTextColor(Color.DKGRAY);screen.addView(body);
+              TextView indicator=new TextView(this);indicator.setPadding(0,dp(24),0,0);indicator.setText("ACTIVE MODULE: "+id);indicator.setTextSize(15);screen.addView(indicator);
+              content.addView(screen,new FrameLayout.LayoutParams(-1,-1));
+              closeMenu();
+            }
+            void closeMenu(){
+              if(menu!=null){overlay.removeView(menu);menu=null;}
+              expanded=false;
+            }
+            void showMenu(){
+              if(expanded)return;
+              expanded=true;
+              menu=new LinearLayout(this);menu.setOrientation(LinearLayout.VERTICAL);menu.setPadding(dp(10),dp(10),dp(10),dp(10));
+              menu.setBackground(shape(Color.WHITE,18));menu.setElevation(dp(12));
+              TextView title=new TextView(this);title.setText("실행할 모듈 선택");title.setTextSize(15);title.setPadding(dp(8),dp(8),dp(8),dp(8));menu.addView(title);
+              ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+              LinearLayout items=new LinearLayout(this);items.setOrientation(LinearLayout.VERTICAL);scroll.addView(items);
+              for(Module m:registry){
+                Button b=new Button(this);b.setAllCaps(false);b.setText(m.label+(m.id.equals(current)?"  ✓":""));
+                b.setContentDescription(m.label);b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);b.setPadding(dp(12),0,dp(12),0);
+                b.setTextColor(Color.rgb(18,30,45));b.setBackground(shape(m.id.equals(current)?Color.rgb(219,234,254):Color.rgb(246,247,249),10));
+                LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,dp(52));ip.bottomMargin=dp(5);items.addView(b,ip);
+                b.setOnClickListener(v->select(m.id));
+              }
+              int h=Math.min(registry.size()*57,285);
+              menu.addView(scroll,new LinearLayout.LayoutParams(-1,dp(h)));
+              FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(256),-2,Gravity.BOTTOM|Gravity.RIGHT);mp.setMargins(dp(16),0,dp(16),dp(84));overlay.addView(menu,mp);
+              floating.bringToFront();
+            }
+            @Override public void onBackPressed(){if(expanded)closeMenu();else super.onBackPressed();}
+          }
+          JAVA
+          cat > AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="lab.navigation" android:versionCode="1" android:versionName="1.0">
+            <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36"/>
+            <application android:label="Floating Navigation Lab" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          android="$ANDROID_HOME/platforms/android-36/android.jar"
+          javac --release 8 -cp "$android" -d classes $(find src -name '*.java')
+          "$bt/d8" --lib "$android" --min-api 30 --output dex $(find classes -name '*.class')
+          "$bt/aapt2" link -I "$android" --manifest AndroidManifest.xml -o unsigned.apk
+          python - <<'PY'
+          from zipfile import ZipFile,ZIP_STORED
+          with ZipFile('unsigned.apk','a') as z:z.write('dex/classes.dex','classes.dex',compress_type=ZIP_STORED)
+          PY
+          "$bt/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -dname 'CN=Navigation prototype' -keyalg RSA -keysize 2048 -validity 30
+          "$bt/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out out/floating-navigation.apk aligned.apk
+          "$bt/apksigner" verify --verbose out/floating-navigation.apk | tee "$GITHUB_WORKSPACE/evidence/signatures.txt"
+          cp out/floating-navigation.apk "$GITHUB_WORKSPACE/evidence/"
+      - name: Prepare UI interaction script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/navigation-test.sh" <<'SH'
+          set -euo pipefail
+          pkg=lab.navigation
+          trap 'adb logcat -d -b crash -v threadtime > evidence/crash.txt || true; adb logcat -d -v threadtime > evidence/logcat.txt || true' EXIT
+          adb shell input keyevent 82
+          adb logcat -c
+          adb install --no-incremental evidence/floating-navigation.apk | tee evidence/install.txt
+          adb shell am start -W -n "$pkg/.MainActivity" | tee evidence/launch.txt
+          capture() {
+            adb exec-out screencap -p > "evidence/$1.png"
+            adb shell uiautomator dump /data/local/tmp/test.xml > /dev/null
+            adb pull /data/local/tmp/test.xml "evidence/$1.xml" >/dev/null
+            adb shell pidof "$pkg" > "evidence/$1-pid.txt"
+          }
+          tap() {
+            xy=$(python - "$1" "$2" <<'PY'
+          import re,sys,xml.etree.ElementTree as E
+          for n in E.parse('evidence/'+sys.argv[1]+'.xml').iter('node'):
+              if n.get('package')=='lab.navigation' and n.get('content-desc')==sys.argv[2] and n.get('clickable')=='true':
+                  x,y,X,Y=map(int,re.findall(r'\d+',n.get('bounds')));print((x+X)//2,(y+Y)//2);break
+          else:raise SystemExit('Missing button '+sys.argv[2])
+          PY
+            )
+            adb shell input tap $xy
+            sleep 2
+          }
+          sleep 3
+          capture default
+          grep -q 'ACTIVE MODULE: store' evidence/default.xml
+          tap default '모듈 선택';capture menu
+          python - <<'PY'
+          import xml.etree.ElementTree as E
+          nodes=list(E.parse('evidence/menu.xml').iter('node'))
+          items=[x.get('content-desc') for x in nodes if x.get('clickable')=='true' and x.get('package')=='lab.navigation']
+          assert sorted(x for x in items if x!='모듈 선택')==sorted(['교보문고','교보eBook']),items
+          PY
+          tap menu '교보eBook';capture ebook
+          grep -q 'ACTIVE MODULE: ebook' evidence/ebook.xml
+          ! grep -q '실행할 모듈 선택' evidence/ebook.xml
+          tap ebook '모듈 선택';capture menu2
+          tap menu2 '교보문고';capture store
+          grep -q 'ACTIVE MODULE: store' evidence/store.xml
+          ! grep -q '실행할 모듈 선택' evidence/store.xml
+          tap store '모듈 선택';capture menu3
+          tap menu3 '모듈 선택';capture dismissed
+          ! grep -q '실행할 모듈 선택' evidence/dismissed.xml
+          adb shell am force-stop "$pkg"
+          adb shell am start -W -n "$pkg/.MainActivity" --ez stress_registry true
+          sleep 3;capture stress-default
+          tap stress-default '모듈 선택';capture stress-menu
+          adb shell input swipe 780 1840 780 1280 450
+          sleep 2;capture stress-scroll
+          tap stress-scroll '테스트 모듈 10';capture stress-selected
+          grep -q 'ACTIVE MODULE: test10' evidence/stress-selected.xml
+          adb logcat -d -b crash -v threadtime > evidence/crash.txt
+          test ! -s evidence/crash.txt
+          adb uninstall "$pkg" | tee evidence/uninstall.txt
+          printf '%s\n' 'DEFAULT_STORE_PASS' 'TWO_CHOICES_PASS' 'STORE_TO_EBOOK_PASS' 'EBOOK_TO_STORE_PASS' 'MENU_DISMISS_PASS' 'TEN_ITEM_SCROLL_PASS' 'NO_CRASH_PASS' > evidence/result.txt
+          cat evidence/result.txt
+          SH
+          bash -n "$RUNNER_TEMP/navigation-test.sh"
+      - name: Test selectable floating menu on API36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/navigation-test.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: floating-navigation-prototype
+          path: evidence/
