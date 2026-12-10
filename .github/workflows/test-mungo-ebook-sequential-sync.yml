@@ -95,6 +95,38 @@ jobs:
               raw=value.replace(' ','%s')
               r=adb('shell','input text '+shlex.quote(raw))
               if r.returncode:raise RuntimeError('input failed')
+          snapshots={}
+          def private_compare_snapshot(ns):
+              labels=set()
+              for n in ns:
+                  c=coord(n)
+                  s=(n.get('text') or n.get('content-desc') or '').strip()
+                  if c and 390<c[1]<2190 and s:labels.add(s)
+              return labels
+          def sync_check(name,pkg,result):
+              ns,top=nodes_top()
+              b=pick(ns,[r'^기본책장$'],pkg)
+              result['basic_shelf_found']=bool(b)
+              if b:tap(*b);time.sleep(3)
+              ns,top=nodes_top()
+              result['basic_shelf_before_refresh']=state(ns,top)
+              b=pick(ns,[r'^책장동기화$',r'^동기화$',r'^새로고침$',r'^refresh$',r'^sync$'],pkg)
+              out('logcat','-c')
+              if b:
+                  tap(*b);result['refresh_action']='labeled_sync_control'
+              else:
+                  out('shell','input','swipe','540','520','540','1550','650')
+                  result['refresh_action']='pull_to_refresh'
+              result['refresh_samples']=[]
+              for delay in (2,3,4,8,12):
+                  time.sleep(delay);ns,top=nodes_top()
+                  result['refresh_samples'].append(state(ns,top))
+              result['refresh_log']=evidence(pkg)
+              raw=out('logcat','-d','-v','threadtime',timeout=90)
+              result['refresh_log']['sync_error_text_matches']=sum('동기화' in l and ('실패' in l or '오류' in l) for l in raw.splitlines())
+              result['refresh_log']['sync_related_log_lines']=sum(bool(re.search(r'(?i)SyncBookRepository|RequestBookshelfAndBooksFinally|BookshelfRepository|SyncBookDao|AppViewModelImpl.*sync',l)) for l in raw.splitlines())
+              snapshots[name]=private_compare_snapshot(ns)
+              result['visible_central_label_count']=len(snapshots[name])
           def run(name,pkg,files,creds):
               result={'case':name,'credentials_configured':bool(creds),'installed':False}
               try:
@@ -146,6 +178,7 @@ jobs:
                   result['postlogin_log']=evidence(pkg)
                   last=result['after_30']
                   result['stage']='main_after_login' if last['main_activity'] and not last['login_button_present'] else 'login_not_confirmed'
+                  if result['stage']=='main_after_login':sync_check(name,pkg,result)
                   return result
               except Exception as ex:
                   result['stage']='test_exception';result['exception_type']=type(ex).__name__;return result
@@ -168,6 +201,9 @@ jobs:
           else:
               fix=run('fix1','testmungo.ebook',list(P('single').glob('*.apk')),creds)
           P('evidence/summary.json').write_text(json.dumps([orig,fix],ensure_ascii=False,indent=2))
+          if 'original' in snapshots and 'fix1' in snapshots:
+              a,b=snapshots['original'],snapshots['fix1']
+              P('evidence/visible-label-comparison.json').write_text(json.dumps({'original_label_count':len(a),'fix1_label_count':len(b),'common_count':len(a&b),'only_original_count':len(a-b),'only_fix1_count':len(b-a),'exact_match':a==b},indent=2))
           
           PY
       - name: Compare original first, then Fix1 on the same emulator
