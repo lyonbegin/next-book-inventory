@@ -1,0 +1,27 @@
+name: Pulda Qanda independent local audit tools
+on:
+  push:
+    branches: [feature/pulda-qanda-kyobo-method-20261211]
+    paths: ['.github/workflows/pulda-qanda-audit-tools.yml']
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build Python 3.13 analysis wheels
+        run: |
+          set -euo pipefail
+          mkdir -p wheels
+          python -m pip wheel --wheel-dir wheels androguard==4.1.3 diffoscope==259
+          python -m pip install --no-index --find-links wheels androguard==4.1.3 diffoscope==259
+          androguard --version
+          diffoscope --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-independent-audit-wheels
+          path: wheels
