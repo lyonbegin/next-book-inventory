@@ -46,8 +46,10 @@ jobs:
           def txt(*args, **kw): return adb(*args,**kw).decode(errors='replace')
           def snap(i):
               tag=f'step-{i:02}'
-              if txt('get-state').strip()!='device': raise RuntimeError('EMULATOR_DISCONNECTED')
-              state=txt('shell','dumpsys','activity','activities')
+              if txt('get-state',timeout=5).strip()!='device': raise RuntimeError('EMULATOR_DISCONNECTED')
+              current_pid=txt('shell','pidof',pkg,timeout=5)
+              print(tag,'PROCESS_PID_AT_CAPTURE',current_pid.strip(),flush=True)
+              state=txt('shell','dumpsys','activity','activities',timeout=8)
               (p/f'{tag}-activities.txt').write_text(state)
               top=next((x.strip() for x in state.splitlines() if 'topResumedActivity=' in x),'')
               png=adb('exec-out','screencap','-p')
@@ -156,7 +158,9 @@ jobs:
                       adb('shell','input','tap','540','2198')
                   elif is_top(top,target) and nonblank:
                       pid=txt('shell','pidof',pkg).strip()
-                      if not pid:raise RuntimeError('PROCESS_MISSING')
+                      if not pid:
+                          if txt('get-state',timeout=5).strip()!='device':raise RuntimeError('EMULATOR_DISCONNECTED_DURING_PID_CHECK')
+                          raise RuntimeError('PROCESS_MISSING_ON_CONNECTED_DEVICE')
                       if required_pid and required_pid!=pid:raise RuntimeError('PROCESS_RESTARTED')
                       if first is None:first=(time.monotonic(),pid)
                       if first[1]!=pid:raise RuntimeError('PROCESS_RESTARTED')
@@ -213,6 +217,8 @@ jobs:
               i,nodes,_=stable(store,switch(i,nodes,'교보문고'),pid)
               log=txt('logcat','-d','-s','DUAL_INIT_TRIAL:I','EBOOK_HOST_TRIAL:I','AndroidRuntime:E')
               if not all('FLOAT_MENU_CLICK '+x in log for x in (store,ebook)):raise RuntimeError('ROUNDTRIP_LOG_NOT_CONFIRMED')
+              crash=txt('logcat','-d','-b','crash',timeout=8,strict=True)
+              if 'FATAL EXCEPTION' in crash and 'Process: '+pkg in crash:raise RuntimeError('APP_FATAL_EXCEPTION_AFTER_RETURN')
               print('DUAL_ACTIVITY_ROUND_TRIP_VERIFIED',pid,flush=True)
           finally:
               for name,args in [('full-log.txt',('logcat','-d','-b','all','-v','threadtime')),('crash-log.txt',('logcat','-d','-b','crash')),('final-activities.txt',('shell','dumpsys','activity','activities'))]:
@@ -226,11 +232,11 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          cores: 2
-          ram-size: 3072M
+          cores: 4
+          ram-size: 4096M
           disable-animations: true
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 3072 -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim
           script: timeout 1600s bash -o pipefail -c 'python -u device.py 2>&1 | tee evidence/ui-trace.txt'
       - uses: actions/upload-artifact@v4
         if: always()
