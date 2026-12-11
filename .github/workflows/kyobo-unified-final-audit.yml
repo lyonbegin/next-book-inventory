@@ -1,0 +1,93 @@
+name: Independently audit final single-pool APK
+on:
+  push:
+    branches: [audit/kyobo-unified-resource-pool-20261211]
+    paths: [.github/workflows/kyobo-unified-final-audit.yml, unified-resource-trial/final_audit.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [Androguard, JADX, Diffoscope]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-unified-resource-pool-debug
+          run-id: 48699622308
+          github-token: ${{ github.token }}
+          path: inputs/new
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-ebook-host-store-integrated-debug
+          run-id: 48679723632
+          github-token: ${{ github.token }}
+          path: inputs/old
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-unified-resource-build-evidence
+          run-id: 48699622308
+          github-token: ${{ github.token }}
+          path: inputs/evidence
+      - name: Pin exact APKs
+        run: |
+          set -euo pipefail
+          mkdir -p work evidence
+          cp inputs/new/Kyobo_EBook_Host_Store_Integrated_Debug.apk work/new.apk
+          cp inputs/old/Kyobo_EBook_Host_Store_Integrated_Debug.apk work/old.apk
+          echo '635f10fe8bc30d673fc9acd49fded52f37c8158aef10425513b2776f2527c604  work/new.apk' | sha256sum -c -
+          echo '0eaaa9490243197dec902b2fab633ac8390a14f629d63edef9cc31aaa53ba539  work/old.apk' | sha256sum -c -
+          unzip -p work/new.apk assets/modules/store/base.apk > work/new-store.apk
+          unzip -p work/old.apk assets/modules/store/base.apk > work/old-store.apk
+          cp inputs/evidence/id-map.json work/
+          sha256sum work/*.apk > evidence/sha256.txt
+      - name: Androguard final DEX and packaged resource table
+        if: matrix.tool == 'Androguard'
+        run: |
+          python3 -m venv work/venv
+          work/venv/bin/pip install androguard==4.1.3
+          work/venv/bin/python unified-resource-trial/final_audit.py
+      - name: JADX final call path
+        if: matrix.tool == 'JADX'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip -o work/jadx.zip
+          unzip -q work/jadx.zip -d work/jadx
+          chmod +x work/jadx/bin/jadx
+          for target in kr.reader.unified.ModuleResources kr.reader.unified.StartupTrialBridge kr.reader.unified.ModuleContext testmungo.ib.e6 testmungo.u.i; do
+            case "$target" in kr.*) apk=new;; *) apk=new-store;; esac
+            work/jadx/bin/jadx -r -j 2 --single-class "$target" -d "evidence/$target" "work/$apk.apk"
+          done
+          grep -R 'storeResourceIdentifier' evidence/testmungo.ib.e6
+          grep -R 'host.getResources()\|context.getResources()' evidence/kr.reader.unified.ModuleResources
+      - name: Diffoscope resource table and component hashes
+        if: matrix.tool == 'Diffoscope'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends diffoscope-minimal
+          for side in old new; do
+            mkdir -p "work/$side"
+            unzip -q "work/$side.apk" 'classes*.dex' resources.arsc AndroidManifest.xml -d "work/$side"
+            (cd "work/$side"; sha256sum *) > "evidence/$side-components.sha256"
+          done
+          set +e
+          diffoscope --max-report-size 2000000 --timeout 120 --text evidence/resource-table-diff.txt work/old/resources.arsc work/new/resources.arsc > evidence/diffoscope.log 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > evidence/diffoscope-exit.txt
+          test "$rc" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unified-final-${{ matrix.tool }}-evidence
+          path: evidence
