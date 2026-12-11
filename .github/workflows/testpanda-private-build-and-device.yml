@@ -66,6 +66,9 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          ls -l /dev/kvm | tee evidence/kvm.txt
           test -r /dev/kvm && test -w /dev/kvm
       - uses: actions/download-artifact@v4
         if: env.MODE != 'environment'
@@ -151,22 +154,8 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim
-          script: |
-            adb devices -l
-            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
-            grep -q arm64-v8a evidence/abi.txt
-            if [ "$MODE" = environment ]; then
-              adb install --no-incremental candidate.apk | tee evidence/install.txt
-              grep -q Success evidence/install.txt
-              adb shell am start -W -n com.hitel.envprobe/.Main
-              sleep 5
-              adb logcat -d -s PANDA_ENV:I | tee evidence/probe-log.txt
-              grep -q SAME_RUNNER_PROBE_STARTED evidence/probe-log.txt
-              adb exec-out screencap -p > evidence/probe.png
-              echo ENVIRONMENT_ONLY_PASS > evidence/result.txt
-            else
-              python -u device_same_runner.py candidate.apk --sha256 "$(cut -d ' ' -f1 evidence/sha256.txt)" --package "$EXPECTED_PACKAGE" --evidence device-evidence
-            fi
+          script: >-
+            bash -euo pipefail -c 'adb devices -l; adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt; grep -q arm64-v8a evidence/abi.txt; if [ "$MODE" = environment ]; then adb install --no-incremental candidate.apk | tee evidence/install.txt; grep -q Success evidence/install.txt; adb shell am start -W -n com.hitel.envprobe/.Main; sleep 5; adb logcat -d -s PANDA_ENV:I | tee evidence/probe-log.txt; grep -q SAME_RUNNER_PROBE_STARTED evidence/probe-log.txt; adb exec-out screencap -p > evidence/probe.png; echo ENVIRONMENT_ONLY_PASS > evidence/result.txt; else python -u device_same_runner.py candidate.apk --sha256 "$(cut -d " " -f1 evidence/sha256.txt)" --package "$EXPECTED_PACKAGE" --evidence device-evidence; fi'
       - uses: actions/upload-artifact@v4
         if: always() && (env.MODE == 'environment' || env.PRIVATE == 'true')
         with:
