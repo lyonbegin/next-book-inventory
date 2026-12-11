@@ -136,7 +136,10 @@ def xml_remap(b,m):
    if x[q+3] in (1,2,7,8):ref(q+4)
   p+=n
  return bytes(x)
-def plan(host,store,outdir):
+def plan(host,store,outdir,prefix='ks_store_',probe_name='callgate_usim_not_exist'):
+ import re
+ if not re.fullmatch(r'[a-z][a-z0-9_]*_',prefix):
+  raise ValueError('Invalid resource namespace prefix')
  outdir=Path(outdir);outdir.mkdir(parents=True,exist_ok=True)
  with zipfile.ZipFile(host) as ez,zipfile.ZipFile(store) as sz:
   e=Table(ez.read('resources.arsc'));s=Table(sz.read('resources.arsc'))
@@ -148,17 +151,40 @@ def plan(host,store,outdir):
    else:
     tid=len(e.types.names)+1;assert tid<256;e.types.add(name)
    hnames[name]=tid
-  m={rid:0x7f000000|(hnames[stype[(rid>>16)&255]]<<16)|((rid&65535)+0x1000) for rid in s.entries}
-  assert all((rid&65535)<0xf000 for rid in s.entries)
+  # Allocate after every existing host entry, including previously merged modules.
+  # Preserve the original store mapping where its 0x1000 offset remains free.
+  offsets={t:(0x1000 if prefix=='ks_store_' else max(0x1000,len(e.spec.get(hnames[stype[t]],[])),len(s.spec[t]))) for t in s.spec}
+  assert all(offsets[t]+len(s.spec[t])<=0x10000 for t in s.spec),'Resource type capacity exceeded'
+  m={rid:0x7f000000|(hnames[stype[(rid>>16)&255]]<<16)|((rid&65535)+offsets[(rid>>16)&255]) for rid in s.entries}
   assert len(set(m.values()))==len(m) and not set(m.values())&e.entries.keys() and not set(m.values())&s.entries.keys()
   before=dict(e.entries);host_raw={(t,conf,i):v for (t,conf),(_,vals) in e.config.items() for i,v in vals.items()};host_globals=list(e.global_pool.names);host_styles=e.global_pool.styles;host_keys=list(e.keys.names)
-  paths={n:'res/'+n[4:].rsplit('/',1)[0]+'/ks_store_'+n.rsplit('/',1)[-1] for n in sz.namelist() if n.startswith('res/') and not n.endswith('/')}
+  paths={n:'res/'+n[4:].rsplit('/',1)[0]+'/'+prefix+n.rsplit('/',1)[-1] for n in sz.namelist() if n.startswith('res/') and not n.endswith('/')}
   assert len(set(paths.values()))==len(paths) and not set(paths.values())&set(ez.namelist())
-  assert not s.global_pool.styles and not s.keys.styles
+  assert not s.keys.styles,'Styled resource key pool unsupported'
   gb=len(e.global_pool.names);kb=len(e.keys.names);counts=collections.Counter()
+  if s.global_pool.styles:
+   # Style span names refer to the global string pool and need the same offset.
+   styles=bytearray(s.global_pool.styles);patched=set()
+   for offset in s.global_pool.style_offsets:
+    if offset==0xffffffff:continue
+    q=offset
+    while True:
+     assert q+4<=len(styles),'Truncated style span'
+     name=U32(styles,q)
+     if name==0xffffffff:break
+     assert q+12<=len(styles)
+     if q not in patched:
+      assert name<len(s.global_pool.names)
+      W(styles,q,name+gb);patched.add(q)
+     q+=12
+   base=len(e.global_pool.styles)
+   e.global_pool.style_offsets.extend([0xffffffff]*(gb-len(e.global_pool.style_offsets)))
+   e.global_pool.style_offsets.extend(o+base if o!=0xffffffff else o for o in s.global_pool.style_offsets)
+   e.global_pool.styles+=bytes(styles)
   for n,raw in zip(s.global_pool.names,s.global_pool.raw):
    e.global_pool.add(paths.get(n,n),raw if n not in paths and s.global_pool.utf8==e.global_pool.utf8 else None)
-  for n in s.keys.names:e.keys.add('ks_store_'+n)
+  assert not set(prefix+n for n in s.keys.names)&set(e.keys.names),'Resource namespace already present'
+  for n in s.keys.names:e.keys.add(prefix+n)
   for rid,new in m.items():
    t=(rid>>16)&255;i=rid&65535;nt=(new>>16)&255;ni=new&65535
    flags=e.spec.setdefault(nt,[])
@@ -173,9 +199,9 @@ def plan(host,store,outdir):
   merged=e.build();verify=Table(merged)
   assert all(verify.entries[rid]==n for rid,n in before.items())
   assert all(verify.config[(t,conf)][1][i]==v for (t,conf,i),v in host_raw.items())
-  assert verify.global_pool.names[:len(host_globals)]==host_globals and verify.global_pool.styles==host_styles
+  assert verify.global_pool.names[:len(host_globals)]==host_globals and verify.global_pool.styles[:len(host_styles)]==host_styles
   assert verify.keys.names[:len(host_keys)]==host_keys
-  assert all(verify.entries[new]=='ks_store_'+s.entries[rid] for rid,new in m.items())
+  assert all(verify.entries[new]==prefix+s.entries[rid] for rid,new in m.items())
   assert set(verify.entries)==set(before)|set(m.values())
   (outdir/'resources.arsc').write_bytes(merged)
   (outdir/'id-map.json').write_text(json.dumps({hex(k):hex(v) for k,v in m.items()},indent=2))
@@ -186,9 +212,14 @@ def plan(host,store,outdir):
     b=sz.read(src)
     if b[:2]==b'\x03\x00' and U32(b,4)==len(b):b=xml_remap(b,m)
     z.writestr(dst,b)
-  probe=next(m[rid] for rid,n in s.entries.items() if n=='callgate_usim_not_exist')
+  probe=next(m[rid] for rid,n in s.entries.items() if n==probe_name) if probe_name else next(iter(m.values()))
   report={'host_package':verify.package,'host_entries':len(before),'host_config_values_byte_identical':len(host_raw),'store_entries':len(m),'merged_entries':len(verify.entries),'id_overlap':0,'store_old_ids_reused':0,'store_paths':len(paths),'probe_id':hex(probe),'type_mapping':{stype[t]:[t,hnames[stype[t]]] for t in stype},'rewrites':counts}
   (outdir/'pool-report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':
  import sys
- plan(*sys.argv[1:])
+ p=argparse.ArgumentParser()
+ p.add_argument('host');p.add_argument('module');p.add_argument('output')
+ p.add_argument('--prefix',default='ks_store_')
+ p.add_argument('--probe',default='callgate_usim_not_exist')
+ a=p.parse_args()
+ plan(a.host,a.module,a.output,a.prefix,a.probe or None)
