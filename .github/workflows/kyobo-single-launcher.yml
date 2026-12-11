@@ -1,0 +1,51 @@
+name: Single launcher fix - exact integrated APK
+on:
+  push:
+    branches: [fix/kyobo-unified-single-launcher-20261211]
+    paths: ['.github/workflows/kyobo-single-launcher.yml','unified-resource-trial/src/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-unified-resource-pool-debug
+          run-id: 48699622308
+          github-token: ${{ github.token }}
+          path: input
+      - name: Patch only launcher registrations and sign
+        run: |
+          set -euo pipefail
+          mkdir -p work evidence output
+          src=input/Kyobo_EBook_Host_Store_Integrated_Debug.apk
+          echo "635f10fe8bc30d673fc9acd49fded52f37c8158aef10425513b2776f2527c604  $src" | sha256sum -c
+          export PYTHONPATH=activity-all-trial
+          python unified-resource-trial/src/single_launcher.py patch "$src" work/unsigned.apk evidence/launcher-patch.json
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || sdkmanager 'build-tools;35.0.0'
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Kyobo single launcher' -keyalg RSA -keysize 2048 -validity 3650
+          dst=output/Kyobo_Integrated_Single_Launcher.apk
+          "$bt/apksigner" sign --ks work/debug.jks --ks-pass pass:android --key-pass pass:android --out "$dst" work/aligned.apk
+          "$bt/apksigner" verify --verbose "$dst" > evidence/signature.txt
+          python unified-resource-trial/src/single_launcher.py verify "$src" "$dst" evidence/payload-verify.json
+          "$bt/aapt2" dump badging "$dst" > evidence/badging.txt
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$dst" > evidence/manifest.txt
+          test "$(grep -c 'android.intent.category.LAUNCHER' evidence/manifest.txt)" = 1
+          test "$(grep -c '^launchable-activity:' evidence/badging.txt)" = 1
+          grep -E '^package:|^launchable-activity:' evidence/badging.txt
+          sha256sum "$dst" > evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-integrated-single-launcher-apk
+          path: output/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-single-launcher-evidence
+          path: evidence/
+          if-no-files-found: error

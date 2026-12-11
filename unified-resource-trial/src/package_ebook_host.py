@@ -2,6 +2,7 @@
 import argparse,copy,hashlib,json,re,struct,zipfile
 from pathlib import Path
 from manifest_tools import parse,make_pool,U32,NIL
+from single_launcher import fix as fix_launcher
 
 def merge(host,store):
  hc,hs,hd,hm,hn=parse(host);sc,ss,sd,sm,sn=parse(store)
@@ -63,7 +64,8 @@ def merge(host,store):
   if typ==0x180:x=struct.pack('<HHI',0x180,8,8+4*len(hm))+struct.pack('<'+'I'*len(hm),*hm)
   body.append(x)
  raw=b''.join(body);result=struct.pack('<HHI',3,8,8+len(raw))+raw
- parse(result)
+ result,launcher_report=fix_launcher(result)
+ print(launcher_report)
  return result,added
 
 p=argparse.ArgumentParser();p.add_argument('--ebook',type=Path,required=True);p.add_argument('--store',type=Path,required=True);p.add_argument('--store-input',type=Path,required=True);p.add_argument('--pool',type=Path,required=True);p.add_argument('--patched-ebook-dex',type=Path,required=True);p.add_argument('--ebook-dex-name',required=True);p.add_argument('--bridge',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args()
