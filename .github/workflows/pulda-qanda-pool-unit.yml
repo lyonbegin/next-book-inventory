@@ -1,0 +1,16 @@
+name: Pulda Qanda resource allocation unit tests
+on:
+  push:
+    branches: [feature/pulda-qanda-kyobo-method-20261211]
+    paths: ['pulda-qanda-kyobo/**','.github/workflows/pulda-qanda-pool-unit.yml']
+permissions:
+  contents: read
+jobs:
+  allocation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python -m py_compile pulda-qanda-kyobo/*.py
+          cd pulda-qanda-kyobo
+          python -m unittest -v test_pool.py
