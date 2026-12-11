@@ -1,0 +1,175 @@
+name: Validate exact single-launcher APK on existing Android emulator
+on:
+  push:
+    branches: [test/kyobo-single-launcher-device-20261211]
+    paths: ['.github/workflows/kyobo-single-launcher-device.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-integrated-single-launcher-apk
+          run-id: 48703520850
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Verify candidate and prepare existing emulator
+        run: |
+          mkdir -p evidence
+          sha256sum apk/Kyobo_Integrated_Single_Launcher.apk | tee evidence/apk-sha256.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          python -m pip install Pillow
+          cat > device.py <<'PY'
+          import subprocess as s, time, re, xml.etree.ElementTree as ET, io
+          from pathlib import Path
+          from PIL import Image
+          p=Path('evidence')
+          pkg='com.kyobo.ebook.common.b2c'
+          store='testmungo.mok.android.ui.activity.main.MainActivity'
+          ebook='com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity'
+          def adb(*args, timeout=15, strict=False):
+              try:
+                  x=s.run(['adb',*args],capture_output=True,timeout=timeout)
+                  if strict and x.returncode: raise RuntimeError(str(x.stderr))
+                  return x.stdout
+              except s.TimeoutExpired:
+                  if strict: raise
+                  return b''
+          def txt(*args, **kw): return adb(*args,**kw).decode(errors='replace')
+          def snap(i):
+              tag=f'step-{i:02}'
+              if txt('get-state').strip()!='device': raise RuntimeError('EMULATOR_DISCONNECTED')
+              state=txt('shell','dumpsys','activity','activities')
+              (p/f'{tag}-activities.txt').write_text(state)
+              top=next((x.strip() for x in state.splitlines() if 'topResumedActivity=' in x),'')
+              png=adb('exec-out','screencap','-p')
+              (p/f'{tag}-screen.png').write_bytes(png)
+              nonblank=False
+              try:
+                  im=Image.open(io.BytesIO(png)).convert('RGB')
+                  w,h=im.size
+                  c=im.crop((int(w*.05),int(h*.12),int(w*.95),int(h*.88))).resize((120,160))
+                  hist=c.getcolors(120*160)
+                  dominant=max(x[0] for x in hist)/(120*160)
+                  nonblank=dominant<.985
+                  print(tag,'dominant_screen_color_fraction',round(dominant,4),flush=True)
+              except Exception: pass
+              adb('shell','rm','-f','/data/local/tmp/kyobo-ui.xml')
+              adb('shell','uiautomator','dump','/data/local/tmp/kyobo-ui.xml',timeout=10)
+              xml=adb('shell','cat','/data/local/tmp/kyobo-ui.xml')
+              (p/f'{tag}-ui.xml').write_bytes(xml)
+              try: nodes=list(ET.fromstring(xml).iter('node'))
+              except ET.ParseError: nodes=[]
+              print(tag,top,'nonblank',nonblank,flush=True)
+              print('visible:',[(n.get('text'),n.get('content-desc'),n.get('resource-id')) for n in nodes if n.get('text') or n.get('content-desc')],flush=True)
+              (p/f'{tag}-log.txt').write_text(txt('logcat','-d','-s','EBOOK_HOST_TRIAL:I','AndroidRuntime:E'))
+              crash=txt('logcat','-d','-b','crash')
+              (p/f'{tag}-crash.txt').write_text(crash)
+              if 'FATAL EXCEPTION' in crash and 'Process: '+pkg in crash: raise RuntimeError('APP_FATAL_EXCEPTION')
+              return top,nodes,nonblank
+          def tap(n):
+              xy=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+              if len(xy)!=4: return False
+              a,b,c,d=xy
+              if c<=a or d<=b:return False
+              print('CLICK',n.get('text'),n.get('content-desc'),n.get('resource-id'),xy,flush=True)
+              adb('shell','input','tap',str((a+c)//2),str((b+d)//2))
+              return True
+          choices={'계속하기','계속','확인','다음','시작하기','허용','앱 사용 중에만 허용','사용 중에만 허용','Allow','While using the app','Continue','OK','Next','Get started','확인 및 계속','건너뛰기','Skip','시작'}
+          overlay=False
+          def permission(top,nodes):
+              global overlay
+              n=next((n for n in nodes if n.get('resource-id','').endswith((':id/permission_allow_foreground_only_button',':id/permission_allow_button'))),None)
+              if n is not None:return tap(n)
+              if 'com.android.settings/' in top:
+                  texts=[n.get('text','') for n in nodes]
+                  switches=[n for n in nodes if n.get('checkable')=='true' or n.get('class','').endswith('Switch')]
+                  if switches and any('display over other apps' in t.lower() or '다른 앱 위에' in t for t in texts):
+                      sw=switches[0]
+                      if sw.get('checked')=='true':
+                          overlay=True
+                          adb('shell','input','keyevent','KEYCODE_BACK')
+                      else:tap(sw)
+                      return True
+                  if overlay:
+                      adb('shell','input','keyevent','KEYCODE_BACK')
+                      return True
+                  n=next((n for n in nodes if n.get('text')=='교보eBook'),None)
+                  if n is not None:return tap(n)
+              if 'PermissionActivity' in top or 'Intro' in top or 'permissioncontroller' in top:
+                  for n in nodes:
+                      if (n.get('text','') or n.get('content-desc','')).strip() in choices and tap(n):return True
+              return False
+          def stable(target,start):
+              first=None
+              for i in range(start,start+25):
+                  top,nodes,nonblank=snap(i)
+                  if permission(top,nodes):
+                      first=None
+                  elif target in top and nonblank and nodes:
+                      pid=txt('shell','pidof',pkg).strip()
+                      if not pid:raise RuntimeError('PROCESS_MISSING')
+                      if first is None:first=(time.monotonic(),pid)
+                      if first[1]!=pid:raise RuntimeError('PROCESS_RESTARTED')
+                      if time.monotonic()-first[0]>=30:
+                          print('VISIBLE_STABLE_PASS',target,flush=True)
+                          return i,nodes
+                  else:first=None
+                  time.sleep(4)
+              raise RuntimeError('VISIBLE_MAIN_NOT_REACHED '+target)
+          try:
+              print(txt('devices','-l'),flush=True)
+              print(txt('shell','getprop','ro.build.version.sdk'),flush=True)
+              print(txt('shell','getprop','ro.product.cpu.abilist'),flush=True)
+              adb('logcat','-c')
+              print(txt('install','--no-incremental','apk/Kyobo_Integrated_Single_Launcher.apk',timeout=120,strict=True),flush=True)
+              launcher=txt('shell','cmd','package','query-activities','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',pkg)
+              (p/'launcher.txt').write_text(launcher)
+              print(launcher,flush=True)
+              print(txt('shell','monkey','-p',pkg,'-c','android.intent.category.LAUNCHER','1',timeout=30,strict=True),flush=True)
+              i,nodes=stable(store,0)
+              # Verify whether the installed app exposes an actual in-app switch.
+              n=next((n for n in nodes if any(x in (n.get('text','')+' '+n.get('content-desc','')).lower() for x in ['전자책','ebook','e-book','이북']) and n.get('clickable')=='true'),None)
+              if n is not None:
+                  tap(n)
+                  print('IN_APP_EBOOK_CONTROL_CLICKED',flush=True)
+              else:
+                  print('NO_OBSERVED_IN_APP_EBOOK_SWITCH; explicit alias diagnostic only',flush=True)
+                  print(txt('shell','am','start','-W','-n',pkg+'/.ui.introV2.IntroV2DefaultAlias',timeout=30),flush=True)
+              stable(ebook,i+1)
+              if n is None:raise RuntimeError('IN_APP_SWITCH_NOT_VERIFIED')
+              print('BOTH_MAIN_SCREENS_VISIBLE',flush=True)
+          finally:
+              for name,args in [('full-log.txt',('logcat','-d','-b','all','-v','threadtime')),('crash-log.txt',('logcat','-d','-b','crash')),('final-activities.txt',('shell','dumpsys','activity','activities'))]:
+                  (p/name).write_text(txt(*args))
+              (p/'final-screen.png').write_bytes(adb('exec-out','screencap','-p'))
+          PY
+      - name: Install and exercise actual UI using previous Android 36 configuration
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: timeout 660s bash -o pipefail -c 'python -u device.py 2>&1 | tee evidence/ui-trace.txt'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-single-launcher-device-evidence
+          path: evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: kyobo-device-validated-candidate
+          path: apk/Kyobo_Integrated_Single_Launcher.apk
