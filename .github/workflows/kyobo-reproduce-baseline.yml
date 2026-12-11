@@ -1,0 +1,152 @@
+name: Reproduce verified Kyobo integrated baseline
+on:
+  push:
+    branches: [reproduce/kyobo-integrated-baseline-20261211]
+    paths: ['.github/workflows/kyobo-reproduce-baseline.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-integrated-single-launcher-apk
+          run-id: 48703520850
+          github-token: ${{ github.token }}
+          path: input
+      - name: Rebuild only integration bridge
+        run: |
+          set -euo pipefail
+          mkdir -p work/{src,classes,dex,pool} output evidence
+          src=input/Kyobo_Integrated_Single_Launcher.apk
+          sha256sum "$src" | tee evidence/input-sha256.txt
+          export PYTHONPATH=activity-all-trial
+          unzip -p "$src" assets/modules/store/base.apk > work/store.apk
+          unzip -p work/store.apk AndroidManifest.xml > work/pool/store-manifest.xml
+          echo '{"probe_id":"0x7f13507f"}' > work/pool/pool-report.json
+          cp startup-init-trial/{ModuleLoader.java,ModuleFiles.java,ModuleContext.java} work/src/
+          cp ebook-host-trial/ModuleActivityFactory.java work/src/
+          cp unified-resource-trial/src/ModuleResources.java work/src/
+          cp unified-resource-trial/floating/{StartupTrialBridge.java,FloatingSwitchMenu.java} work/src/
+          python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
+          python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          javac --release 8 -cp "$sdk" -d work/classes work/src/*.java
+          jar cf work/bridge.jar -C work/classes .
+          "$bt/d8" --lib "$sdk" --min-api 24 --output work/dex work/bridge.jar
+          python unified-resource-trial/floating/patch_bridge.py "$src" work/unsigned.apk work/dex/classes.dex evidence/payload-verify.json
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Kyobo floating switch' -keyalg RSA -keysize 2048 -validity 3650
+          dst=output/Kyobo_Integrated_Floating_Switch.apk
+          "$bt/apksigner" sign --ks work/debug.jks --ks-pass pass:android --key-pass pass:android --out "$dst" work/aligned.apk
+          "$bt/apksigner" verify --verbose "$dst" > evidence/signature.txt
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$dst" > evidence/manifest.txt
+          test "$(grep -c 'android.intent.category.LAUNCHER' evidence/manifest.txt)" = 1
+          sha256sum "$dst" | tee evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-floating-switch-apk
+          path: output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-floating-switch-build-evidence
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-floating-switch-apk
+          run-id: 48738696509
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Compare original and rebuilt APK payloads
+        id: compare
+        continue-on-error: true
+        run: |
+          python - <<'PY'
+          import zipfile, hashlib, json, re, pathlib
+          def digest(data): return hashlib.sha256(data).hexdigest()
+          def inspect(path):
+              with zipfile.ZipFile(path) as z:
+                  return {n:digest(z.read(n)) for n in z.namelist() if not n.endswith('/') and not re.fullmatch(r'META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))',n,re.I)}
+          original=pathlib.Path('baseline/Kyobo_Integrated_Floating_Switch.apk')
+          rebuilt=pathlib.Path('output/Kyobo_Integrated_Floating_Switch.apk')
+          a,b=inspect(original),inspect(rebuilt)
+          report={'original_apk_sha256':digest(original.read_bytes()),'rebuilt_apk_sha256':digest(rebuilt.read_bytes()),'original_entries':len(a),'rebuilt_entries':len(b),'missing':sorted(a.keys()-b.keys()),'added':sorted(b.keys()-a.keys()),'changed':sorted(k for k in a.keys()&b.keys() if a[k]!=b[k])}
+          report['payload_identical']=not any(report[k] for k in ('missing','added','changed'))
+          pathlib.Path('evidence/reproduction-comparison.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          if not report['payload_identical']: raise SystemExit('PAYLOAD_NOT_IDENTICAL')
+          PY
+      - name: Enable KVM
+        run: |
+          python -m pip install pillow
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise floating switch on real emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 480
+          script: python -u unified-resource-trial/floating/device.py output/Kyobo_Integrated_Floating_Switch.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-reproduced-device-evidence
+          path: evidence
+      - name: Enforce exact unsigned payload comparison
+        if: always()
+        run: test '${{ steps.compare.outcome }}' = success
+  baseline-device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-floating-switch-apk
+          run-id: 48738696509
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Record exact baseline SHA-256 and enable KVM
+        run: |
+          mkdir -p evidence
+          sha256sum baseline/Kyobo_Integrated_Floating_Switch.apk | tee evidence/baseline-sha256.txt
+          python -m pip install pillow
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise original unchanged APK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 480
+          script: python -u unified-resource-trial/floating/device.py baseline/Kyobo_Integrated_Floating_Switch.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-baseline-device-evidence
+          path: evidence
