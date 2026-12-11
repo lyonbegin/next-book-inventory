@@ -1,0 +1,39 @@
+name: Android offline build toolchain export (no APK inputs)
+on:
+  push:
+    branches: [build/testpanda-toolchain-20261211]
+    paths: ['.github/workflows/testpanda-toolchain.yml']
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Collect exact Android SDK build tools and public jars
+        run: |
+          set -euo pipefail
+          mkdir -p tools/core tools/sdk
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          cp -a "$bt/." tools/sdk/
+          cp "$sdk" tools/sdk/android.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o tools/core/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o tools/core/smali.jar
+          curl -fsSL --retry 3 https://api.github.com/repos/REAndroid/APKEditor/releases/latest > tools/core/apkeditor-release.json
+          url=$(jq -r '[.assets[] | select(.name|test("\\.jar$";"i"))][0].browser_download_url' tools/core/apkeditor-release.json)
+          test "$url" != null
+          curl -fsSL --retry 3 "$url" -o tools/core/APKEditor.jar
+          java -jar tools/core/APKEditor.jar --version || true
+          tools/sdk/aapt2 version
+          tar czf testpanda-toolchain.tar.gz tools
+          sha256sum testpanda-toolchain.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: testpanda-public-build-tools
+          path: |
+            testpanda-toolchain.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
