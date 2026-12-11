@@ -1,4 +1,4 @@
-name: Validate exact single-launcher APK on existing Android emulator
+name: Validate existing floating-switch candidate on Android emulator
 on:
   push:
     branches: [test/kyobo-single-launcher-device-20261211]
@@ -9,18 +9,19 @@ permissions:
 jobs:
   device:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: kyobo-integrated-single-launcher-apk
-          run-id: 48703520850
+          name: kyobo-floating-switch-apk
+          run-id: 48738696509
           github-token: ${{ github.token }}
           path: apk
       - name: Verify candidate and prepare existing emulator
         run: |
           mkdir -p evidence
-          sha256sum apk/Kyobo_Integrated_Single_Launcher.apk | tee evidence/apk-sha256.txt
+          sha256sum apk/Kyobo_Integrated_Floating_Switch.apk | tee evidence/apk-sha256.txt
+          echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  apk/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -67,9 +68,10 @@ jobs:
               (p/f'{tag}-ui.xml').write_bytes(xml)
               try: nodes=list(ET.fromstring(xml).iter('node'))
               except ET.ParseError: nodes=[]
+              if any("isn't responding" in (n.get('text') or '') or '응답하지 않' in (n.get('text') or '') for n in nodes): raise RuntimeError('APP_ANR_DIALOG')
               print(tag,top,'nonblank',nonblank,flush=True)
               print('visible:',[(n.get('text'),n.get('content-desc'),n.get('resource-id')) for n in nodes if n.get('text') or n.get('content-desc')],flush=True)
-              (p/f'{tag}-log.txt').write_text(txt('logcat','-d','-s','EBOOK_HOST_TRIAL:I','AndroidRuntime:E'))
+              (p/f'{tag}-log.txt').write_text(txt('logcat','-d','-s','EBOOK_HOST_TRIAL:I','DUAL_INIT_TRIAL:I','AndroidRuntime:E'))
               crash=txt('logcat','-d','-b','crash')
               (p/f'{tag}-crash.txt').write_text(crash)
               if 'FATAL EXCEPTION' in crash and 'Process: '+pkg in crash: raise RuntimeError('APP_FATAL_EXCEPTION')
@@ -115,51 +117,74 @@ jobs:
                   samples=[im.getpixel((x,y)) for x,y in [(150,2180),(540,2150),(500,2200),(900,2200),(540,2250)]]
                   return all(abs(r-80)<15 and abs(g-85)<15 and abs(b-177)<15 for r,g,b in samples)
               except Exception:return False
-          def stable(target,start):
+          def label(n):
+              return (n.get('text') or n.get('content-desc') or '').strip()
+          def menu_node(nodes, title):
+              return next((n for n in nodes if label(n)==title and n.get('class')=='android.widget.Button' and n.get('clickable')=='true' and n.get('enabled')=='true'),None)
+          def stable(target,start,required_pid=None):
               first=None
+              observed=0
               onboarding_clicks=0
-              for i in range(start,start+34):
+              for i in range(start,start+37):
                   top,nodes,nonblank=snap(i)
                   if permission(top,nodes):
-                      first=None
+                      first=None; observed=0
                   elif target==store and target in top and not nodes and onboarding_clicks<4 and onboarding_button(i):
                       onboarding_clicks+=1
-                      first=None
+                      first=None; observed=0
                       print('ONBOARDING_SCREEN_BUTTON_CLICK',onboarding_clicks,flush=True)
                       adb('shell','input','tap','540','2198')
-                  elif target in top and nonblank and nodes:
+                  elif target in top and nonblank:
                       pid=txt('shell','pidof',pkg).strip()
                       if not pid:raise RuntimeError('PROCESS_MISSING')
+                      if required_pid and required_pid!=pid:raise RuntimeError('PROCESS_RESTARTED')
                       if first is None:first=(time.monotonic(),pid)
                       if first[1]!=pid:raise RuntimeError('PROCESS_RESTARTED')
-                      if time.monotonic()-first[0]>=30:
-                          print('VISIBLE_STABLE_PASS',target,flush=True)
-                          return i,nodes
-                  else:first=None
-                  time.sleep(4)
-              raise RuntimeError('VISIBLE_MAIN_NOT_REACHED '+target)
+                      toggle=menu_node(nodes,'화면 전환')
+                      logs=txt('logcat','-d','-s','DUAL_INIT_TRIAL:I')
+                      labels={label(n) for n in nodes}
+                      content_ok=(any(x in labels for x in ('통합검색어 입력','장바구니','베스트','교보문고 | 대한민국 최고의 도서쇼핑몰')) if target==store else len(labels-{'','화면 전환','교보문고','교보eBook'})>=2)
+                      if toggle is not None and content_ok and ('FLOAT_MENU_ATTACHED '+target) in logs:
+                          observed+=1
+                          if observed>=2 and time.monotonic()-first[0]>=20:
+                              print('VISIBLE_STABLE_PASS',target,pid,flush=True)
+                              return i,nodes,pid
+                      # A transient failed UIAutomator dump is not evidence of a blank or restarted screen.
+                  else:
+                      first=None; observed=0
+                  time.sleep(3)
+              raise RuntimeError('VISIBLE_MAIN_OR_SWITCH_NOT_REACHED '+target)
+          def switch(i,nodes,name):
+              node=menu_node(nodes,'화면 전환')
+              if node is None or not tap(node):raise RuntimeError('SWITCH_BUTTON_NOT_OBSERVED')
+              for k in range(i+1,i+9):
+                  time.sleep(2)
+                  top,nodes,nonblank=snap(k)
+                  if not nonblank:continue
+                  target=menu_node(nodes,name)
+                  if target is not None and tap(target):
+                      print('EXACT_FLOATING_MENU_CLICK',name,flush=True)
+                      return k+1
+              raise RuntimeError('SWITCH_CHOICE_NOT_OBSERVED '+name)
           try:
               print(txt('devices','-l'),flush=True)
               print(txt('shell','getprop','ro.build.version.sdk'),flush=True)
               print(txt('shell','getprop','ro.product.cpu.abilist'),flush=True)
               adb('logcat','-c')
-              print(txt('install','--no-incremental','apk/Kyobo_Integrated_Single_Launcher.apk',timeout=120,strict=True),flush=True)
+              installed=txt('install','--no-incremental','apk/Kyobo_Integrated_Floating_Switch.apk',timeout=120,strict=True)
+              print(installed,flush=True)
+              if 'Success' not in installed:raise RuntimeError('INSTALL_FAILED')
               launcher=txt('shell','cmd','package','query-activities','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',pkg)
               (p/'launcher.txt').write_text(launcher)
               print(launcher,flush=True)
+              if not re.search(r'\b1 activit(?:y|ies) found\b',launcher,re.I):raise RuntimeError('SINGLE_LAUNCHER_NOT_CONFIRMED')
               print(txt('shell','monkey','-p',pkg,'-c','android.intent.category.LAUNCHER','1',timeout=30,strict=True),flush=True)
-              i,nodes=stable(store,0)
-              # Verify whether the installed app exposes an actual in-app switch.
-              n=next((n for n in nodes if any(x in (n.get('text','')+' '+n.get('content-desc','')).lower() for x in ['전자책','ebook','e-book','이북']) and n.get('clickable')=='true'),None)
-              if n is not None:
-                  tap(n)
-                  print('IN_APP_EBOOK_CONTROL_CLICKED',flush=True)
-              else:
-                  print('NO_OBSERVED_IN_APP_EBOOK_SWITCH; explicit alias diagnostic only',flush=True)
-                  print(txt('shell','am','start','-W','-n',pkg+'/.ui.introV2.IntroV2DefaultAlias',timeout=30),flush=True)
-              stable(ebook,i+1)
-              if n is None:raise RuntimeError('IN_APP_SWITCH_NOT_VERIFIED')
-              print('BOTH_MAIN_SCREENS_VISIBLE',flush=True)
+              i,nodes,pid=stable(store,0)
+              i,nodes,_=stable(ebook,switch(i,nodes,'교보eBook'),pid)
+              i,nodes,_=stable(store,switch(i,nodes,'교보문고'),pid)
+              log=txt('logcat','-d','-s','DUAL_INIT_TRIAL:I','EBOOK_HOST_TRIAL:I','AndroidRuntime:E')
+              if not all('FLOAT_MENU_CLICK '+x in log for x in (store,ebook)):raise RuntimeError('ROUNDTRIP_LOG_NOT_CONFIRMED')
+              print('DUAL_ACTIVITY_ROUND_TRIP_VERIFIED',pid,flush=True)
           finally:
               for name,args in [('full-log.txt',('logcat','-d','-b','all','-v','threadtime')),('crash-log.txt',('logcat','-d','-b','crash')),('final-activities.txt',('shell','dumpsys','activity','activities'))]:
                   (p/name).write_text(txt(*args))
@@ -177,15 +202,10 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 3072 -no-snapshot -noaudio -no-boot-anim
-          script: timeout 850s bash -o pipefail -c 'python -u device.py 2>&1 | tee evidence/ui-trace.txt'
+          script: timeout 1600s bash -o pipefail -c 'python -u device.py 2>&1 | tee evidence/ui-trace.txt'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: kyobo-single-launcher-device-evidence
+          name: kyobo-existing-floating-roundtrip-evidence
           path: evidence/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: kyobo-device-validated-candidate
-          path: apk/Kyobo_Integrated_Single_Launcher.apk
