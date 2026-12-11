@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.hitel.readingswitcher">
+ <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="32"/>
+ <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <queries>
+  <package android:name="com.kyobo.ebook.common.b2c"/>
+  <package android:name="testmungo.mok.android"/>
+  <package android:name="com.kyobobook.kyobo"/>
+  <package android:name="kr.co.millie.millieshelf"/>
+  <package android:name="kr.co.influential.youngkangapp"/>
+ </queries>
+ <application android:label="독서 전환" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+  <activity android:name=".MainActivity" android:exported="true">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <service android:name=".SwitchService" android:exported="false"/>
+ </application>
+</manifest>
