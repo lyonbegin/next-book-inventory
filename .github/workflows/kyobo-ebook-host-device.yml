@@ -161,11 +161,38 @@ jobs:
           if grep -F 'permission_aos.html' evidence/full-log.txt | grep -F 'net::ERR_'; then exit 1; fi
 
           pkg=com.kyobo.ebook.common.b2c
-          for permission in POST_NOTIFICATIONS READ_PHONE_STATE CALL_PHONE CAMERA READ_CONTACTS ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION READ_MEDIA_IMAGES READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE; do
+          for permission in POST_NOTIFICATIONS READ_PHONE_STATE READ_PHONE_NUMBERS CALL_PHONE CAMERA READ_CONTACTS ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION READ_MEDIA_IMAGES READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE; do
             adb shell pm grant "$pkg" "android.permission.$permission" >/dev/null 2>&1 || true
           done
+          adb shell appops set "$pkg" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
           adb shell input tap 540 2220
-          sleep 20
+          python - <<'PY'
+          import re,subprocess,time,xml.etree.ElementTree as ET
+          package='com.kyobo.ebook.common.b2c'
+          choices=('앱 사용 중에만 허용','사용 중에만 허용','정확한 위치 사용','허용','계속하기','확인')
+          for _ in range(12):
+              state=subprocess.run(['adb','shell','dumpsys','activity','activities'],capture_output=True,text=True).stdout
+              if 'topResumedActivity' in state and 'testmungo.mok.android.ui.activity.main.MainActivity' in state:
+                  break
+              subprocess.run(['adb','shell','uiautomator','dump','/sdcard/window.xml'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              xml=subprocess.run(['adb','shell','cat','/sdcard/window.xml'],capture_output=True,text=True).stdout
+              clicked=False
+              try:
+                  root=ET.fromstring(xml)
+                  for choice in choices:
+                      for node in root.iter('node'):
+                          if node.attrib.get('text')!=choice: continue
+                          m=re.match(r'\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]',node.attrib.get('bounds',''))
+                          if not m: continue
+                          x1,y1,x2,y2=map(int,m.groups())
+                          subprocess.run(['adb','shell','input','tap',str((x1+x2)//2),str((y1+y2)//2)],check=True)
+                          clicked=True;break
+                      if clicked:break
+              except ET.ParseError:
+                  pass
+              time.sleep(2)
+          PY
+          sleep 10
           adb logcat -d -v threadtime > evidence/full-log-after-continue.txt
           adb shell dumpsys activity activities > evidence/activity-state-after-continue.txt
           adb exec-out screencap -p > evidence/store-main.png
