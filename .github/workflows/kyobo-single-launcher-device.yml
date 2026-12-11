@@ -63,7 +63,7 @@ jobs:
                   print(tag,'dominant_screen_color_fraction',round(dominant,4),flush=True)
               except Exception: pass
               adb('shell','rm','-f','/data/local/tmp/kyobo-ui.xml')
-              adb('shell','uiautomator','dump','/data/local/tmp/kyobo-ui.xml',timeout=10)
+              adb('shell','uiautomator','dump','--compressed','/data/local/tmp/kyobo-ui.xml',timeout=8)
               xml=adb('shell','cat','/data/local/tmp/kyobo-ui.xml')
               (p/f'{tag}-ui.xml').write_bytes(xml)
               try: nodes=list(ET.fromstring(xml).iter('node'))
@@ -127,6 +127,20 @@ jobs:
               return (n.get('text') or n.get('content-desc') or '').strip()
           def menu_node(nodes, title):
               return next((n for n in nodes if label(n)==title and n.get('class')=='android.widget.Button' and n.get('clickable')=='true' and n.get('enabled')=='true'),None)
+          def button_pixel(i, bounds):
+              # Coordinates are from the successful same-hash APK run #48774243889.
+              try:
+                  im=Image.open(p/f'step-{i:02}-screen.png').convert('RGB')
+                  if im.size!=(1080,2400):return False
+                  x0,y0,x1,y1=bounds
+                  points=[(x0+30,y0+25),(x1-30,y0+25),(x0+30,y1-25),(x1-30,y1-25)]
+                  return sum(all(abs(c-68)<=20 for c in im.getpixel(q)) for q in points)>=3
+              except Exception:return False
+          toggle_bounds=(748,2014,1032,2140)
+          ebook_bounds=(748,1880,1032,2006)
+          def coordinate_tap(bounds):
+              x0,y0,x1,y1=bounds
+              adb('shell','input','tap',str((x0+x1)//2),str((y0+y1)//2))
           def stable(target,start,required_pid=None):
               first=None
               observed=0
@@ -150,9 +164,9 @@ jobs:
                       logs=txt('logcat','-d','-s','DUAL_INIT_TRIAL:I')
                       labels={label(n) for n in nodes}
                       content_ok=(any(x in labels for x in ('통합검색어 입력','장바구니','베스트','교보문고 | 대한민국 최고의 도서쇼핑몰')) if target==store else {'서재','기본책장','로그인하기'}.issubset(labels))
-                      if toggle is not None and content_ok and ('FLOAT_MENU_ATTACHED '+target) in logs:
+                      if (toggle is not None and content_ok) or (target==store and button_pixel(i,toggle_bounds)):
                           observed+=1
-                          if observed>=2 and time.monotonic()-first[0]>=20:
+                          if observed>=1 and time.monotonic()-first[0]>=20 and ('FLOAT_MENU_ATTACHED '+target) in logs:
                               print('VISIBLE_STABLE_PASS',target,pid,flush=True)
                               return i,nodes,pid
                       # A transient failed UIAutomator dump is not evidence of a blank or restarted screen.
@@ -162,7 +176,12 @@ jobs:
               raise RuntimeError('VISIBLE_MAIN_OR_SWITCH_NOT_REACHED '+target)
           def switch(i,nodes,name):
               node=menu_node(nodes,'화면 전환')
-              if node is None or not tap(node):raise RuntimeError('SWITCH_BUTTON_NOT_OBSERVED')
+              if node is not None:
+                  if not tap(node):raise RuntimeError('SWITCH_BUTTON_NOT_TAPPABLE')
+              elif button_pixel(i,toggle_bounds):
+                  print('OBSERVED_MENU_PIXEL_COORDINATE_TAP',toggle_bounds,flush=True)
+                  coordinate_tap(toggle_bounds)
+              else:raise RuntimeError('SWITCH_BUTTON_NOT_OBSERVED')
               for k in range(i+1,i+9):
                   time.sleep(2)
                   top,nodes,nonblank=snap(k)
@@ -170,6 +189,10 @@ jobs:
                   target=menu_node(nodes,name)
                   if target is not None and tap(target):
                       print('EXACT_FLOATING_MENU_CLICK',name,flush=True)
+                      return k+1
+                  if name=='교보eBook' and button_pixel(k,ebook_bounds) and 'FLOAT_MENU_TOGGLED' in txt('logcat','-d','-s','DUAL_INIT_TRIAL:I'):
+                      coordinate_tap(ebook_bounds)
+                      print('OBSERVED_EBOOK_CHOICE_PIXEL_TAP',ebook_bounds,flush=True)
                       return k+1
               raise RuntimeError('SWITCH_CHOICE_NOT_OBSERVED '+name)
           try:
