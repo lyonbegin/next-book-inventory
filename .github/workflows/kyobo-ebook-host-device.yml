@@ -166,6 +166,9 @@ jobs:
           done
           adb shell appops set "$pkg" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
           adb shell input tap 540 2220
+          sleep 2
+          adb shell input tap 900 1460
+          sleep 2
           python - <<'PY'
           import re,subprocess,time,xml.etree.ElementTree as ET
           package='com.kyobo.ebook.common.b2c'
