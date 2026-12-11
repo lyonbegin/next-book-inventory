@@ -35,7 +35,7 @@ jobs:
             "$sdk/aapt2" version
             java -jar "$core/baksmali.jar" --version
             java -jar "$core/smali.jar" --version
-            java -jar "$core/APKEditor.jar" --version
+            java -jar "$core/APKEditor.jar" --version || test "$?" -eq 2
             "$sdk/apksigner" version
           } 2>&1 | tee evidence/tool-versions.txt
           python -m pip install Pillow fonttools==4.55.3 androguard==4.1.3
