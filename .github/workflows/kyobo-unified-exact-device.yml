@@ -1,0 +1,181 @@
+name: Retest exact unified APK through notification permission and main screen
+on:
+  push:
+    branches: [test/kyobo-unified-exact-device-20261211]
+    paths: [.github/workflows/kyobo-unified-exact-device.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-unified-resource-pool-debug
+          run-id: 48699622308
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Verify exact candidate and enable KVM
+        run: |
+          mkdir -p evidence
+          echo '635f10fe8bc30d673fc9acd49fded52f37c8158aef10425513b2776f2527c604  apk/Kyobo_EBook_Host_Store_Integrated_Debug.apk' | sha256sum -c - | tee evidence/apk-hash.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare UI scenario
+        run: |
+          cat > device.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          collect() {
+            adb logcat -d -b all -v threadtime > evidence/full-log.txt || true
+            adb logcat -d -s EBOOK_HOST_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true
+            adb logcat -d -b crash -v threadtime > evidence/crash-log.txt || true
+            adb shell dumpsys activity activities > evidence/final-activities.txt || true
+            adb shell pidof "$pkg" > evidence/final-pid.txt || true
+            adb exec-out screencap -p > evidence/final-screen.png || true
+          }
+          trap collect EXIT
+          adb devices -l | tee evidence/devices.txt
+          adb shell getprop ro.build.version.sdk > evidence/api.txt
+          adb shell getprop ro.product.cpu.abilist > evidence/abis.txt
+          adb shell input keyevent 82 || true
+          adb logcat -c
+          adb install --no-incremental apk/Kyobo_EBook_Host_Store_Integrated_Debug.apk | tee evidence/install.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          python -u ui.py | tee evidence/ui-trace.txt
+          adb logcat -d -v threadtime > evidence/post-ui-log.txt
+          grep -F 'UNIFIED_RESOURCE_POOL_PASS id=7f13507f' evidence/post-ui-log.txt
+          grep -F 'STORE_RESOURCE_LOOKUP name=callgate_usim_not_exist type=string' evidence/post-ui-log.txt | grep -F 'id=7f13507f'
+          grep -F 'STORE_MAIN_STABLE_PASS' evidence/ui-trace.txt
+          adb logcat -d -b crash -v threadtime > evidence/crash-final.txt
+          if grep -F 'FATAL EXCEPTION' evidence/crash-final.txt; then exit 1; fi
+          SH
+          cat > ui.py <<'PY'
+          import subprocess as s, time, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path('evidence')
+          def adb(*args, timeout=15):
+              try:
+                  return s.run(['adb',*args],capture_output=True,timeout=timeout).stdout
+              except s.TimeoutExpired:
+                  return b''
+          def snapshot(i):
+              label=f'step-{i:02}'
+              state=adb('shell','dumpsys','activity','activities').decode(errors='replace')
+              (p/f'{label}-activities.txt').write_text(state)
+              top=next((x.strip() for x in state.splitlines() if 'topResumedActivity=' in x),'')
+              if not top: top=next((x.strip() for x in state.splitlines() if 'ResumedActivity:' in x),'')
+              (p/f'{label}-screen.png').write_bytes(adb('exec-out','screencap','-p'))
+              adb('shell','rm','-f','/data/local/tmp/kyobo-ui.xml')
+              adb('shell','uiautomator','dump','/data/local/tmp/kyobo-ui.xml',timeout=12)
+              xml=adb('shell','cat','/data/local/tmp/kyobo-ui.xml') 
+              (p/f'{label}-ui.xml').write_bytes(xml)
+              print(label,top,flush=True)
+              try: nodes=list(ET.fromstring(xml).iter('node'))
+              except ET.ParseError: nodes=[]
+              print('visible:', [(n.get('text'),n.get('content-desc'),n.get('resource-id'),n.get('bounds')) for n in nodes if n.get('text') or n.get('content-desc')],flush=True)
+              return top,nodes
+          def tap(n):
+              nums=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+              if len(nums)!=4:return False
+              a,b,c,d=nums
+              if c<=a or d<=b:return False
+              print('CLICK',n.get('text'),n.get('content-desc'),n.get('resource-id'),nums,flush=True)
+              adb('shell','input','tap',str((a+c)//2),str((b+d)//2))
+              return True
+          choices={'계속하기','계속','확인','다음','시작하기','허용','앱 사용 중에만 허용','사용 중에만 허용','Allow','While using the app','Continue','OK','Next','Get started','확인 및 계속','건너뛰기','Skip','시작'}
+          time.sleep(12)
+          overlay_enabled=False
+          main_since=None
+          main_pid=None
+          for i in range(32):
+              top,nodes=snapshot(i)
+              crash=adb('logcat','-d','-b','crash','-v','threadtime').decode(errors='replace')
+              if 'FATAL EXCEPTION' in crash and 'Process: com.kyobo.ebook.common.b2c' in crash:
+                  raise SystemExit('APP_FATAL_EXCEPTION')
+              # UIAutomator can expose a permission dialog before dumpsys updates the top Activity.
+              permission=next((n for n in nodes if n.get('resource-id','').endswith((':id/permission_allow_foreground_only_button',':id/permission_allow_button'))),None)
+              if permission is not None:
+                  if main_since is not None:
+                      main_since=None
+                  tap(permission)
+                  time.sleep(4)
+                  continue
+              if 'com.android.permissioncontroller' in top or 'com.google.android.permissioncontroller' in top:
+                  main_since=None
+                  time.sleep(3)
+                  continue
+              if 'testmungo.mok.android.ui.activity.main.MainActivity' in top:
+                  pid=adb('shell','pidof','com.kyobo.ebook.common.b2c').strip()
+                  if not pid:
+                      raise SystemExit('MAIN_PROCESS_MISSING')
+                  if main_since is None:
+                      main_since=time.monotonic()
+                      if main_pid is not None and pid!=main_pid: raise SystemExit('MAIN_PROCESS_RESTARTED')
+                      main_pid=pid
+                      print('STORE_MAIN_TOP_REACHED',pid,flush=True)
+                  if pid!=main_pid:
+                      raise SystemExit('MAIN_PROCESS_RESTARTED')
+                  if time.monotonic()-main_since>=30:
+                      print('STORE_MAIN_STABLE_PASS',pid,flush=True)
+                      break
+                  time.sleep(5)
+                  continue
+              if main_since is not None:
+                  raise SystemExit('MAIN_LOST_FOREGROUND_BEFORE_STABILITY')
+              clicked=False
+              if 'com.android.settings/' in top:
+                  texts=[n.get('text','') for n in nodes]
+                  switches=[n for n in nodes if n.get('checkable')=='true' or n.get('class','').endswith('Switch')]
+                  if switches and any('display over other apps' in t.lower() or '다른 앱 위에' in t for t in texts):
+                      sw=switches[0]
+                      if sw.get('checked')=='true':
+                          overlay_enabled=True
+                          print('OVERLAY_ENABLED_VISIBLE',flush=True)
+                          adb('shell','input','keyevent','KEYCODE_BACK')
+                      else:
+                          tap(sw)
+                      time.sleep(3)
+                      continue
+                  if overlay_enabled:
+                      print('RETURN_FROM_SETTINGS',flush=True)
+                      adb('shell','input','keyevent','KEYCODE_BACK')
+                      time.sleep(3)
+                      continue
+                  if any('Display over other apps' in t for t in texts):
+                      app=next((n for n in nodes if n.get('text')=='교보eBook'),None)
+                      if app is not None:
+                          tap(app)
+                          time.sleep(3)
+                          continue
+              for n in nodes:
+                  t=(n.get('text','') or n.get('content-desc','')).strip()
+                  rid=n.get('resource-id','')
+                  if t in choices or rid.endswith((':id/permission_allow_foreground_only_button',':id/permission_allow_button')):
+                      if tap(n): clicked=True;break
+              if not clicked and 'PermissionActivity' in top:
+                  print('NO_VISIBLE_CONTINUE_CONTROL',flush=True)
+              time.sleep(4 if clicked else 5)
+          else:
+              raise SystemExit('STORE_MAIN_NOT_REACHED')
+          PY
+          chmod +x device.sh
+      - name: Install and exercise normal UI on Android 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          script: timeout 600s bash ./device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unified-exact-device-retest-evidence
+          path: evidence
