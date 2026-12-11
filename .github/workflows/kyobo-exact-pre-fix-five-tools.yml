@@ -1,0 +1,145 @@
+name: Kyobo exact pre-fix APK five-tool resource and DEX audit
+on:
+  push:
+    branches: [audit/kyobo-exact-pre-fix-five-tools-20261211]
+    paths: [.github/workflows/kyobo-exact-pre-fix-five-tools.yml, kyobo-pair-audit/andro_resource_audit.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [AAPT2, Androguard, Apktool, JADX, Diffoscope]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-ebook-host-store-integrated-debug
+          run-id: 48679723632
+          github-token: ${{ github.token }}
+          path: inputs/outer
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-mungo-store-resource-id-remap-debug
+          run-id: 48584188702
+          github-token: ${{ github.token }}
+          path: inputs/store
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebook-grayscale-single-apk
+          run-id: 48546010322
+          github-token: ${{ github.token }}
+          path: inputs/ebook
+      - name: Verify exact original unmodified inputs
+        run: |
+          set -euo pipefail
+          mkdir -p work evidence
+          cp inputs/outer/Kyobo_EBook_Host_Store_Integrated_Debug.apk work/outer.apk
+          cp inputs/store/test-mungo-store-resource-id-remap-debug.apk work/store-input.apk
+          cp inputs/ebook/Kyobo_EBook_ARM64_Grayscale_ResourceOnly.apk work/ebook-input.apk
+          unzip -p work/outer.apk assets/modules/store/base.apk > work/store.apk
+          cat > evidence/expected.sha256 <<'EOF'
+          0eaaa9490243197dec902b2fab633ac8390a14f629d63edef9cc31aaa53ba539  work/outer.apk
+          30f1e0fdef78fef0fbcbf1d08a4532fddec8b57b3f5c112196ccf758b6cdba89  work/store.apk
+          1c57ce3c0389302f1f280642810ab7c52c9b45ec970d3bb903ce2e934e2c0b38  work/store-input.apk
+          9b9161169c943cac61b63fa4043aae42a56ae72563af8cc205bfdcf1aa827b44  work/ebook-input.apk
+          EOF
+          sha256sum -c evidence/expected.sha256 | tee evidence/identity.txt
+      - name: AAPT2 resource tables and manifest
+        if: matrix.tool == 'AAPT2'
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/aapt2" || sdkmanager 'build-tools;35.0.0'
+          "$bt/aapt2" version | tee evidence/version.txt
+          for f in work/*.apk; do
+            n="$(basename "$f" .apk)"
+            "$bt/aapt2" dump resources "$f" > "evidence/$n-resources.txt"
+            "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$f" > "evidence/$n-manifest.txt"
+            grep -E 'Package name=|callgate_usim_not_exist|ic_launcher|fcm_fallback_notification_channel_label' "evidence/$n-resources.txt" > "evidence/$n-key-resources.txt" || true
+            cat "evidence/$n-key-resources.txt"
+          done
+      - name: Androguard DEX and ARSC inventory
+        if: matrix.tool == 'Androguard'
+        run: |
+          set -euo pipefail
+          python3 -m venv work/venv
+          work/venv/bin/pip install androguard==4.1.3
+          work/venv/bin/pip show androguard | tee evidence/version.txt
+          work/venv/bin/python kyobo-pair-audit/andro_resource_audit.py work evidence
+      - name: Apktool decode resources
+        if: matrix.tool == 'Apktool'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar -o work/apktool.jar
+          java -jar work/apktool.jar --version | tee evidence/version.txt
+          for f in work/*.apk; do
+            n="$(basename "$f" .apk)"
+            mkdir -p "evidence/$n"
+            set +e
+            java -Xmx4g -jar work/apktool.jar d -f -s --keep-broken-res -p work/framework -o "work/decode-$n" "$f" > "evidence/$n-decode.log" 2>&1
+            rc=$?
+            set -e
+            echo "$rc" > "evidence/$n-exit.txt"
+            d="work/decode-$n"
+            if [ -d "$d/res" ]; then
+              find "$d/res" -type f -name public.xml -exec cp {} "evidence/$n/" \;
+              grep -R -n --include='*.xml' -E 'name="(callgate_usim_not_exist|fcm_fallback_notification_channel_label|ic_launcher)"' "$d/res" > "evidence/$n-resource-matches.txt" || true
+              find "$d/res" -type f -name '*.xml' | wc -l > "evidence/$n-decoded-xml-count.txt"
+            fi
+            if [ -f "$d/AndroidManifest.xml" ]; then cp "$d/AndroidManifest.xml" "evidence/$n/"; fi
+            tail -10 "evidence/$n-decode.log"
+          done
+          for f in evidence/*-exit.txt; do test "$(cat "$f")" = 0 || exit 1; done
+      - name: JADX decompile relevant actual DEX classes
+        if: matrix.tool == 'JADX'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip -o work/jadx.zip
+          unzip -q work/jadx.zip -d work/jadx
+          chmod +x work/jadx/bin/jadx
+          work/jadx/bin/jadx --version | tee evidence/version.txt
+          export JAVA_OPTS=-Xmx4g
+          failed=0
+          for target in testmungo.ib.e6 testmungo.u.i testmungo.vl.o testmungo.jb.w5 testmungo.k3.b0 testmungo.sd.g testmungo.te.f testmungo.mok.android.common.MainApplication kr.reader.unified.ModuleContext kr.reader.unified.ModuleResources kr.reader.unified.StartupTrialBridge; do
+            case "$target" in kr.reader.unified.*) apk=outer;; *) apk=store;; esac
+            mkdir -p "evidence/$target"
+            if timeout 180s work/jadx/bin/jadx -r -j 2 --single-class "$target" -d "evidence/$target" "work/$apk.apk" > "evidence/$target.log" 2>&1; then echo "$target OK"; else echo "$target FAILED"; failed=1; fi
+          done
+          exit "$failed"
+      - name: Diffoscope exact APK component comparison
+        if: matrix.tool == 'Diffoscope'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends diffoscope-minimal
+          diffoscope --version | tee evidence/version.txt
+          for f in work/*.apk; do
+            n="$(basename "$f" .apk)"
+            mkdir -p "work/extract/$n"
+            unzip -q "$f" 'classes*.dex' 'resources.arsc' 'AndroidManifest.xml' -d "work/extract/$n"
+            (cd "work/extract/$n" && sha256sum *) > "evidence/$n-components.sha256"
+          done
+          for pair in 'ebook-input outer' 'store-input store'; do
+            read -r a b <<< "$pair"
+            set +e
+            diffoscope --exclude-directory-metadata yes --max-report-size 10000000 --text "evidence/$a-vs-$b.txt" --timeout 240 "work/extract/$a" "work/extract/$b" > "evidence/$a-vs-$b.log" 2>&1
+            rc=$?
+            set -e
+            echo "$rc" > "evidence/$a-vs-$b-exit.txt"
+            test "$rc" -le 1 || exit "$rc"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-pre-fix-${{ matrix.tool }}-evidence
+          path: evidence
+          if-no-files-found: warn
