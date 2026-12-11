@@ -1,0 +1,116 @@
+name: TestPanda Android 36 build and emulator environment
+on:
+  push:
+    branches: [feature/pulda-qanda-kyobo-method-20261211]
+    paths: ['.github/workflows/testpanda-android-environment.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: testpanda-public-build-tools
+          run-id: 48765285414
+          github-token: ${{ github.token }}
+          path: toolchain
+      - name: Verify and exercise build toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p evidence smoke/classes smoke/dex
+          (cd toolchain && sha256sum -c SHA256SUMS.txt && tar xzf testpanda-toolchain.tar.gz)
+          sdk="$PWD/toolchain/tools/sdk"
+          core="$PWD/toolchain/tools/core"
+          {
+            uname -a
+            java -version
+            "$sdk/aapt2" version
+            java -jar "$core/baksmali.jar" --version
+            java -jar "$core/smali.jar" --version
+            java -jar "$core/APKEditor.jar" --version
+            "$sdk/apksigner" version
+          } 2>&1 | tee evidence/tool-versions.txt
+          python -m pip install Pillow fonttools==4.55.3 androguard==4.1.3
+          cat > smoke/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.reader.environmentprobe">
+            <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+            <application android:label="Environment probe" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".Probe" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+          cat > smoke/Probe.java <<'JAVA'
+          package kr.reader.environmentprobe;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.TextView;
+          public class Probe extends Activity {
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              TextView t=new TextView(this);
+              t.setText("TESTPANDA ENVIRONMENT PROBE");
+              t.setTextSize(24);
+              setContentView(t);
+              android.util.Log.i("PANDA_ENV","PROBE_STARTED");
+            }
+          }
+          JAVA
+          javac --release 8 -cp "$sdk/android.jar" -d smoke/classes smoke/Probe.java
+          jar cf smoke/probe.jar -C smoke/classes .
+          "$sdk/d8" --lib "$sdk/android.jar" --min-api 29 --output smoke/dex smoke/probe.jar
+          java -jar "$core/baksmali.jar" disassemble --api 29 -o smoke/smali smoke/dex/classes.dex
+          java -jar "$core/smali.jar" assemble --api 29 -o smoke/classes.dex smoke/smali
+          "$sdk/aapt2" link -I "$sdk/android.jar" --manifest smoke/AndroidManifest.xml -o smoke/unsigned.apk
+          (cd smoke && zip -q unsigned.apk classes.dex)
+          "$sdk/zipalign" -P 16 -f 4 smoke/unsigned.apk smoke/aligned.apk
+          keytool -genkeypair -keystore smoke/debug.jks -storepass android -keypass android -alias debug -dname "CN=Environment probe" -keyalg RSA -keysize 2048 -validity 3650
+          "$sdk/apksigner" sign --ks smoke/debug.jks --ks-pass pass:android --key-pass pass:android --out smoke/probe.apk smoke/aligned.apk
+          "$sdk/apksigner" verify --verbose smoke/probe.apk | tee evidence/signature.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+      - name: Boot real Android emulator and install environment probe
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -e
+            adb devices -l | tee evidence/devices.txt
+            adb shell getprop ro.build.version.sdk | tee evidence/api.txt
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            grep -q arm64-v8a evidence/abi.txt
+            adb install --no-incremental smoke/probe.apk | tee evidence/install.txt
+            grep -q Success evidence/install.txt
+            adb shell am start -W -n kr.reader.environmentprobe/.Probe | tee evidence/launch.txt
+            sleep 3
+            adb logcat -d -s PANDA_ENV:I | tee evidence/probe-log.txt
+            grep -q PROBE_STARTED evidence/probe-log.txt
+            adb exec-out screencap -p > evidence/probe-screen.png
+            adb shell dumpsys activity activities > evidence/activities.txt
+            grep -q 'topResumedActivity=.*kr.reader.environmentprobe' evidence/activities.txt
+            echo ENVIRONMENT_PROBE_PASS | tee evidence/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: testpanda-android-environment-evidence
+          path: evidence/
+          if-no-files-found: error
