@@ -1,0 +1,10 @@
+{
+  "apk_sha256": "635f10fe8bc30d673fc9acd49fded52f37c8158aef10425513b2776f2527c604",
+  "build_evidence_artifact": 16481335252,
+  "ebook_total": 12366,
+  "ebook_exact_aapt2_blocks": 12366,
+  "ebook_differences": [],
+  "store_total": 3972,
+  "store_normalized_aapt2_blocks": 3972,
+  "store_differences": []
+}
