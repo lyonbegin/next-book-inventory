@@ -1,0 +1,119 @@
+name: Kyobo revised exact APK UI device test
+on:
+  push:
+    branches: [test/kyobo-host-revised-ui-20261211]
+    paths: [.github/workflows/kyobo-revised-ui-test.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48679723632
+          github-token: ${{ github.token }}
+          name: kyobo-ebook-host-store-integrated-debug
+          path: apk
+      - name: Verify exact APK and prepare KVM
+        run: |
+          mkdir -p evidence
+          echo '0eaaa9490243197dec902b2fab633ac8390a14f629d63edef9cc31aaa53ba539  apk/Kyobo_EBook_Host_Store_Integrated_Debug.apk' | sha256sum -c - | tee evidence/apk-hash.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare UI scenario
+        run: |
+          cat > device.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          collect() {
+            adb logcat -d -b all -v threadtime > evidence/full-log.txt || true
+            adb logcat -d -s EBOOK_HOST_TRIAL:I AndroidRuntime:E > evidence/startup-log.txt || true
+            adb logcat -d -b crash -v threadtime > evidence/crash-log.txt || true
+            adb shell dumpsys activity activities > evidence/final-activities.txt || true
+            adb shell pidof "$pkg" > evidence/final-pid.txt || true
+            adb exec-out screencap -p > evidence/final-screen.png || true
+          }
+          trap collect EXIT
+          adb devices -l | tee evidence/devices.txt
+          adb shell getprop ro.build.version.sdk > evidence/api.txt
+          adb shell getprop ro.product.cpu.abilist > evidence/abis.txt
+          adb shell input keyevent 82 || true
+          adb logcat -c
+          adb install --no-incremental apk/Kyobo_EBook_Host_Store_Integrated_Debug.apk | tee evidence/install.txt
+          adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 | tee evidence/launch.txt
+          python -u ui.py | tee evidence/ui-trace.txt
+          SH
+          cat > ui.py <<'PY'
+          import subprocess as s, time, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path('evidence')
+          def adb(*args, timeout=15):
+              try:
+                  return s.run(['adb',*args],capture_output=True,timeout=timeout).stdout
+              except s.TimeoutExpired:
+                  return b''
+          def snapshot(i):
+              label=f'step-{i:02}'
+              state=adb('shell','dumpsys','activity','activities').decode(errors='replace')
+              (p/f'{label}-activities.txt').write_text(state)
+              top=next((x.strip() for x in state.splitlines() if 'topResumedActivity=' in x),'')
+              if not top: top=next((x.strip() for x in state.splitlines() if 'ResumedActivity:' in x),'')
+              (p/f'{label}-screen.png').write_bytes(adb('exec-out','screencap','-p'))
+              adb('shell','uiautomator','dump','/data/local/tmp/kyobo-ui.xml',timeout=12)
+              xml=adb('shell','cat','/data/local/tmp/kyobo-ui.xml') 
+              (p/f'{label}-ui.xml').write_bytes(xml)
+              print(label,top,flush=True)
+              try: nodes=list(ET.fromstring(xml).iter('node'))
+              except ET.ParseError: nodes=[]
+              print('visible:', [(n.get('text'),n.get('content-desc'),n.get('resource-id'),n.get('bounds')) for n in nodes if n.get('text') or n.get('content-desc')],flush=True)
+              return top,nodes
+          def tap(n):
+              nums=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+              if len(nums)!=4:return False
+              a,b,c,d=nums
+              if c<=a or d<=b:return False
+              print('CLICK',n.get('text'),n.get('content-desc'),n.get('resource-id'),nums,flush=True)
+              adb('shell','input','tap',str((a+c)//2),str((b+d)//2))
+              return True
+          choices={'계속하기','계속','확인','다음','시작하기','허용','앱 사용 중에만 허용','사용 중에만 허용','Allow','While using the app','Continue','OK','Next','Get started','확인 및 계속','건너뛰기','Skip','시작'}
+          time.sleep(12)
+          for i in range(25):
+              top,nodes=snapshot(i)
+              if 'testmungo.mok.android.ui.activity.main.MainActivity' in top:
+                  print('STORE_MAIN_TOP_REACHED',flush=True)
+                  time.sleep(12)
+                  snapshot(i+1)
+                  break
+              clicked=False
+              for n in nodes:
+                  t=(n.get('text','') or n.get('content-desc','')).strip()
+                  rid=n.get('resource-id','')
+                  if t in choices or rid.endswith((':id/permission_allow_foreground_only_button',':id/permission_allow_button')):
+                      if tap(n): clicked=True;break
+              if not clicked and 'PermissionActivity' in top:
+                  print('NO_VISIBLE_CONTINUE_CONTROL',flush=True)
+              time.sleep(4 if clicked else 5)
+          else:
+              print('STORE_MAIN_NOT_REACHED',flush=True)
+          PY
+          chmod +x device.sh
+      - name: Install and exercise normal UI on Android 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          script: timeout 420s bash ./device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: revised-exact-apk-ui-evidence
+          path: evidence
