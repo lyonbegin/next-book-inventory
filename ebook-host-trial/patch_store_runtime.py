@@ -47,4 +47,37 @@ needle='''    check-cast v7, Ljava/lang/String;\n\n    const-string v11, "GlideM
 replacement='''    check-cast v7, Ljava/lang/String;\n\n    const-string v11, "testmungo."\n\n    invoke-virtual {v7, v11}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z\n\n    move-result v11\n\n    if-eqz v11, :goto_75\n\n    const-string v11, "GlideModule"'''
 assert s.count(needle)==1
 p.write_text(s.replace(needle,replacement));changed.append({'kind':'glide-metadata-isolation','file':str(p.relative_to(root))})
+# Rewrite only the audited module-local name lookups; other Android and external
+# package calls remain byte-for-byte unchanged. The receiver becomes the first
+# static parameter, so register lists and result handling stay unchanged.
+identifier_targets = {
+ 'testmungo.a2.i2': {'z(Landroid/content/res/Resources;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': 1},
+ 'testmungo.androidx.compose.foundation.lazy.layout.k0': {'f(Landroid/content/Context;Landroid/content/res/XmlResourceParser;)V': 1},
+ 'testmungo.androidx.constraintlayout.widget.ConstraintHelper': {'i(Ljava/lang/String;)I': 1},
+ 'testmungo.androidx.constraintlayout.widget.d': {'f(Ltestmungo/androidx/constraintlayout/widget/Barrier;Ljava/lang/String;)[I': 1},
+ 'testmungo.gh.a': {'<init>(Ltestmungo/eh/b;Landroid/content/Context;Ltestmungo/sg/a;B)V': 1},
+ 'testmungo.ib.e6': {'a(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)I': 1},
+ 'testmungo.jb.w5': {'b(Landroid/content/Context;Ljava/lang/String;)I': 1, 'c(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;': 1},
+ 'testmungo.k3.b0': {'d(Landroid/content/Context;Ljava/lang/String;)I': 1},
+ 'testmungo.mok.android.common.MainApplication': {'onCreate()V': 2},
+ 'testmungo.sd.g': {'e(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)I': 1},
+ 'testmungo.te.f': {'D()Z': 4},
+}
+old_identifier='Landroid/content/res/Resources;->getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I'
+new_identifier='Lkr/reader/unified/StartupTrialBridge;->storeResourceIdentifier(Landroid/content/res/Resources;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I'
+invoke=re.compile(r'(?m)^(\s*)invoke-virtual(/range)?(\s+\{[^}]*\},\s*)'+re.escape(old_identifier)+r'$')
+assert sum(len(invoke.findall(p.read_text())) for p in root.rglob('*.smali'))==36, 'Unexpected original getIdentifier inventory'
+for name, specs in identifier_targets.items():
+ p=locate(name);s=p.read_text()
+ for method,count in specs.items():
+  pattern=re.compile(r'(?m)^\.method [^\n]* '+re.escape(method)+r'\n[\s\S]*?^\.end method$')
+  matches=list(pattern.finditer(s));assert len(matches)==1,(name,method,len(matches))
+  m=matches[0]
+  replacement,n=invoke.subn(lambda match:match[1]+'invoke-static'+(match[2] or '')+match[3]+new_identifier,m[0])
+  assert n==count,(name,method,n,count)
+  s=s[:m.start()]+replacement+s[m.end():]
+  changed.append({'kind':'store-resource-namespace','file':str(p.relative_to(root)),'method':method,'count':n})
+ p.write_text(s)
+assert sum(x['count'] for x in changed if x['kind']=='store-resource-namespace')==16
+assert sum(len(invoke.findall(p.read_text())) for p in root.rglob('*.smali'))==20, 'Unaudited lookup changed'
 report.write_text(json.dumps(changed,indent=2))

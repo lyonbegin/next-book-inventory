@@ -14,6 +14,7 @@ import java.io.IOException;
 public final class ModuleResources implements AutoCloseable {
     public final Resources resources;
     public final int defaultThemeId;
+    public final String packageName;
     private final ApplicationInfo moduleInfo;
     public ModuleResources(Context host,ModuleFiles module) throws IOException {
         if (module.apks.size()!=1) throw new IOException("Expected one complete input APK");
@@ -23,6 +24,7 @@ public final class ModuleResources implements AutoCloseable {
         if(archived==null||archived.applicationInfo==null) throw new IOException("Archive metadata unavailable");
         ApplicationInfo info=new ApplicationInfo(archived.applicationInfo);
         defaultThemeId=info.theme;
+        packageName=archived.packageName;
         moduleInfo=new ApplicationInfo(info);
         info.sourceDir=apk.getAbsolutePath();
         info.publicSourceDir=apk.getAbsolutePath();

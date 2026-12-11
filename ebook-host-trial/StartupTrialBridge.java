@@ -2,6 +2,7 @@ package kr.reader.unified;
 
 import android.app.*;
 import android.content.*;
+import android.content.res.Resources;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -14,6 +15,7 @@ public final class StartupTrialBridge {
     private static boolean complete;
     private static boolean storeLaunchRequested;
     private static int hostTheme;
+    private static String hostPackage;
     private StartupTrialBridge() {}
 
     public static synchronized void beforeEbookAttach(Application ebook,Context base) {
@@ -21,8 +23,13 @@ public final class StartupTrialBridge {
         String stage="stage";
         try {
             hostTheme=base.getApplicationInfo().theme;
+            hostPackage=base.getPackageName();
             files=ModuleFiles.stage(base,"store");
             resources=new ModuleResources(base,files);
+            int resourceProbe=storeResourceIdentifier(resources.resources,"callgate_usim_not_exist","string",hostPackage);
+            if(resourceProbe!=0x7f11407f)throw new IllegalStateException("Store string namespace probe failed: "+Integer.toHexString(resourceProbe));
+            resources.resources.getString(resourceProbe);
+            Log.i(TAG,"STORE_RESOURCE_NAMESPACE_PROBE_PASS id="+Integer.toHexString(resourceProbe));
             ModuleContext context=new ModuleContext(base,files,resources,resources.defaultThemeId);
             stage="store-attachBaseContext";
             Log.i(TAG,"STORE_ATTACH_BEGIN");
@@ -113,6 +120,24 @@ public final class StartupTrialBridge {
     public static int mapStoreActivityTheme(int requested,int defaultTheme) {
         requireStoreActivityLoader();
         return requested==0||requested==hostTheme?defaultTheme:requested;
+    }
+    /**
+     * Only calls from audited store-owned resource lookup sites enter here.
+     * Preserve real installed package identity and framework/external lookup behavior.
+     */
+    public static int storeResourceIdentifier(Resources target,String name,String type,String requestedPackage) {
+        ModuleResources module=resources;
+        String effectivePackage=requestedPackage;
+        if(module!=null && target==module.resources && hostPackage!=null
+                && hostPackage.equals(requestedPackage)) {
+            effectivePackage=module.packageName;
+        }
+        int id=target.getIdentifier(name,type,effectivePackage);
+        if(!java.util.Objects.equals(requestedPackage,effectivePackage)) {
+            Log.i(TAG,"STORE_RESOURCE_LOOKUP name="+name+" type="+type
+                    +" package="+effectivePackage+" id="+Integer.toHexString(id));
+        }
+        return id;
     }
     public static Application storeActivityApplication(Activity ignored) {
         requireStoreActivityLoader();
