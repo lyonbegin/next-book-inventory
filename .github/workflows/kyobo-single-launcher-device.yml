@@ -107,12 +107,26 @@ jobs:
                   for n in nodes:
                       if (n.get('text','') or n.get('content-desc','')).strip() in choices and tap(n):return True
               return False
+          def onboarding_button(i):
+              # Observed in actual step-24 screenshot from preceding retry: 1080x2400 blue next button.
+              try:
+                  im=Image.open(p/f'step-{i:02}-screen.png').convert('RGB')
+                  if im.size!=(1080,2400):return False
+                  samples=[im.getpixel((x,y)) for x,y in [(150,2180),(540,2150),(500,2200),(900,2200),(540,2250)]]
+                  return all(abs(r-80)<15 and abs(g-85)<15 and abs(b-177)<15 for r,g,b in samples)
+              except Exception:return False
           def stable(target,start):
               first=None
-              for i in range(start,start+25):
+              onboarding_clicks=0
+              for i in range(start,start+34):
                   top,nodes,nonblank=snap(i)
                   if permission(top,nodes):
                       first=None
+                  elif target==store and target in top and not nodes and onboarding_clicks<4 and onboarding_button(i):
+                      onboarding_clicks+=1
+                      first=None
+                      print('ONBOARDING_SCREEN_BUTTON_CLICK',onboarding_clicks,flush=True)
+                      adb('shell','input','tap','540','2198')
                   elif target in top and nonblank and nodes:
                       pid=txt('shell','pidof',pkg).strip()
                       if not pid:raise RuntimeError('PROCESS_MISSING')
@@ -163,7 +177,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 3072 -no-snapshot -noaudio -no-boot-anim
-          script: timeout 660s bash -o pipefail -c 'python -u device.py 2>&1 | tee evidence/ui-trace.txt'
+          script: timeout 850s bash -o pipefail -c 'python -u device.py 2>&1 | tee evidence/ui-trace.txt'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
