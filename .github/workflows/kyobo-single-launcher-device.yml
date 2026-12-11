@@ -117,6 +117,12 @@ jobs:
                   samples=[im.getpixel((x,y)) for x,y in [(150,2180),(540,2150),(500,2200),(900,2200),(540,2250)]]
                   return all(abs(r-80)<15 and abs(g-85)<15 and abs(b-177)<15 for r,g,b in samples)
               except Exception:return False
+          def is_top(top, target):
+              match=re.search(r'\bu\d+\s+([^/\s]+)/([^\s}]+)',top)
+              if not match or match.group(1)!=pkg:return False
+              cls=match.group(2)
+              if cls.startswith('.'):cls=pkg+cls
+              return cls==target
           def label(n):
               return (n.get('text') or n.get('content-desc') or '').strip()
           def menu_node(nodes, title):
@@ -129,12 +135,12 @@ jobs:
                   top,nodes,nonblank=snap(i)
                   if permission(top,nodes):
                       first=None; observed=0
-                  elif target==store and target in top and not nodes and onboarding_clicks<4 and onboarding_button(i):
+                  elif target==store and is_top(top,target) and not nodes and onboarding_clicks<4 and onboarding_button(i):
                       onboarding_clicks+=1
                       first=None; observed=0
                       print('ONBOARDING_SCREEN_BUTTON_CLICK',onboarding_clicks,flush=True)
                       adb('shell','input','tap','540','2198')
-                  elif target in top and nonblank:
+                  elif is_top(top,target) and nonblank:
                       pid=txt('shell','pidof',pkg).strip()
                       if not pid:raise RuntimeError('PROCESS_MISSING')
                       if required_pid and required_pid!=pid:raise RuntimeError('PROCESS_RESTARTED')
@@ -143,7 +149,7 @@ jobs:
                       toggle=menu_node(nodes,'화면 전환')
                       logs=txt('logcat','-d','-s','DUAL_INIT_TRIAL:I')
                       labels={label(n) for n in nodes}
-                      content_ok=(any(x in labels for x in ('통합검색어 입력','장바구니','베스트','교보문고 | 대한민국 최고의 도서쇼핑몰')) if target==store else len(labels-{'','화면 전환','교보문고','교보eBook'})>=2)
+                      content_ok=(any(x in labels for x in ('통합검색어 입력','장바구니','베스트','교보문고 | 대한민국 최고의 도서쇼핑몰')) if target==store else {'서재','기본책장','로그인하기'}.issubset(labels))
                       if toggle is not None and content_ok and ('FLOAT_MENU_ATTACHED '+target) in logs:
                           observed+=1
                           if observed>=2 and time.monotonic()-first[0]>=20:
