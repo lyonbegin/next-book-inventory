@@ -1,0 +1,60 @@
+name: Compare actual rendering of exact single launcher and standalone Store
+on:
+  push:
+    branches: [test/kyobo-single-launcher-render-20261211]
+    paths: ['.github/workflows/kyobo-render-comparison.yml','unified-resource-trial/render_check.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: integrated
+            run: 48703520850
+            artifact: kyobo-integrated-single-launcher-apk
+            file: Kyobo_Integrated_Single_Launcher.apk
+            package: com.kyobo.ebook.common.b2c
+          - side: standalone
+            run: 48584188702
+            artifact: test-mungo-store-resource-id-remap-debug
+            file: test-mungo-store-resource-id-remap-debug.apk
+            package: testmungo.store
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: input
+      - name: Prepare bounded test
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sha256sum "input/${{ matrix.file }}" | tee evidence/sha256.txt
+          python -m pip install pillow
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual installation and screen rendering
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 480
+          script: python -u unified-resource-trial/render_check.py "input/${{ matrix.file }}" "${{ matrix.package }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render-${{ matrix.side }}-evidence
+          path: evidence/
