@@ -64,6 +64,7 @@ jobs:
               top=next((x.strip() for x in state.splitlines() if 'topResumedActivity=' in x),'')
               if not top: top=next((x.strip() for x in state.splitlines() if 'ResumedActivity:' in x),'')
               (p/f'{label}-screen.png').write_bytes(adb('exec-out','screencap','-p'))
+              adb('shell','rm','-f','/data/local/tmp/kyobo-ui.xml')
               adb('shell','uiautomator','dump','/data/local/tmp/kyobo-ui.xml',timeout=12)
               xml=adb('shell','cat','/data/local/tmp/kyobo-ui.xml') 
               (p/f'{label}-ui.xml').write_bytes(xml)
@@ -82,6 +83,7 @@ jobs:
               return True
           choices={'계속하기','계속','확인','다음','시작하기','허용','앱 사용 중에만 허용','사용 중에만 허용','Allow','While using the app','Continue','OK','Next','Get started','확인 및 계속','건너뛰기','Skip','시작'}
           time.sleep(12)
+          overlay_enabled=False
           for i in range(25):
               top,nodes=snapshot(i)
               if 'testmungo.mok.android.ui.activity.main.MainActivity' in top:
@@ -90,6 +92,30 @@ jobs:
                   snapshot(i+1)
                   break
               clicked=False
+              if 'com.android.settings/' in top:
+                  texts=[n.get('text','') for n in nodes]
+                  switches=[n for n in nodes if n.get('checkable')=='true' or n.get('class','').endswith('Switch')]
+                  if switches and any('display over other apps' in t.lower() or '다른 앱 위에' in t for t in texts):
+                      sw=switches[0]
+                      if sw.get('checked')=='true':
+                          overlay_enabled=True
+                          print('OVERLAY_ENABLED_VISIBLE',flush=True)
+                          adb('shell','input','keyevent','KEYCODE_BACK')
+                      else:
+                          tap(sw)
+                      time.sleep(3)
+                      continue
+                  if overlay_enabled:
+                      print('RETURN_FROM_SETTINGS',flush=True)
+                      adb('shell','input','keyevent','KEYCODE_BACK')
+                      time.sleep(3)
+                      continue
+                  if any('Display over other apps' in t for t in texts):
+                      app=next((n for n in nodes if n.get('text')=='교보eBook'),None)
+                      if app is not None:
+                          tap(app)
+                          time.sleep(3)
+                          continue
               for n in nodes:
                   t=(n.get('text','') or n.get('content-desc','')).strip()
                   rid=n.get('resource-id','')
