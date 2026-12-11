@@ -1,0 +1,50 @@
+name: Pulda Qanda local toolchain bootstrap
+on:
+  push:
+    branches: [feature/pulda-qanda-kyobo-method-20261211]
+    paths: ['.github/workflows/pulda-qanda-tools.yml']
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch public tools only
+        run: |
+          set -euo pipefail
+          mkdir -p pack/{core,sdk,jadx,source}
+          curl -fsSL --retry 3 https://github.com/REAndroid/APKEditor/releases/download/V1.4.3/APKEditor-1.4.3.jar -o pack/core/APKEditor.jar
+          curl -fsSL --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar -o pack/core/apktool.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o pack/core/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o pack/core/smali.jar
+          curl -fsSL --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip -o pack/jadx/jadx.zip
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$bt/aapt2" || sdkmanager 'build-tools;35.0.0'
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          cp "$bt"/{aapt2,zipalign,d8,apksigner} pack/sdk/
+          mkdir -p pack/sdk/lib
+          cp "$bt"/lib/{d8.jar,apksigner.jar} pack/sdk/lib/
+          cp "$sdk" pack/sdk/
+          if test -d "$bt/lib64"; then cp -r "$bt/lib64" pack/sdk/; fi
+          cp -r pulda-qanda-kyobo pack/source/
+          cp -r activity-all-trial ebook-host-trial startup-init-trial store-id-trial unified-resource-trial pack/source/
+          find pack -type f -exec sha256sum {} \; > pack/source/tool-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-public-core-tools
+          path: pack/core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-public-sdk-tools
+          path: pack/sdk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-public-jadx
+          path: pack/jadx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-source-tools
+          path: pack/source
