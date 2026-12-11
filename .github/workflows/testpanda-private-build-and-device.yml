@@ -1,57 +1,51 @@
-name: TestPanda private integrated APK build and device roundtrip
+name: TestPanda same-runner Android build and device validation
 on:
+  push:
+    branches: [feature/pulda-qanda-kyobo-method-20261211]
+    paths: ['.github/workflows/testpanda-private-build-and-device.yml']
   workflow_call:
     inputs:
-      input_run_id:
-        description: Private caller repository run holding the input bundle
-        type: string
-        required: true
-      input_artifact:
-        type: string
-        required: true
-      package:
-        description: Expected package identity; use original host only for diagnostic build
-        type: string
-        default: com.hitel.testpanda
+      input_run_id: {type: string, required: true}
+      input_artifact: {type: string, required: true}
+      mode: {type: string, default: build}
+      package: {type: string, default: com.mathpresso.qanda}
   workflow_dispatch:
     inputs:
-      input_run_id:
-        description: Private repository input run ID
-        type: string
-        required: true
-      input_artifact:
-        type: string
-        required: true
-      package:
-        type: string
-        default: com.hitel.testpanda
+      input_run_id: {type: string, required: true}
+      input_artifact: {type: string, required: true}
+      mode:
+        type: choice
+        options: [build, test]
+        default: build
+      package: {type: string, default: com.mathpresso.qanda}
 permissions:
   contents: read
   actions: read
 jobs:
-  build-and-test:
+  same-runner:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      MODE: ${{ inputs.mode || 'environment' }}
+      EXPECTED_PACKAGE: ${{ inputs.package || 'com.mathpresso.qanda' }}
+      PRIVATE: ${{ github.event.repository.private }}
     steps:
-      - name: Reject public input or output repository
-        env:
-          PRIVATE: ${{ github.event.repository.private }}
+      - name: Enforce private source and evidence scope
         run: |
-          test "$PRIVATE" = true || { echo 'Private repository required for original app inputs and APK results'; exit 1; }
+          set -euo pipefail
+          case "$MODE" in
+            environment) test "${{ github.event_name }}" = push ;;
+            build|test) test "$PRIVATE" = true || { echo PRIVATE_INPUT_REPOSITORY_REQUIRED; exit 1; } ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p evidence tools/core tools/sdk
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ inputs.input_artifact }}
-          run-id: ${{ inputs.input_run_id }}
-          github-token: ${{ github.token }}
-          path: private-inputs
-      - name: Acquire Android tools and verify private input bundle
+      - name: Install the Kyobo-verified Android toolchain
         run: |
           set -euo pipefail
-          mkdir -p tools/core tools/sdk src evidence
           sdk="$ANDROID_HOME/platforms/android-35/android.jar"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           test -f "$sdk" || sdkmanager 'platforms;android-35'
@@ -60,13 +54,33 @@ jobs:
           cp "$sdk" tools/sdk/android.jar
           curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o tools/core/baksmali.jar
           curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o tools/core/smali.jar
-          curl -fsSL --retry 3 https://api.github.com/repos/REAndroid/APKEditor/releases/tags/V1.4.9 > tools/core/apkeditor-release.json || curl -fsSL --retry 3 https://api.github.com/repos/REAndroid/APKEditor/releases/tags/1.4.9 > tools/core/apkeditor-release.json
-          url=$(jq -er '[.assets[] | select(.name|test("\\.jar$";"i"))][0].browser_download_url' tools/core/apkeditor-release.json)
-          curl -fsSL --retry 3 "$url" -o tools/core/APKEditor.jar
+          curl -fsSL --retry 3 https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar -o tools/core/APKEditor.jar
           python -m pip install fonttools Pillow androguard==4.1.3
+          java -version
+          tools/sdk/aapt2 version
+          tools/sdk/d8 --version
+          java -jar tools/core/smali.jar --version
+          java -jar tools/core/baksmali.jar --version
+          sha256sum tools/core/*.jar | tee evidence/tools.sha256
+          df -h .
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/download-artifact@v4
+        if: env.MODE != 'environment'
+        with:
+          name: ${{ inputs.input_artifact }}
+          run-id: ${{ inputs.input_run_id }}
+          github-token: ${{ github.token }}
+          path: private-inputs
+      - name: Verify and compile original APKs on this runner
+        if: env.MODE == 'build'
+        run: |
+          set -euo pipefail
           (cd private-inputs && sha256sum -c SHA256SUMS.txt)
+          mkdir -p src pulda
           unzip -oq private-inputs/TestPanda_Compact_Build_Source.zip -d src
-          mkdir -p pulda
           python - <<'PY'
           from pathlib import Path
           import zipfile,shutil
@@ -75,27 +89,57 @@ jobs:
                   if n.endswith('.apk'):
                       with z.open(n) as r,(Path('pulda')/Path(n).name).open('wb') as w:shutil.copyfileobj(r,w)
           PY
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/lyonbegin/next-book-inventory/3796107ed9180c19f528f44dce81774390c14ca6/pulda-qanda-kyobo/device_roundtrip.py -o device_roundtrip.py
-      - name: Compile original DEX and merged resource table, align and sign
+          python -u src/pulda-qanda-kyobo/build_local.py --qanda private-inputs/Qanda.zip --pulda pulda --work work --core tools/core --sdk tools/sdk --keystore private-signing/debug.jks --debug-assets private-inputs/TestPanda_Compressed_Assets.zip > evidence/build.log 2>&1
+          cp work/output/TestPanda_Integrated_Debug.apk candidate.apk
+      - name: Use the exact existing V2 candidate for diagnosis
+        if: env.MODE == 'test'
         run: |
           set -euo pipefail
-          python -u src/pulda-qanda-kyobo/build_local.py --qanda private-inputs/Qanda.zip --pulda pulda --work work --core tools/core --sdk tools/sdk --keystore private-signing/debug.jks --debug-assets private-inputs/TestPanda_Compressed_Assets.zip 2>&1 | tee evidence/build.log
-          test -f work/output/TestPanda_Integrated_Debug.apk
-      - name: Validate package and candidate hash
-        env:
-          EXPECTED_PACKAGE: ${{ inputs.package }}
+          (cd private-inputs && sha256sum -c SHA256SUMS.txt)
+          cp private-inputs/TestPanda_Integrated_v2_Diagnostic.apk candidate.apk
+      - name: Build disposable environment-only probe (no private inputs)
+        if: env.MODE == 'environment'
         run: |
           set -euo pipefail
-          apk=work/output/TestPanda_Integrated_Debug.apk
-          tools/sdk/apksigner verify --verbose "$apk" > evidence/signature.txt
-          tools/sdk/aapt2 dump badging "$apk" > evidence/badging.txt
-          actual=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" evidence/badging.txt)
-          test "$actual" = "$EXPECTED_PACKAGE" || { echo "PACKAGE_MISMATCH $actual expected $EXPECTED_PACKAGE"; exit 1; }
-          sha256sum "$apk" | tee evidence/sha256.txt
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Test actual integrated APK on Android 36
+          mkdir -p probe/classes probe/dex
+          cat > probe/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hitel.envprobe"><uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/><application android:label="Environment probe"><activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>
+          EOF
+          cat > probe/Main.java <<'EOF'
+          package com.hitel.envprobe;
+          public class Main extends android.app.Activity {
+            public void onCreate(android.os.Bundle b) {super.onCreate(b);android.widget.TextView v=new android.widget.TextView(this);v.setText("Same runner environment probe");setContentView(v);android.util.Log.i("PANDA_ENV","SAME_RUNNER_PROBE_STARTED");}
+          }
+          EOF
+          javac --release 8 -cp tools/sdk/android.jar -d probe/classes probe/Main.java
+          jar cf probe/probe.jar -C probe/classes .
+          tools/sdk/d8 --lib tools/sdk/android.jar --min-api 29 --output probe/dex probe/probe.jar
+          tools/sdk/aapt2 link -I tools/sdk/android.jar --manifest probe/AndroidManifest.xml -o probe/shell.apk
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('probe/shell.apk','a') as z:z.write('probe/dex/classes.dex','classes.dex')
+          PY
+          tools/sdk/zipalign -P 16 -f 4 probe/shell.apk probe/aligned.apk
+          keytool -genkeypair -keystore probe/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Disposable environment probe' -keyalg RSA -keysize 2048 -validity 30
+          tools/sdk/apksigner sign --ks probe/debug.jks --ks-pass pass:android --out candidate.apk probe/aligned.apk
+      - name: Verify candidate before installation
+        run: |
+          set -euo pipefail
+          tools/sdk/apksigner verify --verbose candidate.apk > evidence/signature.txt
+          tools/sdk/zipalign -c -P 16 4 candidate.apk > evidence/alignment.txt
+          tools/sdk/aapt2 dump badging candidate.apk > evidence/badging.txt
+          sha256sum candidate.apk > evidence/sha256.txt
+          python - <<'PY'
+          import os,re,pathlib
+          s=pathlib.Path('evidence/badging.txt').read_text()
+          expect='com.hitel.envprobe' if os.environ['MODE']=='environment' else os.environ['EXPECTED_PACKAGE']
+          assert re.search(r"^package: name='([^']+)'",s,re.M)[1]==expect
+          assert len(re.findall(r'^launchable-activity:',s,re.M))==1
+          PY
+      - name: Fetch pinned device test script
+        if: env.MODE != 'environment'
+        run: curl -fsSL --retry 3 https://raw.githubusercontent.com/lyonbegin/next-book-inventory/82884c75fa29621db4d9c12a9e1da168226d98a6/pulda-qanda-kyobo/device_same_runner.py -o device_same_runner.py
+      - name: Boot Android 36 and install candidate in the same runner
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
@@ -107,19 +151,35 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim
-          script: python -u device_roundtrip.py work/output/TestPanda_Integrated_Debug.apk --sha256 "$(cut -d ' ' -f1 evidence/sha256.txt)" --package "${{ inputs.package }}" --evidence device-evidence
+          script: |
+            adb devices -l
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            grep -q arm64-v8a evidence/abi.txt
+            if [ "$MODE" = environment ]; then
+              adb install --no-incremental candidate.apk | tee evidence/install.txt
+              grep -q Success evidence/install.txt
+              adb shell am start -W -n com.hitel.envprobe/.Main
+              sleep 5
+              adb logcat -d -s PANDA_ENV:I | tee evidence/probe-log.txt
+              grep -q SAME_RUNNER_PROBE_STARTED evidence/probe-log.txt
+              adb exec-out screencap -p > evidence/probe.png
+              echo ENVIRONMENT_ONLY_PASS > evidence/result.txt
+            else
+              python -u device_same_runner.py candidate.apk --sha256 "$(cut -d ' ' -f1 evidence/sha256.txt)" --package "$EXPECTED_PACKAGE" --evidence device-evidence
+            fi
       - uses: actions/upload-artifact@v4
-        if: always() && github.event.repository.private == true
+        if: always() && (env.MODE == 'environment' || env.PRIVATE == 'true')
         with:
-          name: testpanda-private-build-and-device-evidence
+          name: same-runner-validation-evidence
           path: |
             evidence/
-            work/evidence/
             device-evidence/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
-        if: success() && github.event.repository.private == true
+        if: success() && env.PRIVATE == 'true' && env.MODE != 'environment'
         with:
-          name: testpanda-verified-integrated-apk
-          path: work/output/TestPanda_Integrated_Debug.apk
-          if-no-files-found: error
+          name: unauthenticated-roundtrip-candidate
+          path: candidate.apk
+      - name: Cleanup private inputs and intermediates
+        if: always()
+        run: rm -rf private-inputs private-signing pulda src work candidate.apk
