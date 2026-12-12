@@ -9,6 +9,7 @@ for k in ['host','millie','willa','bt','sdk','work','output']:p.add_argument('--
 p.add_argument('--ecj',type=Path,required=False)
 p.add_argument('--reuse-pool',action='store_true')
 p.add_argument('--bridge-only',action='store_true')
+p.add_argument('--min-api',type=int,default=24)
 a=p.parse_args()
 def run(*args):
     subprocess.run(list(map(str,args)),check=True)
@@ -38,7 +39,7 @@ else:
     run('javac','-proc:none','-source','8','-target','8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
 with zipfile.ZipFile(w/'bridge.jar','w') as jar:
     for path in (w/'classes').rglob('*.class'):jar.write(path,path.relative_to(w/'classes'))
-run(bt/'d8','--lib',a.sdk,'--min-api','24','--output',w/'dex',w/'bridge.jar')
+run(bt/'d8','--lib',a.sdk,'--min-api',str(a.min_api),'--output',w/'dex',w/'bridge.jar')
 assert len(list((w/'dex').glob('*.dex')))==1
 if a.bridge_only:sys.exit(0)
 modules={'millie':[],'willa':[('base.apk',a.willa)]}
