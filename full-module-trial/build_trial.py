@@ -127,10 +127,26 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
 xml=subprocess.check_output([bt/'aapt2','dump','xmltree','--file','AndroidManifest.xml',a.output],text=True)
 assert sum('android.intent.category.LAUNCHER' in line for line in xml.splitlines())==1
 for n in ['MainTabActivity','youngkangapp.scene.activity.MainActivity','MainV3Activity','testmungo.mok.android.ui.activity.main.MainActivity']:assert n in xml,n
-badging=subprocess.check_output([bt/'aapt2','dump','badging',a.output],text=True)
-if f"sdkVersion:'{a.min_api}'" not in badging.splitlines():
-    raise ValueError(('Signed manifest minSdk mismatch',a.min_api))
-print('SIGNED_MANIFEST_MIN_SDK',a.min_api,flush=True)
+from manifest_tools import parse
+with zipfile.ZipFile(a.output) as signed:
+    signed_sdk=[attrs.get('minSdkVersion') for _,t,tag,attrs in parse(signed.read('AndroidManifest.xml'))[-1] if t==0x102 and tag=='uses-sdk']
+sdk_lines=[line.strip() for line in xml.splitlines() if 'minSdkVersion' in line]
+print('SIGNED_MANIFEST_MIN_SDK',signed_sdk,'AAPT2_XML',sdk_lines,flush=True)
+if signed_sdk!=[(16,a.min_api)]:
+    raise ValueError(('Signed binary manifest minSdk mismatch',signed_sdk,a.min_api))
+if len(sdk_lines)!=1:
+    raise ValueError(('Expected exactly one AAPT2 SDK attribute',sdk_lines))
+value=re.search(r'\(type 0x10\)\s*(0x[0-9a-fA-F]+|\d+)\s*
+audit=verify(a.output,bt)
+audit['min_sdk']=a.min_api
+assert audit['target']==check['new']
+(w/'signed-qa.json').write_text(json.dumps(audit,indent=2)+'\n')
+report.update(resources=check,sha256=audit['sha256'],size=a.output.stat().st_size,verification='static only; no runtime verdict')
+(w/'trial-report.json').write_text(json.dumps(report,indent=2)+'\n')
+print(report)
+,sdk_lines[0])
+if not value or int(value[1],0)!=a.min_api:
+    raise ValueError(('AAPT2 minSdk mismatch',sdk_lines,a.min_api))
 audit=verify(a.output,bt)
 audit['min_sdk']=a.min_api
 assert audit['target']==check['new']
