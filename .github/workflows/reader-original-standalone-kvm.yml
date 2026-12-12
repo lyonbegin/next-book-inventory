@@ -1,4 +1,4 @@
-name: Compare untouched Millie and Willa standalone on KVM
+name: Compare untouched Millie and Willa on Android 15 KVM
 on:
   push:
     branches: [fix/four-reader-startup-gate-20261212]
@@ -61,7 +61,7 @@ jobs:
       - name: Install unchanged APK and observe original process
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 36
+          api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_6
