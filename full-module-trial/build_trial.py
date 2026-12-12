@@ -30,7 +30,7 @@ run(sys.executable,ROOT/'ebook-host-trial/generate_registry.py',store,w/'src',w/
 run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w/'store',w/'src')
 sources=[ROOT/'startup-init-trial'/(n+'.java') for n in ['ModuleLoader','ModuleFiles','ModuleContext']]
 sources+=[ROOT/'unified-resource-trial/src/ModuleResources.java',ROOT/'unified-resource-trial/floating/StartupTrialBridge.java']
-sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','SharedParts','FloatingSwitchMenu']]
+sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','SharedParts','FloatingSwitchMenu','GuestStartupService','FourStartupGate']]
 if a.ecj:
     run('java','-jar',a.ecj,'-proc:none','-1.8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
 else:
