@@ -1,0 +1,88 @@
+name: Prepare reusable Android 10 ARM64 environment only
+on:
+  push:
+    branches: [fix/four-reader-native29-context-20261212]
+    paths: ['.github/workflows/reader-environment-cache.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  warm-environment:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Restore cached Android 29 SDK archives
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/sdk
+          key: android29-buildtools35-linux-verified-v1
+      - name: Set up Android 29 SDK and x86 build-tool execution on ARM runner
+        run: |
+          set -euo pipefail
+          mkdir -p work/sdk .runner-cache/sdk
+          python - <<'PY'
+          import hashlib, urllib.request, xml.etree.ElementTree as ET, zipfile
+          from pathlib import Path
+          base='https://dl.google.com/android/repository/'
+          root=None
+          for package, target in [('platforms;android-29','platform'),('build-tools;35.0.0','build-tools')]:
+              temp=Path('.runner-cache/sdk')/(target+'.zip')
+              manifest=temp.with_suffix('.sha256')
+              if temp.exists() and manifest.exists():
+                  with temp.open('rb') as f: actual=hashlib.file_digest(f,'sha256').hexdigest()
+                  if actual==manifest.read_text().strip():
+                      print('SDK_CACHE_REUSED',package,flush=True)
+                      with zipfile.ZipFile(temp) as z:z.extractall(Path('work/sdk')/target)
+                      continue
+              if root is None: root=ET.fromstring(urllib.request.urlopen(base+'repository2-1.xml',timeout=60).read())
+              pkg=next(p for p in root.iter() if p.tag.split('}')[-1]=='remotePackage' and p.get('path')==package)
+              archives=[a for a in pkg.iter() if a.tag.split('}')[-1]=='archive' and a.findtext('host-os') in (None,'linux')]
+              archive=next(a for a in archives if a.find('complete') is not None)
+              complete=archive.find('complete')
+              filename=complete.findtext('url')
+              checksum=complete.find('checksum')
+              urllib.request.urlretrieve(base+filename,temp)
+              algo=checksum.get('type','sha1').replace('-','').lower()
+              with temp.open('rb') as f: assert hashlib.file_digest(f,algo).hexdigest()==checksum.text.strip()
+              with temp.open('rb') as f: manifest.write_text(hashlib.file_digest(f,'sha256').hexdigest()+'\n')
+              print('SDK_PACKAGE_VERIFIED',package,filename,flush=True)
+              with zipfile.ZipFile(temp) as z:z.extractall(Path('work/sdk')/target)
+          PY
+      - name: Save verified SDK cache immediately
+        if: ${{ steps.sdk-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runner-cache/sdk
+          key: android29-buildtools35-linux-verified-v1
+      - name: Restore cached Android 10 ARM64 system image
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Load existing image or download once
+        run: |
+          set -euo pipefail
+          mkdir -p .runner-cache
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          if test -s .runner-cache/redroid-image.tar; then
+            docker load -i .runner-cache/redroid-image.tar
+            echo REDROID_IMAGE_CACHE_REUSED
+          else
+            docker pull "$image"
+            docker tag "$image" redroid/redroid:10.0.0-250907
+            docker save -o .runner-cache/redroid-image.tar redroid/redroid:10.0.0-250907
+            echo REDROID_IMAGE_DOWNLOADED_ONCE
+          fi
+          test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
+      - name: Save Android system image cache immediately
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Confirm cache prepared without APK compilation
+        run: |
+          du -sh .runner-cache/sdk .runner-cache/redroid-image.tar
+          echo ENVIRONMENT_CACHE_READY_NO_APK_COMPILE
