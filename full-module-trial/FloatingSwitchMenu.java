@@ -34,6 +34,12 @@ final class FloatingSwitchMenu {
         choices.addView(store);choices.addView(ebook);panel.addView(choices);panel.addView(toggle);
         millie.setOnClickListener(v->launch(activity,GuestRuntime.MILLIE,choices));
         willa.setOnClickListener(v->launch(activity,GuestRuntime.WILLA,choices));
+        millie.setOnLongClickListener(v->installed(activity,GuestRuntime.MILLIE,choices));
+        willa.setOnLongClickListener(v->installed(activity,GuestRuntime.WILLA,choices));
+        if(android.os.Build.VERSION.SDK_INT>=26){
+            millie.setTooltipText("길게 누르면 설치된 밀리 앱 열기");
+            willa.setTooltipText("길게 누르면 설치된 윌라 앱 열기");
+        }
         toggle.setOnClickListener(v->{choices.setVisibility(choices.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);Log.i(TAG,"FLOAT_MENU_TOGGLED");});
         store.setOnClickListener(v->launch(activity,STORE,choices));
         ebook.setOnClickListener(v->launch(activity,EBOOK,choices));
@@ -46,6 +52,21 @@ final class FloatingSwitchMenu {
         GradientDrawable g=new GradientDrawable();g.setColor(0xff444444);g.setCornerRadius(dp(a,9));b.setBackground(g);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(a,108),dp(a,48));lp.bottomMargin=dp(a,3);b.setLayoutParams(lp);return b;
     }
+    // Explicit user choice only. No silent handoff to a different package.
+    private static boolean installed(Activity a,String cls,View choices){
+        String pkg=GuestRuntime.MILLIE.equals(cls)?"kr.co.millie.millieshelf":"kr.co.influential.youngkangapp";
+        Intent intent=Intent.makeMainActivity(new android.content.ComponentName(pkg,cls));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try{
+            a.startActivity(intent);
+            choices.setVisibility(View.GONE);
+            Log.i(TAG,"EXTERNAL_LAUNCH_REQUEST "+pkg);
+        }catch(RuntimeException e){
+            Log.w(TAG,"EXTERNAL_LAUNCH_FAILED "+pkg,e);
+            Toast.makeText(a,"원본 앱을 열 수 없습니다. 설치 여부를 확인해 주세요.",Toast.LENGTH_LONG).show();
+        }
+        return true;
+    }
     private static void launch(Activity a,String cls, View choices) {
         choices.setVisibility(View.GONE);
         if(cls.equals(a.getClass().getName())||GuestRuntime.current(cls))return;
@@ -57,6 +78,13 @@ final class FloatingSwitchMenu {
         try {
             Intent i=new Intent().setClassName(a.getPackageName(),GuestRuntime.destination(a,cls));
             i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            // A process boundary alone leaves the failed intro on the host task.
+            if(GuestRuntime.guestEntry(cls)){
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            }else if(GuestRuntime.active()){
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            Log.i(TAG,"CALLER_TASK "+a.getTaskId()+" target="+cls);
             Log.i(TAG,"FLOAT_START_ACTIVITY_BEGIN "+i.getComponent().flattenToShortString());
             a.startActivity(i);
             Log.i(TAG,"FLOAT_START_ACTIVITY_RETURN "+cls);

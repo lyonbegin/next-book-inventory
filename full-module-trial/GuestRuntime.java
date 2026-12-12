@@ -123,6 +123,7 @@ public final class GuestRuntime {
                 }catch(IOException e){throw new IllegalStateException(e);}
             }
             resources.addLoaders(overlay);
+            Log.i("ReaderGuest",owner+" resources attached "+apks.size());
             seen.add(resources);
         }
     }
@@ -138,7 +139,7 @@ public final class GuestRuntime {
             public void onActivitySaveInstanceState(Activity a,Bundle b){}
             public void onActivityDestroyed(Activity a){}
             public void onActivityResumed(Activity a){
-                Log.i("ReaderGuest",owner+" resumed "+a.getClass().getName());
+                Log.i("ReaderGuest",owner+" resumed "+a.getClass().getName()+" task="+a.getTaskId());
                 a.getWindow().getDecorView().post(()->{if(!a.isFinishing()&&!a.isDestroyed())FloatingSwitchMenu.attach(a);});
             }
         });

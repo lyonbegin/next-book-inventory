@@ -20,8 +20,11 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public Application instantiateApplication(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(!GuestRuntime.active())return original(cl).instantiateApplication(cl,n);
+        android.util.Log.i("ReaderGuest","application begin "+GuestRuntime.applicationName());
         Application app=original(cl).instantiateApplication(cl,GuestRuntime.applicationName());
+        android.util.Log.i("ReaderGuest","application constructed");
         GuestRuntime.bind(app);
+        android.util.Log.i("ReaderGuest","application bound");
         return app;
     }
     @Override public Activity instantiateActivity(ClassLoader cl,String n,Intent i)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
@@ -38,6 +41,7 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public ContentProvider instantiateProvider(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(GuestRuntime.active()){
+            android.util.Log.i("ReaderGuest","provider begin "+n);
             GuestRuntime.prepareResources();
             return original(cl).instantiateProvider(cl,GuestRuntime.resolve(n));
         }

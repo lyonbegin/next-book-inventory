@@ -96,4 +96,36 @@ def merge(host,parts):
     result=struct.pack('<HHI',3,8,len(b)+8)+b
     nodes=parse(result)[-1]
     assert sum(t==258 and k=='category' and a.get('name')=='android.intent.category.LAUNCHER' for _,t,k,a in nodes)==1
-    return result,report
+    return separate_reader_tasks(result),report
+
+def separate_reader_tasks(raw):
+    """Give Millie and Welaaa separate tasks. Preserve explicitly customized affinities."""
+    parts,strings,data,ids,nodes=parse(raw)
+    uri=strings.index('http://schemas.android.com/apk/res/android')
+    attr=ids.index(0x01010012)
+    assert strings[attr]=='taskAffinity'
+    host=next(a['package'] for _,t,k,a in nodes if t==258 and k=='manifest')
+    for proc in (':millie',':willa'):
+        affinity=host+'.reader.'+proc[1:]
+        if affinity not in strings:
+            strings.append(affinity)
+            data.append(struct.pack('<H',len(affinity))+affinity.encode('utf-16le')+b'\0\0')
+        index=strings.index(affinity)
+        for pos,t,tag,a in nodes:
+            if t!=258 or tag!='activity' or a.get('process')!=proc:continue
+            if 'taskAffinity' in a:continue
+            x=bytearray(parts[pos][1])
+            start,stride,n=struct.unpack_from('<HHH',x,24)
+            assert stride==20 and not any(x[30:36])
+            off=16+start
+            rows=[bytes(x[p:p+20]) for p in range(off,off+20*n,20)]
+            rows.append(struct.pack('<IIIHBBI',uri,attr,index,8,0,3,index))
+            rows.sort(key=lambda r:ids[U32(r,4)] if U32(r,4)<len(ids) else 0)
+            x[off:]=b''.join(rows)
+            struct.pack_into('<H',x,28,n+1)
+            struct.pack_into('<I',x,4,len(x))
+            parts[pos]=(t,bytes(x))
+    body=b''.join(make_pool(data) if t==1 else x for t,x in parts)
+    result=struct.pack('<HHI',3,8,8+len(body))+body
+    assert len(parse(result)[-1])==len(nodes)
+    return result
