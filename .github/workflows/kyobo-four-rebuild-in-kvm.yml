@@ -2,7 +2,7 @@ name: Rebuild four-module trial directly on KVM runner
 on:
   push:
     branches: [feat/millie-welaaa-full-modules-20261212]
-    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml']
+    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py']
 permissions:
   contents: read
   actions: read
@@ -104,5 +104,5 @@ jobs:
       - name: Report runtime verdict and remove temporary binaries
         if: always()
         run: |
-          if test -f evidence/device/result.json; then jq '{sha256,installed_sha256,install,pass,routes,error,new_exit_records}' evidence/device/result.json; fi
+          if test -f evidence/device/result.json; then jq '{sha256,installed_sha256,install,initial_main,pass,routes,error,new_exit_records}' evidence/device/result.json; fi
           rm -rf input work
