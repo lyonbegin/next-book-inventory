@@ -114,78 +114,37 @@ public final class GuestRuntime {
             return loader;
         }catch(Exception e){throw new IllegalStateException("Cannot stage "+owner,e);}
     }
-    static void prepareResources(){if(app!=null)Overlay.apply(app.getResources());}
-    static synchronized void initializeWillaFirebase(ClassLoader cl){
-        if(!"willa".equals(owner)||app==null)return;
-        try {
-            Resources resources=app.getResources();
-            // Confirm SDK options are the existing guest configuration, not an
-            // identically named host resource. Do not print configuration values.
-            int id=resources.getIdentifier("google_app_id","string","kr.co.influential.youngkangapp");
-            if(id==0){
-                Log.e("ReaderGuest","WILLA_FIREBASE_CONFIG_MISSING_GUEST_RESOURCE");
-                return;
-            }
-            String guestId=resources.getString(id);
-            Class<?> options=Class.forName("com.google.firebase.FirebaseOptions",true,cl);
-            Object defaultOptions=options.getMethod("fromResource",Context.class).invoke(null,app);
-            if(defaultOptions==null){
-                Log.e("ReaderGuest","WILLA_FIREBASE_CONFIG_MISSING_DEFAULT_OPTIONS");
-                return;
-            }
-            Object defaultId=options.getMethod("getApplicationId").invoke(defaultOptions);
-            if(guestId.isEmpty()||!guestId.equals(defaultId)){
-                Log.e("ReaderGuest","WILLA_FIREBASE_CONFIG_MISMATCH");
-                return;
-            }
-            Class<?> firebase=Class.forName("com.google.firebase.FirebaseApp",true,cl);
-            Object result=firebase.getMethod("initializeApp",Context.class).invoke(null,app);
-            Log.i("ReaderGuest",result==null?"WILLA_FIREBASE_INIT_NULL":"WILLA_FIREBASE_INIT_OK");
-        }catch(ReflectiveOperationException|RuntimeException e){
-            Log.e("ReaderGuest","WILLA_FIREBASE_INIT_FAILED "+e.getClass().getSimpleName());
-        }
+    private static GuestResourceContext moduleContext;
+    static ClassLoader guestLoader(){if(loader==null)throw new IllegalStateException("Guest classloader not ready");return loader;}
+    static synchronized GuestResourceContext newContext(Context base)throws android.content.pm.PackageManager.NameNotFoundException{
+        if(moduleContext==null)moduleContext=new GuestResourceContext(base,owner,apks,guestLoader());
+        return moduleContext;
     }
-    /** Public Android 11 resource extension, accessed only on supported versions.
-     * Keep the common bridge compilable using API 29; never substitute host
-     * resources for original guest IDs on Android 10. */
-    private static final class Overlay {
-        static Object overlay;
-        static Class<?> loaderType,providerType;
-        static final Set<Resources> seen=Collections.newSetFromMap(new WeakHashMap<Resources,Boolean>());
-        static synchronized void apply(Resources resources){
-            if(seen.contains(resources))return;
-            if(Build.VERSION.SDK_INT<30){
-                Log.e("ReaderGuest","ANDROID29_GUEST_RESOURCE_CONTEXT_UNAVAILABLE owner="+owner);
-                throw new IllegalStateException("API 29 guest resource context is not implemented; refusing mismatched host resource IDs");
-            }
-            try {
-                if(overlay==null){
-                    loaderType=Class.forName("android.content.res.loader.ResourcesLoader");
-                    providerType=Class.forName("android.content.res.loader.ResourcesProvider");
-                    Object candidate=loaderType.getConstructor().newInstance();
-                    java.lang.reflect.Method load=providerType.getMethod("loadFromApk",ParcelFileDescriptor.class);
-                    java.lang.reflect.Method add=loaderType.getMethod("addProvider",providerType);
-                    for(File f:apks)try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY)){
-                        Object provider=load.invoke(null,fd);
-                        add.invoke(candidate,provider);
-                    }
-                    overlay=candidate;
-                }
-                Object array=java.lang.reflect.Array.newInstance(loaderType,1);
-                java.lang.reflect.Array.set(array,0,overlay);
-                Resources.class.getMethod("addLoaders",array.getClass()).invoke(resources,array);
-                seen.add(resources);
-                Log.i("ReaderGuest","PUBLIC_API30_RESOURCE_LOADER_ATTACHED owner="+owner);
-            }catch(ReflectiveOperationException|IOException e){
-                throw new IllegalStateException("Supported public resource loader failed for "+owner,e);
-            }
+    static void prepareResources(){
+        if(app==null||moduleContext==null||app.getResources()!=moduleContext.getResources())
+            throw new IllegalStateException("Guest application resource context not ready");
+        Log.i("ReaderGuest","GUEST_PROVIDER_CONTEXT_READY "+owner);
+    }
+    private static void checkActivityContext(Activity activity){
+        // Android attaches Activity contexts itself. Do not silently let a
+        // mismatched host resource namespace masquerade as the guest UI.
+        if(moduleContext==null)throw new IllegalStateException("Missing guest context");
+        Resources expected=moduleContext.getResources(), actual=activity.getResources();
+        String resourcePackage="millie".equals(owner)?"kr.co.millie.millieshelf":"kr.co.influential.youngkangapp";
+        String probe="millie".equals(owner)?"app_name":"google_app_id";
+        int expectedId=expected.getIdentifier(probe,"string",resourcePackage);
+        int actualId=actual.getIdentifier(probe,"string",resourcePackage);
+        if(expectedId==0||actualId!=expectedId){
+            Log.e("ReaderGuest","GUEST_ACTIVITY_RESOURCE_MISMATCH "+owner+" expected="+Integer.toHexString(expectedId)+" actual="+Integer.toHexString(actualId));
+            throw new IllegalStateException("Guest activity resource namespace does not match its original table");
         }
+        Log.i("ReaderGuest","GUEST_ACTIVITY_RESOURCE_CONTEXT_VERIFIED "+owner);
     }
     static void bind(Application a){
         app=a;
         WebViewDir.set(owner);
         a.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
-            public void onActivityPreCreated(Activity a,Bundle b){Overlay.apply(a.getResources());}
+            public void onActivityPreCreated(Activity a,Bundle b){checkActivityContext(a);}
             public void onActivityCreated(Activity a,Bundle b){}
             public void onActivityStarted(Activity a){}
             public void onActivityPaused(Activity a){}
