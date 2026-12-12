@@ -23,9 +23,28 @@ public final class GuestBootstrapApplication extends Application {
             GuestRuntime.bind(this);
             GuestTrace.end(bindCall,"GuestRuntime.bind",this);
             Log.i("ReaderGuest","GUEST_ORIGINAL_ATTACH_BEGIN "+GuestRuntime.applicationName());
-            long createCall=GuestTrace.begin("Instrumentation.newApplication","class="+GuestRuntime.applicationName()+" loader="+GuestTrace.type(GuestRuntime.guestLoader())+" context="+GuestTrace.type(module));
-            try {original=new Instrumentation().newApplication(GuestRuntime.guestLoader(),GuestRuntime.applicationName(),module);GuestTrace.end(createCall,"Instrumentation.newApplication",original);}
-            catch(Exception|LinkageError e){GuestTrace.fail(createCall,"Instrumentation.newApplication",e);throw e;}
+            ClassLoader loader=GuestRuntime.guestLoader();
+            String name=GuestRuntime.applicationName();
+            long resolve=GuestTrace.begin("GuestApplication.resolve","class="+name+" loader="+GuestTrace.type(loader));
+            Class<? extends Application> type;
+            try {
+                type=Class.forName(name,false,loader).asSubclass(Application.class);
+                GuestTrace.end(resolve,"GuestApplication.resolve",type);
+            } catch(Exception|LinkageError e){
+                GuestTrace.fail(resolve,"GuestApplication.resolve",e);
+                throw e;
+            }
+            // Android already created the outer Application via ModuleActivityFactory.
+            // Attach the nested Application to its module Context without creating
+            // an unbound Instrumentation or requesting another factory lookup.
+            long createCall=GuestTrace.begin("Instrumentation.newApplication","overload=Class class="+type.getName()+" loader="+GuestTrace.type(type.getClassLoader())+" context="+GuestTrace.type(module));
+            try {
+                original=Instrumentation.newApplication(type,module);
+                GuestTrace.end(createCall,"Instrumentation.newApplication",original);
+            } catch(Exception|LinkageError e){
+                GuestTrace.fail(createCall,"Instrumentation.newApplication",e);
+                throw e;
+            }
             module.bind(original);
             Log.i("ReaderGuest","GUEST_ORIGINAL_ATTACH_RETURN "+GuestRuntime.applicationName());
             GuestTrace.end(outer,"GuestBootstrap.attachBaseContext",this);
@@ -39,7 +58,7 @@ public final class GuestBootstrapApplication extends Application {
         super.onCreate();
         if(original==null)throw new IllegalStateException("Guest original not attached");
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_BEGIN "+GuestRuntime.applicationName());
-        GuestTrace.call("Instrumentation.callApplicationOnCreate","class="+GuestTrace.type(original),()->{new Instrumentation().callApplicationOnCreate(original);return null;});
+        GuestTrace.call("GuestApplication.onCreate","class="+GuestTrace.type(original),()->{original.onCreate();return null;});
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_RETURN "+GuestRuntime.applicationName());
     }
     @Override public Resources getResources(){return module==null?super.getResources():module.getResources();}
