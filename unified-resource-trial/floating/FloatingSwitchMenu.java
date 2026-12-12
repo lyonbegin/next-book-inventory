@@ -29,10 +29,12 @@ final class FloatingSwitchMenu {
         Button toggle=button(activity,"화면 전환");
         LinearLayout choices=new LinearLayout(activity);choices.setOrientation(LinearLayout.VERTICAL);choices.setVisibility(View.GONE);
         Button store=button(activity,"교보문고");Button ebook=button(activity,"교보eBook");
-        choices.addView(store);choices.addView(ebook);panel.addView(choices);panel.addView(toggle);
+        Button notebook=button(activity,"Gemini Notebook");
+        choices.addView(store);choices.addView(ebook);choices.addView(notebook);panel.addView(choices);panel.addView(toggle);
         toggle.setOnClickListener(v->{choices.setVisibility(choices.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);Log.i(TAG,"FLOAT_MENU_TOGGLED");});
         store.setOnClickListener(v->launch(activity,STORE,choices));
         ebook.setOnClickListener(v->launch(activity,EBOOK,choices));
+        notebook.setOnClickListener(v->launchNotebook(activity,choices));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.BOTTOM);lp.setMargins(dp(activity,8),dp(activity,8),dp(activity,12),dp(activity,90));
         root.addView(panel,lp);panel.setElevation(dp(activity,16));
         Log.i(TAG,"FLOAT_MENU_ATTACHED "+activity.getClass().getName());
@@ -41,6 +43,23 @@ final class FloatingSwitchMenu {
         Button b=new Button(a);b.setText(name);b.setContentDescription(name);b.setTextColor(0xffffffff);b.setTextSize(14);b.setAllCaps(false);
         GradientDrawable g=new GradientDrawable();g.setColor(0xff444444);g.setCornerRadius(dp(a,9));b.setBackground(g);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(a,108),dp(a,48));lp.bottomMargin=dp(a,3);b.setLayoutParams(lp);return b;
+    }
+    /** Launch the untouched, separately installed official application. */
+    private static void launchNotebook(Activity a,View choices){
+        choices.setVisibility(View.GONE);
+        final String pkg="com.google.android.apps.labs.language.tailwind";
+        final String cls=pkg+".MainActivityDev";
+        Log.i(TAG,"FLOAT_NOTEBOOK_CLICK "+cls);
+        try {
+            Intent i=new Intent(Intent.ACTION_MAIN);
+            i.addCategory(Intent.CATEGORY_LAUNCHER);
+            i.setClassName(pkg,cls);
+            a.startActivity(i);
+            Log.i(TAG,"FLOAT_NOTEBOOK_START_RETURN "+cls);
+        } catch (RuntimeException e) {
+            Log.e(TAG,"FLOAT_NOTEBOOK_START_FAILED",e);
+            Toast.makeText(a,"Gemini Notebook 앱을 먼저 설치해 주십시오.",Toast.LENGTH_LONG).show();
+        }
     }
     private static void launch(Activity a,String cls, View choices) {
         choices.setVisibility(View.GONE);

@@ -1,0 +1,102 @@
+name: Add official Gemini Notebook navigation to existing Kyobo pair
+on:
+  push:
+    branches: [feature/kyobo-notebook-link-20261213]
+    paths: ['.github/workflows/kyobo-notebook-link.yml','unified-resource-trial/floating/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download exact previous successful pair APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p input
+          gh api repos/${{ github.repository }}/actions/artifacts/16498056736/zip > input/baseline.zip
+          unzip -j input/baseline.zip '*.apk' -d input
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o input/notebook.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  input/notebook.zip' | sha256sum -c
+          unzip input/notebook.zip -d input/notebook
+          test "$(find input/notebook -name '*.apk' | wc -l)" = 3
+      - name: Rebuild only integration bridge
+        run: |
+          set -euo pipefail
+          mkdir -p work/{src,classes,dex,pool} output evidence
+          src=input/Kyobo_Integrated_Floating_Switch.apk
+          sha256sum "$src" | tee evidence/input-sha256.txt
+          export PYTHONPATH=activity-all-trial
+          unzip -p "$src" assets/modules/store/base.apk > work/store.apk
+          unzip -p work/store.apk AndroidManifest.xml > work/pool/store-manifest.xml
+          echo '{"probe_id":"0x7f13507f"}' > work/pool/pool-report.json
+          cp startup-init-trial/{ModuleLoader.java,ModuleFiles.java,ModuleContext.java} work/src/
+          cp ebook-host-trial/ModuleActivityFactory.java work/src/
+          cp unified-resource-trial/src/ModuleResources.java work/src/
+          cp unified-resource-trial/floating/{StartupTrialBridge.java,FloatingSwitchMenu.java} work/src/
+          python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
+          python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          javac --release 8 -cp "$sdk" -d work/classes work/src/*.java
+          jar cf work/bridge.jar -C work/classes .
+          "$bt/d8" --lib "$sdk" --min-api 24 --output work/dex work/bridge.jar
+          python unified-resource-trial/floating/patch_bridge.py "$src" work/unsigned.apk work/dex/classes.dex evidence/payload-verify.json
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Kyobo Notebook link trial' -keyalg RSA -keysize 2048 -validity 3650
+          dst=output/Kyobo_Notebook_Link_Trial.apk
+          "$bt/apksigner" sign --ks work/debug.jks --ks-pass pass:android --key-pass pass:android --out "$dst" work/aligned.apk
+          "$bt/apksigner" verify --verbose "$dst" > evidence/signature.txt
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$dst" > evidence/manifest.txt
+          test "$(grep -c 'android.intent.category.LAUNCHER' evidence/manifest.txt)" = 1
+          sha256sum "$dst" | tee evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-notebook-link-apk
+          path: output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-notebook-link-build-evidence
+          path: evidence
+      - name: Enable KVM
+        run: |
+          python -m pip install pillow
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise floating switch on real emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 480
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb shell getprop ro.product.cpu.abilist | tee evidence/device-abi.txt
+            grep -q arm64-v8a evidence/device-abi.txt
+            adb shell pm path com.google.android.gms | tee evidence/play-services.txt
+            adb install-multiple input/notebook/*.apk | tee evidence/notebook-install.txt
+            grep -q Success evidence/notebook-install.txt
+            adb shell pm path com.google.android.apps.labs.language.tailwind | tee evidence/notebook-installed-parts.txt
+            test "$(wc -l < evidence/notebook-installed-parts.txt)" = 3
+            python -u unified-resource-trial/floating/device_notebook_link.py output/Kyobo_Notebook_Link_Trial.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-notebook-link-device-evidence
+          path: evidence
