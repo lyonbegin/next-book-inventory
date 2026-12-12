@@ -1,8 +1,8 @@
-name: Rebuild four-module trial directly on KVM runner
+name: Verify four reader application startup gate on KVM
 on:
   push:
-    branches: [feat/millie-welaaa-full-modules-20261212]
-    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py', 'full-module-trial/device_guest_focus.py', 'full-module-trial/GuestRuntime.java', 'full-module-trial/FloatingSwitchMenu.java', 'full-module-trial/ModuleActivityFactory.java', 'full-module-trial/build_trial.py']
+    branches: [fix/four-reader-startup-gate-20261212]
+    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py', 'full-module-trial/device_guest_focus.py', 'full-module-trial/GuestRuntime.java', 'full-module-trial/FloatingSwitchMenu.java', 'full-module-trial/ModuleActivityFactory.java', 'full-module-trial/build_trial.py', 'full-module-trial/guest_manifest.py', 'full-module-trial/GuestStartupService.java', 'full-module-trial/FourStartupGate.java', 'unified-resource-trial/floating/StartupTrialBridge.java']
 permissions:
   contents: read
   actions: read
@@ -89,7 +89,7 @@ jobs:
           "$bt/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
-      - name: Install freshly compiled APK and diagnose Millie and Willa exit
+      - name: Install freshly compiled APK and verify four startup gate
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
@@ -105,5 +105,5 @@ jobs:
       - name: Report runtime verdict and remove temporary binaries
         if: always()
         run: |
-          if test -f evidence/device/result.json; then jq '{sha256,installed_sha256,install,initial_main,pass,routes,error,new_exit_records}' evidence/device/result.json; fi
+          if test -f evidence/device/result.json; then jq '{sha256,installed_sha256,install,startup,startup_exit_records,initial_main,pass,routes,error,new_exit_records}' evidence/device/result.json; fi
           rm -rf input work
