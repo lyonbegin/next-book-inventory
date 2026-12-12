@@ -34,7 +34,7 @@ public final class ModuleFiles {
         return dir;
     }
     public static ModuleFiles stage(Context host,String owner) throws Exception {
-        if(!owner.equals("store")&&!owner.equals("ebook"))throw new IllegalArgumentException("Unknown module");
+        if(!Arrays.asList("store","ebook","millie","willa").contains(owner))throw new IllegalArgumentException("Unknown module");
         String process=host.getPackageName();
         if(!process.equals(Application.getProcessName()))throw new IllegalStateException("Expected host main process "+process);
         File root=mkdir(new File(host.getFilesDir(),"modules/"+owner));
@@ -74,6 +74,26 @@ public final class ModuleFiles {
         for(String candidate:(Process.is64Bit()?Build.SUPPORTED_64_BIT_ABIS:Build.SUPPORTED_32_BIT_ABIS))
             if(available.contains(candidate)){abi=candidate;break;}
         if(!available.isEmpty()&&abi==null)throw new IOException("No process-compatible native ABI: "+available);
+        // Additional modules must never silently bind a same-name native library
+        // from another owner. This gate preserves the working store/ebook path.
+        if(abi!=null&&(owner.equals("millie")||owner.equals("willa"))) {
+            try(ZipFile installed=new ZipFile(host.getApplicationInfo().sourceDir)) {
+                for(File part:parts)try(ZipFile moduleZip=new ZipFile(part)) {
+                    Enumeration<? extends ZipEntry> es=moduleZip.entries();
+                    while(es.hasMoreElements()) {
+                        ZipEntry entry=es.nextElement();
+                        String name=entry.getName();
+                        if(!name.startsWith("lib/"+abi+"/")||!name.endsWith(".so"))continue;
+                        ZipEntry existing=installed.getEntry(name);
+                        if(existing==null)throw new IOException("Missing installed native dependency "+owner+" "+name);
+                        try(InputStream want=moduleZip.getInputStream(entry);InputStream got=installed.getInputStream(existing)) {
+                            if(!java.util.Arrays.equals(want.readAllBytes(),got.readAllBytes()))
+                                throw new IOException("Native owner collision "+owner+" "+name);
+                        }
+                    }
+                }
+            }
+        }
         // Use Android's installed APK native library namespace rather than directly
         // extracting ARM64 machine code into app-private data on x86 translation.
         File nativeDir=new File(host.getApplicationInfo().nativeLibraryDir);
