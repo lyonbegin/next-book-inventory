@@ -2,7 +2,7 @@ name: Native Android 10 ARM64 four-module compile and actual guest UI test
 on:
   push:
     branches: [fix/four-reader-native29-context-20261212]
-    paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json']
+    paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json', '.github/workflows/reader-native29-rebuild.yml']
   workflow_dispatch:
     inputs:
       existing_artifact_id:
@@ -278,6 +278,13 @@ jobs:
         timeout-minutes: 8
         run: |
           set -euo pipefail
+          adb -s 127.0.0.1:5555 logcat -c
+          adb -s 127.0.0.1:5555 logcat -b all -v threadtime > evidence/android-stream.log 2>&1 &
+          log_pid=$!
+          trap 'kill "$log_pid" 2>/dev/null || true; wait "$log_pid" 2>/dev/null || true' EXIT
+          sleep 1
+          kill -0 "$log_pid"
+          echo CONTINUOUS_LOG_CAPTURE_STARTED
           timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
       - name: Report runtime verdict and remove temporary test files
         if: always()
@@ -290,7 +297,10 @@ jobs:
           python - <<'PY'
           import re
           from pathlib import Path
-          lines=Path('evidence/android-all.log').read_text(errors='replace').splitlines()
+          stream=Path('evidence/android-stream.log')
+          log=stream if stream.exists() and stream.stat().st_size else Path('evidence/android-all.log')
+          print('TRACE_LOG_SOURCE',log.name,log.stat().st_size)
+          lines=log.read_text(errors='replace').splitlines()
           pids=set()
           for line in lines:
               m=re.search(r'am_proc_died: \[\d+,(\d+),com\.kyobo\.ebook\.common\.b2c:millie,',line)
