@@ -134,6 +134,18 @@ public final class GuestRuntime {
             ModuleResources resources=GuestTrace.call("GuestPool.create","owner="+owner+" base="+GuestTrace.type(base),()->GuestPool.create(base,files));
             moduleContext=GuestTrace.call("ModuleContext.new","owner="+owner+" theme=0x"+Integer.toHexString(resources.defaultThemeId),
                 ()->new ModuleContext(base,files,resources,resources.defaultThemeId));
+            if("millie".equals(owner))moduleContext.observe(new ModuleContext.Observer(){
+                public long begin(String fn,String input){
+                    long id=GuestTrace.begin(fn,input);
+                    if(fn.equals("Instrumentation.newApplication"))GuestTrace.sample(id);
+                    return id;
+                }
+                public void end(long id,String fn,Object value){GuestTrace.end(id,fn,value);}
+                public void fail(long id,String fn,Throwable error){GuestTrace.fail(id,fn,error);}
+                public <T> T call(String fn,String in,java.util.function.Supplier<T> action){
+                    return GuestTrace.call(fn,in,action);
+                }
+            });
             Log.i("ReaderGuest","STORE_MODULE_CONTEXT "+owner+" "+moduleContext.getClass().getName());
         }
         return moduleContext;

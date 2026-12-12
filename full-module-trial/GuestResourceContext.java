@@ -16,7 +16,7 @@ final class GuestTrace {
                 ||c.startsWith("kr.reader.unified.ModuleContext")||c.startsWith("kr.reader.unified.GuestRuntime$"))continue;
             if(count++>0)b.append(" <- ");
             b.append(c).append('.').append(frame.getMethodName()).append('@').append(frame.isNativeMethod()?"native":frame.getLineNumber());
-            if(count>=9)break;
+            if(count>=13)break;
         }
         return b.toString();
     }
