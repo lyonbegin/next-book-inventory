@@ -312,6 +312,11 @@ def main():
             pass
         try:
             results["startup"]=startup_status()
+            if "before_exits" in locals():
+                after=adb("shell","dumpsys","activity","exit-info",PACKAGE,check=False).decode(errors="replace")
+                results["startup_exit_records"]=sorted(exit_records(after)-exit_records(before_exits))
+            tagged=adb("logcat","-d","-s","ReaderGuest:I","FourStartup:I",check=False).decode(errors="replace")
+            print("STARTUP_RUNTIME_LOG",tagged[-18000:],flush=True)
             print("FOUR_STARTUP_EVIDENCE",json.dumps(results["startup"],ensure_ascii=False),flush=True)
         except Exception:
             pass
