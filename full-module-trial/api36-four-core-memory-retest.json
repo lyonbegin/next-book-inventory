@@ -1,0 +1,46 @@
+{
+  "apk": "Kyobo_Four_Trial_ARM64.apk",
+  "sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "bytes": 503515312,
+  "environment": {
+    "api": 36,
+    "emulator": "37.3.10",
+    "cpu_accel": "off (TCG)",
+    "cpu_cores": 4,
+    "ram_mb": 2560,
+    "gpu": "swiftshader",
+    "vulkan": false,
+    "host_available_before_gib": 7.2,
+    "host_min_available_kib": 2256280,
+    "boot_ms": 281030,
+    "guest_abi": [
+      "x86_64",
+      "arm64-v8a"
+    ],
+    "guest_data_free": "3.0G"
+  },
+  "push": {
+    "exit": 0,
+    "bytes": 503515312,
+    "seconds": 75.097
+  },
+  "install": {
+    "command": "pm install -r /data/local/tmp/four-trial.apk",
+    "exit": 124,
+    "timeout_seconds": 600,
+    "system_anr_count": 37,
+    "package_installer_commit_seen": true,
+    "service_missing": "persistent_data_block",
+    "explicit_install_failed": false,
+    "emulator_killed_unexpectedly": false,
+    "launch": "NOT_RUN"
+  },
+  "signature": {
+    "tool": "apksigner verify --verbose",
+    "verifies": true,
+    "v1": false,
+    "v2": true,
+    "v3": true
+  },
+  "verdict": "Transfer and APK signature verified; installation timed out under software emulator; no runtime result"
+}
