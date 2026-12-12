@@ -39,6 +39,10 @@ def wait(target,label,seconds=150):
   tree=nodes()
   print("FOREGROUND",a,"VISIBLE",[(n.get("text"),n.get("content-desc"),n.get("bounds")) for n in tree if n.get("text") or n.get("content-desc")],flush=True)
   acted=False
+  if "AppDrawOverlaySettingsActivity" in a:
+   if click("OFF",tree):time.sleep(1);continue
+   if any((n.get("text") or "").casefold()=="on" or n.get("checked")=="true" for n in tree):
+    adb("shell","input","keyevent","4");time.sleep(2);continue
   for name in ["Allow","허용","앱 사용 중에만 허용","While using the app","확인","OK","계속하기","건너뛰기","다음","시작하기","앱 시작하기","동의하고 시작하기","권한 허용","동의","계속","동의 및 계속","확인 및 시작하기"]:
    if click(name,tree):acted=True;break
   if not acted and "PermissionActivity" in a:
