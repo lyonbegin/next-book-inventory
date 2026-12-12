@@ -1,0 +1,1334 @@
+{
+  "modules": {
+    "host": {
+      "packages": [
+        "com.kyobo.ebook.common.b2c"
+      ],
+      "dex_files": 7,
+      "unique_classes": 42977,
+      "classes_defined_multiple_times": 0,
+      "application": [
+        {
+          "class": "com.kyobo.ebook.common.b2c.B2CApplication",
+          "in_dex": true
+        }
+      ],
+      "launcher": [
+        {
+          "class": "testmungo.mok.android.ui.activity.intro.IntroActivity",
+          "in_dex": false
+        }
+      ],
+      "components": {
+        "activity": 89,
+        "activity-alias": 2,
+        "service": 43,
+        "receiver": 30,
+        "provider": 9
+      },
+      "missing_components": [
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.debug.DebugCanaryHeaderTestActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.debug.DebugLogCatActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.debug.DebugSettingActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.intro.IntroActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.main.MainActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.permission.PermissionActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.contacts.ContactsActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.voice.VoiceSearchActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.codereader.v2.CodeReaderActivityV2"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.mok.android.ui.activity.subbrowser.SubBrowserActivity"
+        },
+        {
+          "type": "provider",
+          "class": "testmungo.androidx.core.content.FileProvider"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.mok.android.fcm.MyFirebaseMessagingService"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.google.android.gms.analytics.AnalyticsReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.gms.analytics.AnalyticsService"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.google.android.gms.analytics.CampaignTrackingReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.gms.analytics.CampaignTrackingService"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.launcher.CallgateSupportActivity"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.callgate.launcher.NotificationReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.callgate.launcher.FCCIntentService"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.callquest.visualLink.VLView"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.callquest.visualLink.VLWebView"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.visualars.webview.edlLink.EDLEmptyActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.visualars.webview.edlLink.EDLView"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.callquest.infopush.IPEServicePopUp"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.callquest.infopush.IPEEmptyActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.callquest.infopush.IPELockServiceActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.tappay.view.TapPayActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.callgate.service.tappay.view.TapPayStandAloneActivity"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.callgate.service.visualars.wavecaption.WCService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.callgate.service.visualars.webview.WVService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.callgate.service.visualars.textview.TVService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.callgate.service.callquest.infopush.IPPService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.firebase.components.ComponentDiscoveryService"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.google.android.gms.auth.api.signin.internal.SignInHubActivity"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.gms.auth.api.signin.RevocationBoundService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.gms.analytics.AnalyticsJobService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+        },
+        {
+          "type": "provider",
+          "class": "testmungo.com.google.mlkit.common.internal.MlKitInitProvider"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.android.billingclient.api.ProxyBillingActivity"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.android.billingclient.api.ProxyBillingActivityV2"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.google.firebase.iid.FirebaseInstanceIdReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.firebase.messaging.FirebaseMessagingService"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.com.google.android.gms.common.api.GoogleApiActivity"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.google.android.gms.measurement.AppMeasurementReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.gms.measurement.AppMeasurementService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.gms.measurement.AppMeasurementJobService"
+        },
+        {
+          "type": "provider",
+          "class": "testmungo.com.google.firebase.provider.FirebaseInitProvider"
+        },
+        {
+          "type": "activity",
+          "class": "testmungo.androidx.compose.ui.tooling.PreviewActivity"
+        },
+        {
+          "type": "provider",
+          "class": "testmungo.androidx.startup.InitializationProvider"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.SystemAlarmService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.androidx.work.impl.background.systemjob.SystemJobService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.androidx.work.impl.foreground.SystemForegroundService"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.utils.ForceStopRunnable$BroadcastReceiver"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.ConstraintProxy$BatteryChargingProxy"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.ConstraintProxy$BatteryNotLowProxy"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.ConstraintProxy$StorageNotLowProxy"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.ConstraintProxy$NetworkStateProxy"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.RescheduleReceiver"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.background.systemalarm.ConstraintProxyUpdateReceiver"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.work.impl.diagnostics.DiagnosticsReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.androidx.room.MultiInstanceInvalidationService"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.androidx.profileinstaller.ProfileInstallReceiver"
+        },
+        {
+          "type": "provider",
+          "class": "testmungo.com.kakao.ad.tracker.KakaoAdInitProvider"
+        },
+        {
+          "type": "receiver",
+          "class": "testmungo.com.kakao.ad.tracker.KakaoAdInstallReferrerReceiver"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.igaworks.dfinery.DfineryBackgroundJobService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.igaworks.dfinery.DfineryBackgroundIntentService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.igaworks.adbrix.AdbrixBackgroundJobService"
+        },
+        {
+          "type": "service",
+          "class": "testmungo.com.igaworks.adbrix.AdbrixBackgroundIntentService"
+        }
+      ],
+      "native_libraries": [
+        "lib/arm64-v8a/libSoundTouch.so",
+        "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "lib/arm64-v8a/libavcodec.so",
+        "lib/arm64-v8a/libavformat.so",
+        "lib/arm64-v8a/libavutil.so",
+        "lib/arm64-v8a/libc++_shared.so",
+        "lib/arm64-v8a/libdetectfrida.so",
+        "lib/arm64-v8a/libdiotts-mini-kyobobook.so",
+        "lib/arm64-v8a/libezpdf.so",
+        "lib/arm64-v8a/libfasoo_mdrm.so",
+        "lib/arm64-v8a/libfasoo_mplayer.so",
+        "lib/arm64-v8a/libswresample.so",
+        "lib/arm64-v8a/libswscale.so",
+        "lib/arm64-v8a/libtestChecker.so",
+        "lib/arm64-v8a/libtestmong.graphics.path.so",
+        "lib/arm64-v8a/libtoolChecker.so",
+        "lib/armeabi-v7a/libtestChecker.so",
+        "lib/armeabi-v7a/libtestmong.graphics.path.so"
+      ],
+      "provider_authorities": [
+        "com.kyobo.ebook.common.b2c.androidx-startup",
+        "com.kyobo.ebook.common.b2c.com.squareup.picasso",
+        "com.kyobo.ebook.common.b2c.fileprovider",
+        "com.kyobo.ebook.common.b2c.firebaseinitprovider",
+        "testmungo.store.androidx-startup",
+        "testmungo.store.firebaseinitprovider",
+        "testmungo.store.kakao.ad.tracker.initialize",
+        "testmungo.store.mlkitinitprovider",
+        "testmungo.store.provider"
+      ]
+    },
+    "millie": {
+      "packages": [
+        "kr.co.millie.millieshelf"
+      ],
+      "dex_files": 12,
+      "unique_classes": 62039,
+      "classes_defined_multiple_times": 0,
+      "application": [
+        {
+          "class": "android.support.v4.soft.ApplicationMain",
+          "in_dex": true
+        }
+      ],
+      "launcher": [
+        {
+          "class": "kr.co.millie.millieshelf.kotlin.ui.intro.IntroActivity",
+          "in_dex": false
+        }
+      ],
+      "components": {
+        "activity": 87,
+        "service": 21,
+        "provider": 12,
+        "receiver": 14
+      },
+      "missing_components": [
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.StoryAudioViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.common.IntervalActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.android.billingclient.api.ProxyBillingActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.RepresentativeTermsActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.PhoneCertificateActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.JoinAccountIdActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.JoinAccountPasswordActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.JoinPhoneInfoActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.ForeignTermsActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.userSetting.ShadowTestActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.design.designsystem.DesignSystemCatalogActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.AppWidgetConfigureActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.MillieCastActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.ReadingLabActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.JoinWebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.RecentBookGuideActivity"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.kotlin.service.DownloadService"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.DocentViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.ChattyViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.MillieViewerMp3Activity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.AndroidAutoViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.login.AppleLoginWebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.intro.IntroJoinOrLoginActivity"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.audio.service.MillieCastService"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.audio.service.AudioLibraryService"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.millieviewer.MillieViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.StoryViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.webtoon.ui.WebtoonViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.subactivity.BookSearchActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.subactivity.BookNoteActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.subactivity.FootNotePopupActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.subactivity.ImageShowActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.MillieViewerFontSelectActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.subscription.SubscriptionV5Activity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.subscription.SubscriptionWebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.subscription.SubscriptionSamsungActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.subscription.SubscriptionOnestoreWebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.intro.RootActivityKt"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.intro.IntroActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.kakao.sdk.auth.AuthCodeHandlerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.intro.PermissionsActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.InAppPaymentGuideActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.pdf.ui.PdfViewerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookGuideActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookIndexListActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookImageShowActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookSelectAutoPlaySpeedPopup"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookMarkListActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookIndexListActivity_ReNewal"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.chatbook.ChatBookMarkListActivity_ReNewal"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.join.JoinStartActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.login.LoginActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.MainTabActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.maintab.TabWebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.MovieObjetViewer"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.pdf.PDFReadingUserConfirm"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.ui.common.ViewerClosePopupActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.legacy.common.WebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.AppWidgetSettingAlertDialog"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.viewer.focusmode.FocusModeCompleteActivity"
+        },
+        {
+          "type": "receiver",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.RecentBookAppWidgetProvider"
+        },
+        {
+          "type": "receiver",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.MillieGoalAppWidgetProvider"
+        },
+        {
+          "type": "receiver",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.StatisticsAppWidgetProvider"
+        },
+        {
+          "type": "receiver",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.HighlightAppWidgetProvider"
+        },
+        {
+          "type": "receiver",
+          "class": "kr.co.millie.millieshelf.kotlin.ui.appwidget.QuickMenuAppWidgetProvider"
+        },
+        {
+          "type": "receiver",
+          "class": "kr.co.millie.millieshelf.kotlin.InstallReceiver"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.legacy.GCMIntentService"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.legacy.MyFirebaseInstanceIDService"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.legacy.service.ReadingService"
+        },
+        {
+          "type": "service",
+          "class": "kr.co.millie.millieshelf.kotlin.service.DataLayerListenerService"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.scanner.ScanActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.ocr.OcrActivity"
+        },
+        {
+          "type": "provider",
+          "class": "kr.co.millie.millieshelf.auto.media.library.AlbumArtContentProvider"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.viewer.pdf.ui.PDFWebViewActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.pspdfkit.ui.PdfActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.UiCommonSampleActivity"
+        },
+        {
+          "type": "activity",
+          "class": "kr.co.millie.millieshelf.feature.signup.SignupActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.kakao.sdk.user.LoginBridgeActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.pspdfkit.document.printing.PrintActivity"
+        },
+        {
+          "type": "provider",
+          "class": "com.pspdfkit.initialization.InitializationProvider"
+        },
+        {
+          "type": "provider",
+          "class": "com.pspdfkit.media.AssetsContentProvider"
+        },
+        {
+          "type": "provider",
+          "class": "com.pspdfkit.document.sharing.DocumentSharingProvider"
+        },
+        {
+          "type": "activity",
+          "class": "com.kakao.sdk.auth.TalkAuthCodeActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.kakao.sdk.auth.AppsHandlerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.navercorp.nid.oauth.activity.NidOAuthBridgeActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.navercorp.nid.oauth.activity.NidOAuthCustomTabActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.samsung.android.sdk.iap.lib.activity.DialogActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.samsung.android.sdk.iap.lib.activity.CheckPackageActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.samsung.android.sdk.iap.lib.activity.AccountActivity"
+        },
+        {
+          "type": "activity",
+          "class": "com.samsung.android.sdk.iap.lib.activity.PaymentActivity"
+        },
+        {
+          "type": "service",
+          "class": "com.doverunner.widevine.service.DrmDownloadService"
+        },
+        {
+          "type": "activity",
+          "class": "com.android.billingclient.api.ProxyBillingActivityV2"
+        },
+        {
+          "type": "activity",
+          "class": "io.hackle.android.ui.explorer.activity.HackleUserExplorerActivity"
+        },
+        {
+          "type": "activity",
+          "class": "io.hackle.android.ui.notification.NotificationTrampolineActivity"
+        },
+        {
+          "type": "receiver",
+          "class": "io.hackle.android.ui.notification.NotificationBroadcastReceiver"
+        },
+        {
+          "type": "provider",
+          "class": "co.ab180.airbridge.internal.lifecycle.LifecycleProvider"
+        },
+        {
+          "type": "provider",
+          "class": "io.sentry.android.core.SentryInitProvider"
+        },
+        {
+          "type": "provider",
+          "class": "io.sentry.android.core.SentryPerformanceProvider"
+        },
+        {
+          "type": "activity",
+          "class": "com.jakewharton.processphoenix.PhoenixActivity"
+        },
+        {
+          "type": "service",
+          "class": "com.jakewharton.processphoenix.PhoenixService"
+        }
+      ],
+      "native_libraries": [
+        "lib/arm64-v8a/libNCG2_JNI.so",
+        "lib/arm64-v8a/libairbridgelib.so",
+        "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "lib/arm64-v8a/libbarhopper_v3.so",
+        "lib/arm64-v8a/libc++_shared.so",
+        "lib/arm64-v8a/libdatastore_shared_counter.so",
+        "lib/arm64-v8a/libfbjni.so",
+        "lib/arm64-v8a/libimage_processing_util_jni.so",
+        "lib/arm64-v8a/libloader.so",
+        "lib/arm64-v8a/libmlkit_google_ocr_pipeline.so",
+        "lib/arm64-v8a/libpspdfkit.so",
+        "lib/arm64-v8a/libpttsM.so",
+        "lib/arm64-v8a/libpytorch_jni.so",
+        "lib/arm64-v8a/librealm-jni.so",
+        "lib/arm64-v8a/libselvyTTS-JNI.so",
+        "lib/arm64-v8a/libsentry-android.so",
+        "lib/arm64-v8a/libsentry.so",
+        "lib/arm64-v8a/libsqlcipher.so",
+        "lib/arm64-v8a/libsurface_util_jni.so",
+        "lib/arm64-v8a/libtorch_c.so"
+      ],
+      "provider_authorities": [
+        "kr.co.millie.millieshelf.AirbridgeContentProvider",
+        "kr.co.millie.millieshelf.FacebookInitProvider",
+        "kr.co.millie.millieshelf.SentryInitProvider",
+        "kr.co.millie.millieshelf.SentryPerformanceProvider",
+        "kr.co.millie.millieshelf.androidx-startup",
+        "kr.co.millie.millieshelf.auto.media.library.provider",
+        "kr.co.millie.millieshelf.com.pspdfkit.initialization.InitializationProvider",
+        "kr.co.millie.millieshelf.fileprovider",
+        "kr.co.millie.millieshelf.firebaseinitprovider",
+        "kr.co.millie.millieshelf.mlkitinitprovider",
+        "kr.co.millie.millieshelf.pdf.assets",
+        "kr.co.millie.millieshelf.pdf.share"
+      ]
+    },
+    "willa": {
+      "packages": [
+        "kr.co.influential.youngkangapp"
+      ],
+      "dex_files": 2,
+      "unique_classes": 18424,
+      "classes_defined_multiple_times": 0,
+      "application": [
+        {
+          "class": "kr.co.influential.youngkangapp.WelaaaApplication",
+          "in_dex": true
+        }
+      ],
+      "launcher": [
+        {
+          "class": "kr.co.influential.youngkangapp.scene.activity.splash.SplashActivity",
+          "in_dex": true
+        }
+      ],
+      "components": {
+        "activity": 34,
+        "service": 20,
+        "receiver": 24,
+        "provider": 7
+      },
+      "missing_components": [
+        {
+          "type": "activity",
+          "class": "androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity"
+        },
+        {
+          "type": "activity",
+          "class": "androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity"
+        },
+        {
+          "type": "activity",
+          "class": "androidx.test.core.app.InstrumentationActivityInvoker$EmptyFloatingActivity"
+        }
+      ],
+      "native_libraries": [
+        "lib/arm64-v8a/libairbridgelib.so",
+        "lib/arm64-v8a/libdatastore_shared_counter.so",
+        "lib/arm64-v8a/libonnxruntime.so",
+        "lib/arm64-v8a/libonnxruntime4j_jni.so",
+        "lib/arm64-v8a/libsentry-android.so",
+        "lib/arm64-v8a/libsentry.so",
+        "lib/armeabi-v7a/libairbridgelib.so",
+        "lib/armeabi-v7a/libdatastore_shared_counter.so",
+        "lib/armeabi-v7a/libonnxruntime.so",
+        "lib/armeabi-v7a/libonnxruntime4j_jni.so",
+        "lib/armeabi-v7a/libsentry-android.so",
+        "lib/armeabi-v7a/libsentry.so",
+        "lib/x86/libairbridgelib.so",
+        "lib/x86/libdatastore_shared_counter.so",
+        "lib/x86/libsentry-android.so",
+        "lib/x86/libsentry.so",
+        "lib/x86_64/libairbridgelib.so",
+        "lib/x86_64/libdatastore_shared_counter.so",
+        "lib/x86_64/libsentry-android.so",
+        "lib/x86_64/libsentry.so"
+      ],
+      "provider_authorities": [
+        "kr.co.influential.youngkangapp.AirbridgeContentProvider",
+        "kr.co.influential.youngkangapp.FacebookInitProvider",
+        "kr.co.influential.youngkangapp.SentryInitProvider",
+        "kr.co.influential.youngkangapp.SentryPerformanceProvider",
+        "kr.co.influential.youngkangapp.androidx-startup",
+        "kr.co.influential.youngkangapp.cropper.fileprovider",
+        "kr.co.influential.youngkangapp.firebaseinitprovider"
+      ]
+    },
+    "embedded_store": {
+      "packages": [
+        "testmungo.store"
+      ],
+      "dex_files": 3,
+      "unique_classes": 12157,
+      "classes_defined_multiple_times": 0,
+      "application": [
+        {
+          "class": "testmungo.mok.android.common.MainApplication",
+          "in_dex": true
+        }
+      ],
+      "launcher": [
+        {
+          "class": "testmungo.mok.android.ui.activity.intro.IntroActivity",
+          "in_dex": true
+        }
+      ],
+      "components": {
+        "activity": 25,
+        "provider": 5,
+        "service": 25,
+        "receiver": 16
+      },
+      "missing_components": [],
+      "native_libraries": [
+        "lib/arm64-v8a/libtestChecker.so",
+        "lib/arm64-v8a/libtestmong.graphics.path.so",
+        "lib/armeabi-v7a/libtestChecker.so",
+        "lib/armeabi-v7a/libtestmong.graphics.path.so"
+      ],
+      "provider_authorities": [
+        "testmungo.store.androidx-startup",
+        "testmungo.store.firebaseinitprovider",
+        "testmungo.store.kakao.ad.tracker.initialize",
+        "testmungo.store.mlkitinitprovider",
+        "testmungo.store.provider"
+      ]
+    }
+  },
+  "pairs": {
+    "host__millie": {
+      "shared_class_names": 13332,
+      "top_namespaces": [
+        [
+          "Lcom/google/android",
+          4251
+        ],
+        [
+          "Lcom/google/common",
+          1897
+        ],
+        [
+          "Landroidx/compose/material3",
+          1378
+        ],
+        [
+          "Landroidx/compose/foundation",
+          816
+        ],
+        [
+          "Lcom/google/firebase",
+          676
+        ],
+        [
+          "Landroidx/compose/ui",
+          614
+        ],
+        [
+          "Lio/reactivex/rxjava3",
+          591
+        ],
+        [
+          "Lio/reactivex/internal",
+          480
+        ],
+        [
+          "Landroidx/compose/material",
+          376
+        ],
+        [
+          "Lkotlinx/coroutines/flow",
+          241
+        ],
+        [
+          "Landroidx/compose/animation",
+          183
+        ],
+        [
+          "Lcom/google/gson",
+          159
+        ],
+        [
+          "Landroidx/compose/runtime",
+          91
+        ],
+        [
+          "Lkotlinx/coroutines/channels",
+          79
+        ],
+        [
+          "Landroidx/fragment/app",
+          48
+        ],
+        [
+          "Lokhttp3/internal/http2",
+          47
+        ],
+        [
+          "Lokhttp3/internal/platform",
+          43
+        ],
+        [
+          "Lcom/bumptech/glide",
+          37
+        ],
+        [
+          "Lkotlin/jvm/internal",
+          33
+        ],
+        [
+          "Landroidx/room/support",
+          33
+        ]
+      ],
+      "native_path_collisions": [
+        "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "lib/arm64-v8a/libc++_shared.so"
+      ],
+      "provider_authority_collisions": []
+    },
+    "host__willa": {
+      "shared_class_names": 1827,
+      "top_namespaces": [
+        [
+          "Lcom/google/android",
+          97
+        ],
+        [
+          "Lcom/google/gson",
+          70
+        ],
+        [
+          "Landroidx/fragment/app",
+          53
+        ],
+        [
+          "Lcom/google/firebase",
+          47
+        ],
+        [
+          "Landroid/support/v4",
+          31
+        ],
+        [
+          "Landroidx/recyclerview/widget",
+          31
+        ],
+        [
+          "Lkotlin/jvm/internal",
+          28
+        ],
+        [
+          "Landroidx/core/app",
+          27
+        ],
+        [
+          "Lcom/bumptech/glide",
+          26
+        ],
+        [
+          "Lorg/chromium/support_lib_boundary",
+          25
+        ],
+        [
+          "Landroidx/emoji2/text",
+          20
+        ],
+        [
+          "Landroidx/appcompat/widget",
+          17
+        ],
+        [
+          "Landroidx/work/impl",
+          15
+        ],
+        [
+          "Landroidx/appcompat/view",
+          3
+        ],
+        [
+          "Lcom/android/billingclient",
+          2
+        ],
+        [
+          "Landroidx/core/graphics",
+          2
+        ],
+        [
+          "Landroidx/room/g;",
+          1
+        ],
+        [
+          "Lx2/a;",
+          1
+        ],
+        [
+          "LL0/a;",
+          1
+        ],
+        [
+          "Lw6/b;",
+          1
+        ]
+      ],
+      "native_path_collisions": [],
+      "provider_authority_collisions": []
+    },
+    "host__embedded_store": {
+      "shared_class_names": 13,
+      "top_namespaces": [
+        [
+          "Landroidx/graphics/path",
+          2
+        ],
+        [
+          "Landroid/hardware/biometrics",
+          1
+        ],
+        [
+          "Landroid/view/WindowInsetsAnimation$Callback;",
+          1
+        ],
+        [
+          "Lcom/scottyab/rootbeer",
+          1
+        ],
+        [
+          "Landroid/view/translation",
+          1
+        ],
+        [
+          "Landroid/window/OnBackInvokedCallback;",
+          1
+        ],
+        [
+          "Landroid/window/OnBackAnimationCallback;",
+          1
+        ],
+        [
+          "Landroid/app/AppComponentFactory;",
+          1
+        ],
+        [
+          "Landroid/graphics/ImageDecoder$OnPartialImageListener;",
+          1
+        ],
+        [
+          "Landroid/text/SegmentFinder;",
+          1
+        ],
+        [
+          "Landroid/view/ScrollCaptureCallback;",
+          1
+        ],
+        [
+          "Landroid/graphics/ImageDecoder$OnHeaderDecodedListener;",
+          1
+        ]
+      ],
+      "native_path_collisions": [
+        "lib/arm64-v8a/libtestChecker.so",
+        "lib/arm64-v8a/libtestmong.graphics.path.so",
+        "lib/armeabi-v7a/libtestChecker.so",
+        "lib/armeabi-v7a/libtestmong.graphics.path.so"
+      ],
+      "provider_authority_collisions": [
+        "testmungo.store.androidx-startup",
+        "testmungo.store.firebaseinitprovider",
+        "testmungo.store.kakao.ad.tracker.initialize",
+        "testmungo.store.mlkitinitprovider",
+        "testmungo.store.provider"
+      ]
+    },
+    "millie__willa": {
+      "shared_class_names": 1466,
+      "top_namespaces": [
+        [
+          "Lcom/google/android",
+          420
+        ],
+        [
+          "Lcom/facebook/appevents",
+          204
+        ],
+        [
+          "Lcom/facebook/internal",
+          169
+        ],
+        [
+          "Lcom/facebook/share",
+          164
+        ],
+        [
+          "Lcom/facebook/login",
+          76
+        ],
+        [
+          "Lcom/google/gson",
+          68
+        ],
+        [
+          "Lcom/facebook/bolts",
+          40
+        ],
+        [
+          "Landroid/support/v4",
+          20
+        ],
+        [
+          "Lcom/facebook/common",
+          18
+        ],
+        [
+          "Landroidx/appcompat/widget",
+          18
+        ],
+        [
+          "Lcom/google/firebase",
+          15
+        ],
+        [
+          "Lcom/facebook/core",
+          14
+        ],
+        [
+          "Landroidx/core/app",
+          5
+        ],
+        [
+          "Lcom/facebook/ppml",
+          5
+        ],
+        [
+          "Lkotlinx/coroutines/android",
+          5
+        ],
+        [
+          "Landroidx/media3/ui",
+          5
+        ],
+        [
+          "Landroidx/mediarouter/app",
+          4
+        ],
+        [
+          "Landroidx/recyclerview/widget",
+          4
+        ],
+        [
+          "Landroidx/media3/exoplayer",
+          4
+        ],
+        [
+          "Landroidx/viewpager2/adapter",
+          3
+        ]
+      ],
+      "native_path_collisions": [
+        "lib/arm64-v8a/libairbridgelib.so",
+        "lib/arm64-v8a/libdatastore_shared_counter.so",
+        "lib/arm64-v8a/libsentry-android.so",
+        "lib/arm64-v8a/libsentry.so"
+      ],
+      "provider_authority_collisions": []
+    },
+    "millie__embedded_store": {
+      "shared_class_names": 9,
+      "top_namespaces": [
+        [
+          "Landroidx/graphics/path",
+          2
+        ],
+        [
+          "Landroid/view/WindowInsetsAnimation$Callback;",
+          1
+        ],
+        [
+          "Landroid/view/translation",
+          1
+        ],
+        [
+          "Landroid/window/OnBackInvokedCallback;",
+          1
+        ],
+        [
+          "Landroid/window/OnBackAnimationCallback;",
+          1
+        ],
+        [
+          "Landroid/telephony/TelephonyCallback;",
+          1
+        ],
+        [
+          "Landroid/text/SegmentFinder;",
+          1
+        ],
+        [
+          "Landroid/view/ScrollCaptureCallback;",
+          1
+        ]
+      ],
+      "native_path_collisions": [],
+      "provider_authority_collisions": []
+    },
+    "willa__embedded_store": {
+      "shared_class_names": 6,
+      "top_namespaces": [
+        [
+          "Landroid/window/OnBackInvokedCallback;",
+          1
+        ],
+        [
+          "Landroid/window/OnBackAnimationCallback;",
+          1
+        ],
+        [
+          "Landroid/app/AppComponentFactory;",
+          1
+        ],
+        [
+          "Landroid/telephony/TelephonyCallback;",
+          1
+        ],
+        [
+          "Landroid/graphics/ImageDecoder$OnPartialImageListener;",
+          1
+        ],
+        [
+          "Landroid/graphics/ImageDecoder$OnHeaderDecodedListener;",
+          1
+        ]
+      ],
+      "native_path_collisions": [],
+      "provider_authority_collisions": []
+    }
+  }
+}
