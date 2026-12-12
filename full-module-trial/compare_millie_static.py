@@ -1,7 +1,7 @@
 """Static comparison only. Do not launch Android or publish APKs."""
 from pathlib import Path
 import hashlib, io, json, os, re, subprocess, zipfile
-from manifest_tools import parse
+from guest_manifest import parse
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
