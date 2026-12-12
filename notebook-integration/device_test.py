@@ -25,7 +25,7 @@ def nodes():
  except ET.ParseError:return []
 def click(text,tree=None):
  for n in nodes() if tree is None else tree:
-  if text in (n.get("text"),n.get("content-desc")):
+  if text.casefold() in tuple((n.get(k) or "").strip().casefold() for k in ("text","content-desc")):
    b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
    if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
     adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2));return True
