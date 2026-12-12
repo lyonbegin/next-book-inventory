@@ -13,14 +13,22 @@ def signentry(n):return bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|D
 def transform(name,data):
  if name in logos:return logos[name].encode()
  rel=name.removeprefix(prefix)
- if not name.startswith(prefix) or not rel.startswith(('comics_styles/','infographic_styles/','video_styles/','project_description_loader_animation','background_gradient')):return data
+ if not name.startswith(prefix):return data
+ # Identity of real sign-in and external providers must remain accurate.
+ if rel.startswith('assets/') or rel in ('google_drive_brand.svg','youtube_brand.svg'):return data
+ if rel.endswith('.svg') and '_badge_' in rel:
+  colors={'333537':'FFE36A','C4C7C5':'21112E','F0F4F9':'21112E','444746':'FFE36A'}
+  new=re.sub(r'#([0-9A-Fa-f]{6})',lambda m:'#'+colors.get(m.group(1).upper(),m.group(1)),data.decode())
+  import xml.etree.ElementTree as ET
+  ET.fromstring(new)
+  return new.encode()
  ext=Path(name).suffix.lower()
  if ext not in ('.png','.jpeg','.jpg','.gif'):return data
  with tempfile.TemporaryDirectory() as td:
   p=Path(td)/('input'+ext); q=Path(td)/('output'+ext); p.write_bytes(data)
   args=[magick,str(p)]
   if ext=='.gif':args+=['-coalesce']
-  args+=['-colorspace','gray','-contrast-stretch','5%x5%','+level-colors','#172554,#fbbf24','-colorspace','sRGB']
+  args+=['-channel','RGB','-negate','-sigmoidal-contrast','9x50%','+channel','-modulate','100,160,100','-channel','RGB','-posterize','8','+channel']
   if ext in ('.jpg','.jpeg'):args+=['-quality','90']
   if ext=='.gif':args+=['-layers','Optimize']
   subprocess.run(args+[str(q)],check=True,capture_output=True)
@@ -44,7 +52,7 @@ for p in (work/'original').glob('*.apk'):
    if new!=old:changes.append({'path':info.filename,'before':sha(old),'after':sha(new)})
    b.writestr(info,new)
  with zipfile.ZipFile(dest) as b:assert b.testzip() is None
-assert len(changes)==36,len(changes)
+assert len(changes)==44,len(changes)
 def compare(old,new):
  with zipfile.ZipFile(old) as a,zipfile.ZipFile(new) as b:
   keys={n for n in a.namelist() if not signentry(n)}
