@@ -24,7 +24,7 @@ def bounds_center(value):
     return ((points[0]+points[2])//2, (points[1]+points[3])//2)
 
 def exit_records(raw):
-    records=[]
+    records=[line.strip() for line in raw.splitlines() if re.search(r"\bam_(?:proc_died|kill|crash)\b",line) and PACKAGE in line]
     for block in re.split(r"ApplicationExitInfo #\d+:", raw)[1:]:
         stamp=re.search(r"(?m)^\s*timestamp=.*?pid=\d+.*$",block)
         reason=re.search(r"(?m)^\s*process=.*?reason=.*$",block)
@@ -54,6 +54,12 @@ def main():
         if check and proc.returncode:
             raise RuntimeError(proc.stderr.decode(errors="replace") or proc.stdout.decode(errors="replace"))
         return proc.stdout
+    def capture_exit_info():
+        sdk=int(adb("shell","getprop","ro.build.version.sdk").decode().strip())
+        if sdk>=30:
+            return adb("shell","dumpsys","activity","exit-info",PACKAGE,check=False).decode(errors="replace")
+        events=adb("logcat","-d","-b","events","-v","threadtime",check=False).decode(errors="replace")
+        return "\n".join(line for line in events.splitlines() if PACKAGE in line and re.search(r"\bam_(?:proc_died|kill|crash)\b",line))
     def tap(label):
         deadline = time.monotonic()+args.timeout
         while time.monotonic()<deadline:
@@ -223,6 +229,7 @@ def main():
         (args.out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
         (args.out/(name+".activity.txt")).write_bytes(adb("shell","dumpsys","activity","activities"))
     try:
+        results["api"] = adb("shell","getprop","ro.build.version.sdk").decode().strip()
         results["device"] = adb("shell","getprop","ro.product.model").decode().strip()
         results["abi"] = adb("shell","getprop","ro.product.cpu.abilist").decode().strip()
         results["standalone_packages_before"] = [p for p in adb("shell","pm","list","packages").decode().splitlines() if p in ("package:testmungo.store","package:kr.co.millie.millieshelf","package:kr.co.influential.youngkangapp")]
@@ -235,7 +242,7 @@ def main():
         results["installed_sha256"]=adb("shell","sha256sum",paths[0][8:]).decode().split()[0]
         if results["installed_sha256"]!=results["sha256"]:
             raise RuntimeError("Installed candidate differs from input APK")
-        before_exits=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+        before_exits=capture_exit_info()
         (args.out/"exit-info-before.txt").write_text(before_exits,encoding="utf-8")
         adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
         wait_route("")
@@ -255,7 +262,7 @@ def main():
                     tap("화면 전환")
                     tap("교보문고")
                     settle_main("교보문고")
-                baseline=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+                baseline=capture_exit_info()
                 before=adb("shell","pidof",PACKAGE,check=False).decode().strip()
                 row["pid_before"]=before
                 guest_process=PACKAGE+(":millie" if label=="밀리의 서재" else ":willa")
@@ -286,7 +293,7 @@ def main():
                         reached=True
                     time.sleep(1)
                 snapshot("guest-"+str(i))
-                after=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+                after=capture_exit_info()
                 (args.out/("guest-"+str(i)+"-exit-info.txt")).write_text(after,encoding="utf-8")
                 row["new_exit_records"]=sorted(exit_records(after)-exit_records(baseline))
                 row["pid_changed"]=dead
@@ -294,12 +301,16 @@ def main():
                 row["target_reached"]=reached
                 row["pass"]=bool(reached and not dead and not row["new_exit_records"] and foreground()==(PACKAGE,MAIN[label]))
                 row["final_activity"]=foreground()
+                if row["pass"]:
+                    row["subpage"]=exercise_subpage(label,ROUTES[label],i)
+                    row["pass"]=bool(row["subpage"].get("changed") and row["subpage"].get("returned"))
                 guestlog=adb("logcat","-d","-s","ReaderGuest:I","DUAL_INIT_TRIAL:I","AndroidRuntime:E",check=False).decode(errors="replace")
                 (args.out/("guest-"+str(i)+"-log.txt")).write_text(guestlog,encoding="utf-8")
                 print("GUEST_RUNTIME",label,"\n".join(line for line in guestlog.splitlines()
                     if any(k in line for k in ("ReaderGuest","FLOAT_","FATAL EXCEPTION","Caused by:","Process: com.kyobo.ebook")))[-10000:],flush=True)
             except Exception as exc:
                 row["error"]=str(exc)
+                row["pass"]=False
                 snapshot("guest-error-"+str(i))
         results["pass"]=(len(results["routes"])==2 and all(x["pass"] for x in results["routes"])
                          and not results["standalone_packages_before"])
@@ -313,7 +324,7 @@ def main():
         try:
             results["startup"]=startup_status()
             if "before_exits" in locals():
-                after=adb("shell","dumpsys","activity","exit-info",PACKAGE,check=False).decode(errors="replace")
+                after=capture_exit_info()
                 results["startup_exit_records"]=sorted(exit_records(after)-exit_records(before_exits))
             tagged=adb("logcat","-d","-s","ReaderGuest:I","FourStartup:I",check=False).decode(errors="replace")
             print("STARTUP_RUNTIME_LOG",tagged[-18000:],flush=True)
