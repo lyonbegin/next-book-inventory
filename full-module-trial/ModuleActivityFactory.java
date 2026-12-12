@@ -44,7 +44,15 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     @Override public ContentProvider instantiateProvider(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(GuestRuntime.active()){
             GuestRuntime.prepareResources();
-            return original(cl).instantiateProvider(cl,GuestRuntime.resolve(n));
+            String provider=GuestRuntime.resolve(n);
+            if("com.google.firebase.provider.FirebaseInitProvider".equals(provider)
+                &&Application.getProcessName().endsWith(":willa")){
+                // The default Firebase instance is process-local. Use only the
+                // SDK's documented initialization with its existing, matching
+                // resource configuration; never substitute a host project.
+                GuestRuntime.initializeWillaFirebase(cl);
+            }
+            return original(cl).instantiateProvider(cl,provider);
         }
         return StoreComponentRegistry.provider(n)?super.instantiateProvider(StartupTrialBridge.requireStoreProviderLoader(),n):original(cl).instantiateProvider(cl,n);
     }
