@@ -1,0 +1,57 @@
+{
+  "native_collision_details": [
+    {
+      "left": "host",
+      "right": "millie",
+      "path": "lib/arm64-v8a/libandroidx.graphics.path.so",
+      "left_sha256": "41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6",
+      "right_sha256": "41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6",
+      "identical": true
+    },
+    {
+      "left": "host",
+      "right": "millie",
+      "path": "lib/arm64-v8a/libc++_shared.so",
+      "left_sha256": "ab4e6c71b96b851de45a8a9bd86369e7dbc2130a44b3b4520564be94847910f2",
+      "right_sha256": "cf65eb7efa31da1bba59962e028e94b4bd9795a44a44839f6695b667647e02bd",
+      "identical": false
+    },
+    {
+      "left": "millie",
+      "right": "willa",
+      "path": "lib/arm64-v8a/libairbridgelib.so",
+      "left_sha256": "6d431a47b9b27493af2c63e85febd2e31b6b3d9c3824152f8b11ce96dbb62278",
+      "right_sha256": "b8239cec035dfd35d1974be220ea8968bde45a081de19e5b549b30eb932ae60c",
+      "identical": false
+    },
+    {
+      "left": "millie",
+      "right": "willa",
+      "path": "lib/arm64-v8a/libdatastore_shared_counter.so",
+      "left_sha256": "d3e48717c9aa147e0ab21063ba0e8e0211cabf8bf40b222640829519edbf58e1",
+      "right_sha256": "d3e48717c9aa147e0ab21063ba0e8e0211cabf8bf40b222640829519edbf58e1",
+      "identical": true
+    },
+    {
+      "left": "millie",
+      "right": "willa",
+      "path": "lib/arm64-v8a/libsentry-android.so",
+      "left_sha256": "03b041cefda2a3712d25cbadf804f1bddea080f5f17c380355f4f995645e8a4c",
+      "right_sha256": "bfd08bbea47d9c664d746c46d4af7b26ff1d0c222c5f7bbd18b06dbdebfb8e00",
+      "identical": false
+    },
+    {
+      "left": "millie",
+      "right": "willa",
+      "path": "lib/arm64-v8a/libsentry.so",
+      "left_sha256": "275dfb72310b2be0fa2302237cc29571ffec179f82339507a841897364235af1",
+      "right_sha256": "7626e4885ccad9e33eb54d55edfffd4b7f3e60993f2410042b16f2b5e720722a",
+      "identical": false
+    }
+  ],
+  "different_native_payloads": 4,
+  "millie_nonstandard_class_assets": 18,
+  "millie_nonstandard_asset_headers": 18,
+  "millie_launcher_in_standard_dex": false,
+  "runtime_status": "requires supported developer build or documented module entrypoint; not verified"
+}
