@@ -2,7 +2,7 @@ name: Independent Millie and Willa Android 10 native ARM64 startup
 on:
   push:
     branches: [fix/four-reader-startup-gate-20261212]
-    paths: ['.github/workflows/reader-android10-redroid.yml']
+    paths: ['.github/workflows/reader-android10-redroid.yml', 'full-module-trial/device_original_ui_follow.py']
 permissions:
   contents: read
 jobs:
