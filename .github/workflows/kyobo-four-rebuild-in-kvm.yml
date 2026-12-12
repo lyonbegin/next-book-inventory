@@ -1,4 +1,4 @@
-name: Verify four reader application startup gate on KVM
+name: Android 10 compatibility build and Android 11 KVM startup test
 on:
   push:
     branches: [fix/four-reader-startup-gate-20261212]
@@ -77,22 +77,22 @@ jobs:
           if missing:raise SystemExit('Original split hashes did not match: '+str(sorted(missing)))
           print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
           PY
-      - name: Compile entire four-module APK on same runner
+      - name: Compile integration bridge against Android 10 SDK and package ARM64 APK
         run: |
           set -euo pipefail
-          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          sdk="$ANDROID_HOME/platforms/android-29/android.jar"
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -f "$sdk" || sdkmanager 'platforms;android-29'
           test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
           javac -version
-          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$bt" --sdk "$sdk" --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
+          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$bt" --sdk "$sdk" --min-api 29 --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
           "$bt/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
       - name: Install freshly compiled APK and verify four startup gate
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 36
+          api-level: 30
           target: google_apis
           arch: x86_64
           profile: pixel_6
