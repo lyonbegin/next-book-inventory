@@ -1,6 +1,7 @@
 """Build a local signed ARM64 trial. Requires aapt2, D8, ECJ, java, keytool and apksigner."""
 import argparse,os,sys,subprocess,zipfile,hashlib,shutil,json,re,copy
 from pathlib import Path
+from reader_adapters import compile_adapters, verify_base
 from guest_manifest import merge
 from verify_apk import verify
 from pool_check import pool,ROOT
@@ -35,6 +36,8 @@ with zipfile.ZipFile(w/'bridge.jar','w') as jar:
     for path in (w/'classes').rglob('*.class'):jar.write(path,path.relative_to(w/'classes'))
 run(bt/'d8','--lib',a.sdk,'--min-api','24','--output',w/'dex',w/'bridge.jar')
 assert len(list((w/'dex').glob('*.dex')))==1
+adapters=compile_adapters(a.sdk,bt,w/'bridge.jar')
+for key,data in adapters.items():(w/Path(key).name).write_bytes(data)
 if a.bridge_only:sys.exit(0)
 modules={'millie':[],'willa':[('base.apk',a.willa)]}
 with zipfile.ZipFile(a.millie) as z:
@@ -47,6 +50,9 @@ with zipfile.ZipFile(a.millie) as z:
             else:modules['millie'].append((dst.name,dst))
 sig=re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
 with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as out:
+    for key,data in adapters.items():out.writestr(key,data)
+    for owner,parts in modules.items():
+        with dict(parts)['base.apk'].open('rb') as stream:verify_base(owner,stream)
     for e in host.infolist():
         n=e.filename
         if sig.match(n):continue

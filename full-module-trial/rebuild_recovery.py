@@ -1,6 +1,7 @@
 """Rebuild only the bridge and manifest of the original signed four-reader trial."""
 import hashlib,os,re,shutil,subprocess,sys,tempfile,zipfile,copy
 from pathlib import Path
+from reader_adapters import compile_adapters, verify_base
 from guest_manifest import parse,separate_reader_tasks
 root=Path(__file__).resolve().parents[1]
 apk,out,android,bt,keystore=map(lambda p:Path(p).resolve(),sys.argv[1:])
@@ -28,6 +29,9 @@ with tempfile.TemporaryDirectory() as tmp,zipfile.ZipFile(apk) as src:
     run('jar','cf',w/'bridge.jar','-C',w/'classes','.')
     run(bt/'d8','--lib',android,'--min-api','24','--output',w/'dex',w/'bridge.jar')
     assert len(list((w/'dex').glob('*.dex')))==1
+    for owner in ('millie','willa'):
+        with src.open('assets/modules/'+owner+'/base.apk') as stream:verify_base(owner,stream)
+    adapters=compile_adapters(android,bt,w/'bridge.jar')
     raw=src.read('AndroidManifest.xml')
     new=separate_reader_tasks(raw)
     assert separate_reader_tasks(new)==new
@@ -44,6 +48,7 @@ with tempfile.TemporaryDirectory() as tmp,zipfile.ZipFile(apk) as src:
     assert all(counts.values())
     edits={'AndroidManifest.xml':new,'classes7.dex':(w/'dex/classes.dex').read_bytes()}
     with zipfile.ZipFile(w/'unsigned.apk','w') as dst:
+        for key,data in adapters.items():dst.writestr(key,data)
         for entry in src.infolist():
             n=entry.filename
             if sig.match(n):continue
@@ -59,6 +64,7 @@ with tempfile.TemporaryDirectory() as tmp,zipfile.ZipFile(apk) as src:
     run(bt/'zipalign','-c','-P','16','4',w/'signed.apk')
     with zipfile.ZipFile(w/'signed.apk') as final:
         assert len(final.namelist())==len(set(final.namelist()))
+        for key,data in adapters.items():assert final.read(key)==data
         for n in src.namelist():
             if sig.match(n):continue
             if n in edits:assert final.read(n)==edits[n]

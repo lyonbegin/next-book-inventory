@@ -43,7 +43,7 @@ public final class ModuleActivityFactory extends AppComponentFactory {
         if(GuestRuntime.active()){
             android.util.Log.i("ReaderGuest","provider begin "+n);
             GuestRuntime.prepareResources();
-            return original(cl).instantiateProvider(cl,GuestRuntime.resolve(n));
+            return original(cl).instantiateProvider(cl,GuestRuntime.providerName(n));
         }
         return StoreComponentRegistry.provider(n)?super.instantiateProvider(StartupTrialBridge.requireStoreProviderLoader(),n):original(cl).instantiateProvider(cl,n);
     }

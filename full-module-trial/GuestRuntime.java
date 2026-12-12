@@ -35,7 +35,7 @@ public final class GuestRuntime {
         }
         return n;
     }
-    static String applicationName(){return "millie".equals(owner)?"android.support.v4.soft.ApplicationMain":"kr.co.influential.youngkangapp.WelaaaApplication";}
+    static String applicationName(){return "millie".equals(owner)?"kr.reader.adapter.MillieApplication":"kr.co.influential.youngkangapp.WelaaaApplication";}
     static String resolve(String n){
         String prefix="kr.reader.unified.alias."+owner+".";
         return n.startsWith(prefix)?n.substring(prefix.length()):n;
@@ -100,6 +100,19 @@ public final class GuestRuntime {
                 }
             }
             if(paths.isEmpty()||libs.isEmpty())throw new IOException("Missing module code or libraries");
+            // The adapter shares the guest class loader. Never load a guest superclass
+            // through the host loader. Use the content hash for safe in-place upgrades.
+            ZipEntry entry=host.getEntry("assets/reader-bootstrap/"+owner+".dex");
+            if(entry==null||entry.getSize()<=0||entry.getSize()>1048576)
+                throw new IOException("Missing or invalid reader adapter");
+            MessageDigest md=MessageDigest.getInstance("SHA-256");
+            try(InputStream stream=host.getInputStream(entry)){
+                byte[] bytes=new byte[8192];
+                int n;while((n=stream.read(bytes))!=-1)md.update(bytes,0,n);
+            }
+            String hash=String.format(Locale.ROOT,"%064x",new java.math.BigInteger(1,md.digest()));
+            File dir=new File(info.dataDir,"no_backup/reader/"+owner+"/"+hash);
+            paths.add(stage(host,entry,dir,"bootstrap.dex",hash).getAbsolutePath());
             loader=new PathClassLoader(String.join(":",paths),String.join(":",libs),Object.class.getClassLoader()){
                 protected Class<?> loadClass(String n,boolean resolve)throws ClassNotFoundException{
                     if(n.startsWith("kr.reader.unified."))return GuestRuntime.class.getClassLoader().loadClass(n);
@@ -109,6 +122,23 @@ public final class GuestRuntime {
             Log.i("ReaderGuest",owner+" staged "+apks.size()+" tables");
             return loader;
         }catch(Exception e){throw new IllegalStateException("Cannot stage "+owner,e);}
+    }
+    public static void beforeMillieAttach(Context base){
+        if(!"millie".equals(owner))throw new IllegalStateException("Wrong reader process");
+        Overlay.apply(base.getResources());
+        // Read an ordinary stylesheet through the actual base Context, before
+        // the original application begins its own initialization.
+        try(InputStream in=base.getAssets().open("blitz.css")){
+            Log.i("ReaderGuest","MILLIE_BASE_ASSETS readable="+(in.read()!=-1));
+        }catch(IOException ex){
+            Log.e("ReaderGuest","MILLIE_BASE_ASSETS unreadable",ex);
+        }
+    }
+    static String providerName(String n){
+        if("willa".equals(owner) &&
+           "kr.reader.unified.alias.willa.androidx.startup.InitializationProvider".equals(n))
+            return "kr.reader.adapter.WillaStartupProvider";
+        return resolve(n);
     }
     static void prepareResources(){if(app!=null)Overlay.apply(app.getResources());}
     private static final class Overlay {

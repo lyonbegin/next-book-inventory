@@ -140,6 +140,8 @@ def package_part(z,owner,name,key,out,sources,stats):
     return filehash(file)
 
 def build():
+    adapters={'assets/reader-bootstrap/'+name+'.dex':(work/(name+'.dex')).read_bytes()
+              for name in ('millie','willa')}
     lite_media.run(a.source,cache/'media')
     stats={o:collections.Counter() for o in ('millie','willa')}
     aliases={};sources={};modified={}
@@ -161,8 +163,10 @@ def build():
             sources[h]=n
             if n.lower().endswith(lite_media.image_ext):
                 modified[n]=(cache/'media'/h).read_bytes()
+        for path,data in adapters.items():out.writestr(path,data)
         for e in z.infolist():
             n=e.filename
+            if n in adapters:continue
             if n in aliases or sig.match(n) or n.startswith(('assets/modules/willa/','assets/modules/millie/')):continue
             if n=='AndroidManifest.xml':b=manifest26(z.read(e))
             elif n=='classes7.dex':b=(work/'dex/classes.dex').read_bytes()
@@ -189,7 +193,9 @@ def build():
     audit=verify(a.output,bt)
     with zipfile.ZipFile(a.source) as old, zipfile.ZipFile(a.output) as z:
         assert z.testzip() is None
+        for path,data in adapters.items():assert z.read(path)==data
         for n in old.namelist():
+            if n in adapters:continue
             if n.startswith(('assets/modules/millie/','assets/modules/willa/')) or n in aliases or n in modified or sig.match(n):continue
             if n in ('AndroidManifest.xml','classes7.dex','resources.arsc'):continue
             assert old.read(n)==z.read(n),n
