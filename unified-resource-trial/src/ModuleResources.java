@@ -27,7 +27,7 @@ public final class ModuleResources implements AutoCloseable {
         if("string".equals(probeType))resources.getString(id);
         if(themeId!=0&&!"style".equals(resources.getResourceTypeName(themeId)))throw new IllegalStateException("Theme is not style");
         if(iconId!=0){String type=resources.getResourceTypeName(iconId);if(!"drawable".equals(type)&&!"mipmap".equals(type))throw new IllegalStateException("Icon type mismatch");}
-        Log.i("EBOOK_HOST_TRIAL","UNIFIED_RESOURCE_POOL_PASS owner="+module.owner+" id="+Integer.toHexString(id));
+        Log.i("EBOOK_HOST_TRIAL","UNIFIED_RESOURCE_POOL_PASS id="+Integer.toHexString(id)+" owner="+module.owner);
     }
     public ApplicationInfo resourceMetadata(ApplicationInfo hostInfo) {
         ApplicationInfo result=new ApplicationInfo(hostInfo);
