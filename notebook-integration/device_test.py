@@ -16,8 +16,10 @@ def snap(label):
  if pic.startswith(b"\x89PNG"):stem.with_suffix(".png").write_bytes(pic)
  return next((line for line in a.splitlines() if "mResumedActivity" in line or "topResumedActivity=" in line),"")
 def nodes():
- adb("shell","uiautomator","dump","/sdcard/probe.xml",timeout=15,check=False)
- xml=adb("shell","cat","/sdcard/probe.xml",check=False)
+ adb("shell","rm","-f","/data/local/tmp/probe.xml",check=False)
+ result=adb("shell","uiautomator","dump","--compressed","/data/local/tmp/probe.xml",timeout=15,check=False)
+ xml=adb("shell","cat","/data/local/tmp/probe.xml",check=False)
+ if not xml:print("UI_DUMP_EMPTY",result.decode(errors="replace"),flush=True)
  (e/f"{seq:02}-ui.xml").write_bytes(xml)
  try:return list(ET.fromstring(xml).iter("node"))
  except ET.ParseError:return []
@@ -40,8 +42,8 @@ def wait(target,label,seconds=150):
   for name in ["Allow","허용","앱 사용 중에만 허용","While using the app","확인","OK","계속하기","건너뛰기","다음","시작하기","앱 시작하기","동의하고 시작하기","권한 허용","동의","계속","동의 및 계속","확인 및 시작하기"]:
    if click(name,tree):acted=True;break
   if not acted and "PermissionActivity" in a:
-   size=adb("shell","wm","size").decode(); dims=re.findall(r"(\\d+)x(\\d+)",size)
-   w,h=map(int,dims[-1]);adb("shell","input","swipe",str(w//2),str(int(h*.83)),str(w//2),str(int(h*.30)),"450")
+   size=adb("shell","wm","size").decode(); dims=re.findall(r"([0-9]+)x([0-9]+)",size)
+   w,h=map(int,dims[-1]) if dims else (720,1280);adb("shell","input","swipe",str(w//2),str(int(h*.83)),str(w//2),str(int(h*.30)),"450")
   time.sleep(2)
  raise RuntimeError("foreground missing "+target)
 def choose(name):
