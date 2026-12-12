@@ -1,0 +1,86 @@
+name: KVM device test of exact user-provided four-module APK
+on:
+  push:
+    branches: [feat/millie-welaaa-full-modules-20261212]
+    paths: ['.github/workflows/kyobo-four-exact-user-test.yml']
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create one-run private receiver
+        run: |
+          set -euo pipefail
+          umask 077
+          TRANSFER_DIR="$RUNNER_TEMP/kyobo-exact-transfer"
+          echo "TRANSFER_DIR=$TRANSFER_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$TRANSFER_DIR" input evidence
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$TRANSFER_DIR/private.pem" 2>/dev/null
+          openssl pkey -in "$TRANSFER_DIR/private.pem" -pubout -out "$TRANSFER_DIR/public.pem"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/full-module-trial/exact-key-$GITHUB_RUN_ID.pem" -f message="Temporary public key for exact APK KVM test $GITHUB_RUN_ID" -f branch="$GITHUB_REF_NAME" -f content="$(base64 -w0 "$TRANSFER_DIR/public.pem")" --silent
+          echo EXACT_APK_RECEIVER_READY
+      - name: Receive authorized file using private transfer object
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/full-module-trial/exact-envelope-$GITHUB_RUN_ID.json?ref=$GITHUB_REF_NAME" --jq .content > "$TRANSFER_DIR/envelope.b64" 2>/dev/null; then
+              base64 -d "$TRANSFER_DIR/envelope.b64" > "$TRANSFER_DIR/envelope.json"
+              break
+            fi
+            sleep 10
+          done
+          test -s "$TRANSFER_DIR/envelope.json"
+          python -m pip install -q cryptography
+          python - <<'PY'
+          import base64,hashlib,json,os,subprocess,sys
+          from pathlib import Path
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=Path(os.environ['TRANSFER_DIR'])
+          envelope=json.loads((root/'envelope.json').read_text())
+          dec=base64.b64decode
+          private=serialization.load_pem_private_key((root/'private.pem').read_bytes(),None)
+          key=private.decrypt(dec(envelope['key']),padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+          payload=json.loads(AESGCM(key).decrypt(dec(envelope['nonce']),dec(envelope['data']),None))
+          for name in ('library_file_transfer.py','library_hosted_apps.py'):
+              (root/name).write_bytes(dec(payload['helpers'][name]))
+          apk=Path('input/Kyobo_Four_Trial_ARM64(2).apk').resolve()
+          result=subprocess.run([sys.executable,str(root/'library_file_transfer.py'),'materialize',str(apk)],input=json.dumps(payload['transfer']),text=True,capture_output=True)
+          if result.returncode:
+              raise SystemExit('Authorized materialization failed: exit '+str(result.returncode))
+          assert apk.stat().st_size==503515312
+          with apk.open('rb') as f:
+              assert hashlib.file_digest(f,'sha256').hexdigest()=='b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17'
+          print('EXACT_USER_APK_RECEIVED_SHA256_VERIFIED')
+          (root/'private.pem').unlink()
+          PY
+      - name: Enable validated KVM environment
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install exact four-module APK and exercise routes
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 480
+          script: python -u full-module-trial/device_roundtrip_strict.py --apk "input/Kyobo_Four_Trial_ARM64(2).apk" --expected-sha256 b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17 --install-timeout 600 --out evidence
+      - name: Report result and clean temporary APK
+        if: always()
+        run: |
+          if test -f evidence/result.json; then jq '{sha256,installed_sha256,install,pass,routes,error,new_exit_records}' evidence/result.json; fi
+          rm -rf "$TRANSFER_DIR" input
