@@ -17,13 +17,12 @@ final class FourStartupGate {
     private static final String TAG="FourStartup";
     private static final long TIMEOUT_MS=45000;
     private static final Handler main=new Handler(Looper.getMainLooper());
-    private static final String[] owners={"millie","willa"};
+    private static final String[] owners={"willa"};
     private static final String[] services={
-        "kr.reader.unified.GuestStartupService$Millie",
         "kr.reader.unified.GuestStartupService$Willa"
     };
-    private static final String[] state={"PENDING","PENDING"};
-    private static final Connection[] connections=new Connection[2];
+    private static final String[] state={"PENDING"};
+    private static final Connection[] connections=new Connection[owners.length];
     private static Context host;
     private static boolean started;
     private static WeakReference<Activity> foreground=new WeakReference<>(null);
@@ -38,13 +37,14 @@ final class FourStartupGate {
         main.post(()->start(0));
     }
     static boolean allowMenu(Activity activity){
+        if(GuestRuntime.frameworkApplication())return GuestRuntime.current(GuestRuntime.MILLIE)&&activity.getApplication()!=null;
         if(GuestRuntime.active())return GuestStartupService.readyHere();
         foreground=new WeakReference<>(activity);
-        return allReady();
+        return menuReady();
     }
-    private static boolean allReady(){
+    private static boolean menuReady(){
         if(!started)return false;
-        for(int i=0;i<2;i++){
+        for(int i=0;i<owners.length;i++){
             Connection c=connections[i];
             if(!"READY".equals(state[i])||c==null||c.binder==null||!c.binder.isBinderAlive())return false;
         }
@@ -52,8 +52,8 @@ final class FourStartupGate {
     }
     private static void start(int index){
         if(index>=owners.length){
-            Log.i(TAG,"STARTUP_VERDICT store=READY ebook=READY millie="+state[0]+" willa="+state[1]);
-            if(allReady())Log.i(TAG,"ALL_FOUR_READY");
+            Log.i(TAG,"STARTUP_VERDICT store=READY ebook=READY millie=ON_DEMAND willa="+state[0]);
+            if(menuReady())Log.i(TAG,"HOST_MENU_READY");
             else Log.e(TAG,"MENU_BLOCKED_INITIALIZATION_INCOMPLETE");
             refresh();
             return;
@@ -76,7 +76,7 @@ final class FourStartupGate {
         if(a==null||a.isFinishing()||a.isDestroyed())return;
         a.getWindow().getDecorView().post(()->{
             if(a.isFinishing()||a.isDestroyed())return;
-            if(allReady())FloatingSwitchMenu.attach(a);
+            if(menuReady())FloatingSwitchMenu.attach(a);
             else FloatingSwitchMenu.detach(a);
         });
     }

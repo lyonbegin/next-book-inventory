@@ -32,7 +32,7 @@ public final class ModuleActivityFactory extends AppComponentFactory {
             try {
                 Application millie=original(cl).instantiateApplication(cl,target);
                 GuestTrace.end(call,"CoreComponentFactory.instantiateApplication",millie);
-                GuestRuntime.bind(millie);
+                GuestRuntime.registerFrameworkApplication(millie);
                 Log.i("ReaderGuest","MILLIE_ANDROID_HANDOFF class="+millie.getClass().getName());
                 // Android's Instrumentation owns attach and onCreate from here.
                 return millie;
@@ -46,12 +46,12 @@ public final class ModuleActivityFactory extends AppComponentFactory {
             "kr.reader.unified.GuestBootstrapApplication");
     }
     @Override public Activity instantiateActivity(ClassLoader cl,String n,Intent i)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
+        if(GuestRuntime.frameworkApplication())GuestRuntime.attachFrameworkCallbacks();
         if(GuestRuntime.active())return original(cl).instantiateActivity(cl,GuestRuntime.resolve(n),i);
         return StoreActivityRegistry.contains(n)?super.instantiateActivity(StartupTrialBridge.requireStoreActivityLoader(),n,i):original(cl).instantiateActivity(cl,n,i);
     }
     @Override public Service instantiateService(ClassLoader cl,String n,Intent i)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
-        if("kr.reader.unified.GuestStartupService$Millie".equals(n)||
-           "kr.reader.unified.GuestStartupService$Willa".equals(n))
+        if("kr.reader.unified.GuestStartupService$Willa".equals(n))
             return super.instantiateService(ModuleActivityFactory.class.getClassLoader(),n,i);
         if(GuestRuntime.active())return original(cl).instantiateService(cl,GuestRuntime.resolve(n),i);
         return StoreComponentRegistry.service(n)?super.instantiateService(StartupTrialBridge.requireStoreActivityLoader(),n,i):original(cl).instantiateService(cl,n,i);

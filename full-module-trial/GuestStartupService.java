@@ -19,12 +19,6 @@ public abstract class GuestStartupService extends Service {
             return null;
         }
         // This callback is invoked by Android only after Application.onCreate returns.
-        if("millie".equals(owner())){
-            if(!GuestRuntime.applicationName().equals(getApplication().getClass().getName()))
-                throw new IllegalStateException("Unexpected application for Millie");
-            Log.i("ReaderGuest","MILLIE_ANDROID_READY "+getApplication().getClass().getName()
-                +" base="+getApplication().getBaseContext().getClass().getName());
-        }
         Binder binder=new Binder();
         binder.attachInterface(null,descriptor(owner()));
         readyHere=true;
@@ -34,9 +28,6 @@ public abstract class GuestStartupService extends Service {
     @Override public void onDestroy(){
         readyHere=false;
         super.onDestroy();
-    }
-    public static final class Millie extends GuestStartupService {
-        @Override String owner(){return "millie";}
     }
     public static final class Willa extends GuestStartupService {
         @Override String owner(){return "willa";}

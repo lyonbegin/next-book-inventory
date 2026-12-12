@@ -61,14 +61,15 @@ final class FloatingSwitchMenu {
         Log.i(TAG,"FLOAT_MENU_CLICK "+cls);
         // Real explicit Android launch request; do not replace this with a mock Activity.
         try {
-            // The gate starts the guest Application before exposing these buttons.
-            // The menu now selects the main route, not a process-starting intro route.
-            // Any required permission/login UI remains the application's responsibility.
-            String target=GuestRuntime.MILLIE.equals(cls)?GuestRuntime.MAIN_M:
+            // Millie receives its original foreground launcher request, never a service cold start.
+            String target=GuestRuntime.MILLIE.equals(cls)?GuestRuntime.destination(a,cls):
                           GuestRuntime.WILLA.equals(cls)?GuestRuntime.MAIN_W:cls;
             if(target.equals(a.getClass().getName()))return;
             Intent i=new Intent().setClassName(a.getPackageName(),target);
-            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if(GuestRuntime.MILLIE.equals(target)){
+                i=Intent.makeMainActivity(i.getComponent());
+                Log.i(TAG,"MILLIE_FOREGROUND_INTRO "+i.getComponent().flattenToShortString());
+            }else i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
             Log.i(TAG,"FLOAT_MAIN_ROUTE "+target);
             Log.i(TAG,"FLOAT_START_ACTIVITY_BEGIN "+i.getComponent().flattenToShortString());
             a.startActivity(i);

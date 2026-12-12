@@ -75,9 +75,10 @@ public final class GuestRuntime {
     }
     static synchronized ClassLoader open(ApplicationInfo info){
         String name=Application.getProcessName();
-        if(!(info.packageName+":millie").equals(name)&&!(info.packageName+":willa").equals(name))return null;
+        boolean phoenix=(info.packageName+":phoenix").equals(name);
+        if(!phoenix&&!(info.packageName+":millie").equals(name)&&!(info.packageName+":willa").equals(name))return null;
         if(loader!=null)return loader;
-        owner=name.substring(name.lastIndexOf(':')+1);
+        owner=phoenix?"millie":name.substring(name.lastIndexOf(':')+1);
         apks.clear();
         String root="assets/modules/"+owner+"/";
         try(ZipFile host=new ZipFile(info.sourceDir);
@@ -142,6 +143,7 @@ public final class GuestRuntime {
     static void prepareResources(){
         if(frameworkApplication()){
             if(app==null||app.getBaseContext()==null)throw new IllegalStateException("Missing Android application context");
+            attachFrameworkCallbacks();
             Log.i("ReaderGuest","MILLIE_ANDROID_ATTACHED base="+app.getBaseContext().getClass().getName());
             return;
         }
@@ -167,9 +169,20 @@ public final class GuestRuntime {
         }
         Log.i("ReaderGuest","GUEST_ACTIVITY_RESOURCE_CONTEXT_VERIFIED "+owner);
     }
+    static void registerFrameworkApplication(Application application){
+        app=application;
+    }
+    static synchronized void attachFrameworkCallbacks(){
+        if(!frameworkApplication()||callbacksInstalled||app==null||app.getBaseContext()==null)return;
+        Log.i("ReaderGuest","MILLIE_FRAMEWORK_CONTEXT "+app.getBaseContext().getClass().getName());
+        bind(app);
+    }
+    private static boolean callbacksInstalled;
     static void bind(Application a){
+        if(callbacksInstalled)return;
+        callbacksInstalled=true;
         app=a;
-        WebViewDir.set(owner);
+        WebViewDir.set(Application.getProcessName().endsWith(":phoenix")?"millie_phoenix":owner);
         a.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
             public void onActivityPreCreated(Activity a,Bundle b){checkActivityContext(a);}
             public void onActivityCreated(Activity a,Bundle b){}

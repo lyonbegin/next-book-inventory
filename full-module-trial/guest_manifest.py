@@ -51,7 +51,10 @@ def merge(host,parts):
                     name='kr.reader.unified.alias.'+owner+'.'+name
                     stats['aliases']+=1
                 known.add(name)
-                changes={'name':name,'exported':(18,0),'process':':'+owner}
+                process=':'+owner
+                if owner=='millie' and a.get('process')==':phoenix':
+                    process=':phoenix'
+                changes={'name':name,'exported':(18,0),'process':process}
                 if tag=='provider':
                     changes['authorities']='com.kyobo.ebook.common.b2c.'+owner+'.'+str(start)
                 if tag=='activity' and 'theme' not in a:changes['theme']=theme
@@ -86,7 +89,7 @@ def merge(host,parts):
                 added.append(bytes(y))
         report[owner]=stats
     # Integration-owned private services report real Android startup completion.
-    for owner,leaf in [('millie','Millie'),('willa','Willa')]:
+    for owner,leaf in [('willa','Willa')]:
         name='kr.reader.unified.GuestStartupService$'+leaf
         tag=intern('service')
         rows=[attr('name',name),attr('process',':'+owner),attr('exported',(18,0))]
@@ -107,8 +110,14 @@ def merge(host,parts):
     result=struct.pack('<HHI',3,8,len(b)+8)+b
     nodes=parse(result)[-1]
     assert sum(t==258 and k=='category' and a.get('name')=='android.intent.category.LAUNCHER' for _,t,k,a in nodes)==1
-    for owner,leaf in [('millie','Millie'),('willa','Willa')]:
+    for owner,leaf in [('willa','Willa')]:
         name='kr.reader.unified.GuestStartupService$'+leaf
         match=[a for _,_,k,a in direct(nodes) if k=='service' and a.get('name')==name]
         assert len(match)==1 and match[0].get('process')==':'+owner, name
+    declared=[a for _,_,k,a in direct(nodes) if k in components]
+    phoenix=sorted(a['name'] for a in declared if a.get('process')==':phoenix')
+    assert phoenix==['com.jakewharton.processphoenix.PhoenixActivity','com.jakewharton.processphoenix.PhoenixService'],phoenix
+    assert not any(a.get('name')=='kr.reader.unified.GuestStartupService$Millie' for a in declared)
+    assert sum(a.get('process')==':millie' for a in declared)==132
+    print('MILLIE_MANIFEST_VERIFIED foreground=IntroActivity primary=132 phoenix=',phoenix,flush=True)
     return result,report
