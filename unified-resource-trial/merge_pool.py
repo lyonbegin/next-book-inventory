@@ -136,13 +136,108 @@ def xml_remap(b,m):
    if x[q+3] in (1,2,7,8):ref(q+4)
   p+=n
  return bytes(x)
-def plan(host,store,outdir,prefix='ks_store_',probe_name='callgate_usim_not_exist'):
+def combine_split_tables(parts):
+ """Join same-package resource tables before assigning new IDs.
+ Parts: (Table, source-specific resource-path mapping), base first.
+ Preserve IDs/configurations; remap only local string/key pool indexes.
+ No APK or executable code is produced by this function.
+ """
+ base,base_paths=parts[0]
+ # Base path map can be empty; preserve base indexes and raw encodings.
+ if base_paths:
+  raise ValueError('Base path map must be empty')
+ key_index={n:i for i,n in enumerate(base.keys.names)}
+ for src,path_map in parts[1:]:
+  if src.package!=base.package:raise ValueError(('split package mismatch',src.package,base.package))
+  for t,sflags in src.spec.items():
+   name=src.types.names[t-1]
+   if t in base.spec:
+    if base.types.names[t-1]!=name:raise ValueError(('type mismatch',t,name))
+   else:
+    while len(base.types.names)<t:base.types.add('?'+str(len(base.types.names)+1))
+    old=base.types.names[t-1]
+    if old!=name:
+     if not old.startswith('?'):raise ValueError(('type slot mismatch',t,old,name))
+     base.types.names[t-1]=name;base.types.raw[t-1]=encode(name,base.types.utf8)
+   flags=base.spec.setdefault(t,[])
+   flags.extend([0]*max(0,len(sflags)-len(flags)))
+   for i,f in enumerate(sflags):flags[i]|=f
+  key_map={}
+  for i,n in enumerate(src.keys.names):
+   if n not in key_index:
+    key_index[n]=len(base.keys.names);base.keys.add(n)
+   key_map[i]=key_index[n]
+  gb=len(base.global_pool.names)
+  if src.global_pool.styles:
+   styles=bytearray(src.global_pool.styles);patched=set()
+   for off in src.global_pool.style_offsets:
+    if off==0xffffffff:continue
+    q=off
+    while True:
+     if q+4>len(styles):raise ValueError('truncated style span')
+     name=U32(styles,q)
+     if name==0xffffffff:break
+     if q+12>len(styles):raise ValueError('truncated style span')
+     if q not in patched:
+      if name>=len(src.global_pool.names):raise ValueError('invalid style name')
+      W(styles,q,name+gb);patched.add(q)
+     q+=12
+   offset=len(base.global_pool.styles)
+   base.global_pool.style_offsets.extend([0xffffffff]*(gb-len(base.global_pool.style_offsets)))
+   base.global_pool.style_offsets.extend(o+offset if o!=0xffffffff else o for o in src.global_pool.style_offsets)
+   base.global_pool.styles+=bytes(styles)
+  for n,raw in zip(src.global_pool.names,src.global_pool.raw):
+   base.global_pool.add(path_map.get(n,n),raw if n not in path_map and src.global_pool.utf8==base.global_pool.utf8 else None)
+  for rid,name in src.entries.items():
+   old=base.entries.setdefault(rid,name)
+   if old!=name:raise ValueError(('split ID conflict',hex(rid),old,name))
+  for (t,conf),(h,vals) in src.config.items():
+   dst=base.config.setdefault((t,conf),(h,{}))[1]
+   for i,raw in vals.items():
+    v=bytearray(raw);W(v,4,key_map[U32(v,4)])
+    def val(p):
+     if v[p+3]==3:W(v,p+4,U32(v,p+4)+gb)
+    if U16(v,2)&1:
+     for j in range(U32(v,12)):val(U16(v,0)+j*12+4)
+    else:val(U16(v,0))
+    if i in dst:
+     # Equivalent simple strings can have different pool indices; compare text.
+     a=dst[i]
+     if a==v:continue
+     if not U16(v,2)&1 and not U16(a,2)&1 and v[U16(v,0)+3]==a[U16(a,0)+3]==3:
+      if base.global_pool.names[U32(v,U16(v,0)+4)]==base.global_pool.names[U32(a,U16(a,0)+4)]:continue
+     raise ValueError(('split configuration conflict',hex(0x7f000000|t<<16|i)))
+    dst[i]=bytes(v)
+ return base
+
+def resource_inventory(archives):
+ """Read base and configuration split metadata; isolate each split's paths."""
+ tables=[];files={}
+ for j,z in enumerate(archives):
+  names={n for n in z.namelist() if n.startswith('res/') and not n.endswith('/')}
+  paths={}
+  for n in sorted(names):
+   dest=n
+   if j:
+    parent,_,leaf=n.rpartition('/')
+    dest=parent+'/split'+str(j)+'_'+leaf
+    if dest in files:raise ValueError(('resource path conflict',dest))
+    paths[n]=dest
+   files[dest]=(z,n)
+  if 'resources.arsc' in z.namelist():
+   tables.append((Table(z.read('resources.arsc')),paths))
+ if not tables:raise ValueError('no resource table')
+ return combine_split_tables(tables),files
+
+def plan(host,store,outdir,prefix='ks_store_',probe_name='callgate_usim_not_exist',splits=()):
  import re
  if not re.fullmatch(r'[a-z][a-z0-9_]*_',prefix):
   raise ValueError('Invalid resource namespace prefix')
  outdir=Path(outdir);outdir.mkdir(parents=True,exist_ok=True)
- with zipfile.ZipFile(host) as ez,zipfile.ZipFile(store) as sz:
-  e=Table(ez.read('resources.arsc'));s=Table(sz.read('resources.arsc'))
+ from contextlib import ExitStack
+ with ExitStack() as stack:
+  ez=stack.enter_context(zipfile.ZipFile(host));sz=stack.enter_context(zipfile.ZipFile(store))
+  e=Table(ez.read('resources.arsc'));s,source_files=resource_inventory([sz]+[stack.enter_context(zipfile.ZipFile(p)) for p in splits])
   hnames={e.types.names[t-1]:t for t in e.spec};stype={t:s.types.names[t-1] for t in s.spec}
   for name in sorted(set(stype.values())-set(hnames)):
    # The host type pool can contain unused placeholder names; reuse the exact matching slot.
@@ -158,7 +253,7 @@ def plan(host,store,outdir,prefix='ks_store_',probe_name='callgate_usim_not_exis
   m={rid:0x7f000000|(hnames[stype[(rid>>16)&255]]<<16)|((rid&65535)+offsets[(rid>>16)&255]) for rid in s.entries}
   assert len(set(m.values()))==len(m) and not set(m.values())&e.entries.keys() and not set(m.values())&s.entries.keys()
   before=dict(e.entries);host_raw={(t,conf,i):v for (t,conf),(_,vals) in e.config.items() for i,v in vals.items()};host_globals=list(e.global_pool.names);host_styles=e.global_pool.styles;host_keys=list(e.keys.names)
-  paths={n:'res/'+n[4:].rsplit('/',1)[0]+'/'+prefix+n.rsplit('/',1)[-1] for n in sz.namelist() if n.startswith('res/') and not n.endswith('/')}
+  paths={n:'res/'+n[4:].rsplit('/',1)[0]+'/'+prefix+n.rsplit('/',1)[-1] for n in source_files}
   assert len(set(paths.values()))==len(paths) and not set(paths.values())&set(ez.namelist())
   assert not s.keys.styles,'Styled resource key pool unsupported'
   gb=len(e.global_pool.names);kb=len(e.keys.names);counts=collections.Counter()
@@ -209,7 +304,7 @@ def plan(host,store,outdir,prefix='ks_store_',probe_name='callgate_usim_not_exis
   (outdir/'store-manifest.xml').write_bytes(xml_remap(sz.read('AndroidManifest.xml'),m))
   with zipfile.ZipFile(outdir/'store-res.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
    for src,dst in paths.items():
-    b=sz.read(src)
+    source_zip,source_name=source_files[src];b=source_zip.read(source_name)
     if b[:2]==b'\x03\x00' and U32(b,4)==len(b):b=xml_remap(b,m)
     z.writestr(dst,b)
   probe=next(m[rid] for rid,n in s.entries.items() if n==probe_name) if probe_name else next(iter(m.values()))
@@ -221,5 +316,6 @@ if __name__=='__main__':
  p.add_argument('host');p.add_argument('module');p.add_argument('output')
  p.add_argument('--prefix',default='ks_store_')
  p.add_argument('--probe',default='callgate_usim_not_exist')
+ p.add_argument('--split',action='append',default=[],help='Configuration split APK (repeat for each split)')
  a=p.parse_args()
- plan(a.host,a.module,a.output,a.prefix,a.probe or None)
+ plan(a.host,a.module,a.output,a.prefix,a.probe or None,a.split)
