@@ -1,7 +1,7 @@
-name: Native Android 10 ARM64 four-module compile and actual guest UI test
+name: Static Millie bytecode and packaging comparison
 on:
   push:
-    branches: [fix/four-reader-native29-context-20261212]
+    branches: [audit/millie-static-1f50c51]
     paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json', '.github/workflows/reader-native29-rebuild.yml']
   workflow_dispatch:
     inputs:
@@ -52,23 +52,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Prepare native Android runtime kernel
-        run: |
-          set -eu
-          uname -a
-          docker version
-          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
-          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
-          sudo modprobe ashmem_linux || true
-          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
-            sudo apt-get update -qq
-            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
-            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
-          fi
-          echo BINDER_SUPPORT
-          grep -E 'binder|ashmem' /proc/filesystems || true
-          ls -l /dev/*binder* /dev/ashmem 2>/dev/null || true
-          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then echo BINDER_KERNEL_UNAVAILABLE; exit 1; fi
       - name: Restore cached Android 29 SDK archives
         if: ${{ steps.run-mode.outputs.artifact == '' }}
         id: sdk-cache
@@ -184,153 +167,5 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
-      - name: Restore existing APK without recompilation
-        if: ${{ steps.run-mode.outputs.artifact != '' }}
-        env:
-          ARTIFACT_ID: ${{ steps.run-mode.outputs.artifact }}
-          EXPECTED_SHA: ${{ steps.run-mode.outputs.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
-          [[ "$EXPECTED_SHA" =~ ^[a-fA-F0-9]{64}$ ]]
-          mkdir -p work input evidence
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > work/existing.zip
-          python - <<'PY'
-          import hashlib, os, shutil, zipfile
-          from pathlib import Path
-          expected=os.environ['EXPECTED_SHA'].lower()
-          dest=Path('work/Kyobo_Four_Trial_ARM64.apk')
-          with zipfile.ZipFile('work/existing.zip') as z:
-              for entry in z.infolist():
-                  if not entry.filename.endswith('.apk'):continue
-                  with z.open(entry) as src:
-                      if hashlib.file_digest(src,'sha256').hexdigest()!=expected:continue
-                  with z.open(entry) as src,dest.open('wb') as out:shutil.copyfileobj(src,out)
-                  break
-          if not dest.exists():raise SystemExit('No APK with supplied SHA256')
-          print('EXISTING_APK_REUSED_NO_COMPILE',expected)
-          PY
-      - name: Restore cached Android 10 ARM64 system image
-        id: image-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .runner-cache/redroid-image.tar
-          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
-      - name: Load existing image or download once
-        run: |
-          set -euo pipefail
-          mkdir -p .runner-cache
-          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
-          if test -s .runner-cache/redroid-image.tar; then
-            docker load -i .runner-cache/redroid-image.tar
-            echo REDROID_IMAGE_CACHE_REUSED
-          else
-            docker pull "$image"
-            docker tag "$image" redroid/redroid:10.0.0-250907
-            docker save -o .runner-cache/redroid-image.tar redroid/redroid:10.0.0-250907
-            echo REDROID_IMAGE_DOWNLOADED_ONCE
-          fi
-          test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
-      - name: Save Android system image cache immediately
-        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: .runner-cache/redroid-image.tar
-          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
-      - name: Start Android 10 ARM64 runtime and verify ABI
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}} {{.Id}}'
-          docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
-          for i in $(seq 1 90); do
-            timeout 10s adb connect 127.0.0.1:5555 || true
-            if [[ "$(timeout 10s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
-            if [[ "$(docker inspect --format '{{.State.Running}}' reader-redroid)" != true ]]; then echo CONTAINER_STOPPED; docker logs reader-redroid; exit 1; fi
-            sleep 2
-          done
-          export ANDROID_SERIAL=127.0.0.1:5555
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          echo REDROID_API="$(adb shell getprop ro.build.version.sdk)"
-          echo REDROID_ABIS="$(adb shell getprop ro.product.cpu.abilist)"
-          echo REDROID_NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge)"
-          adb shell 'ls -l /system/lib64/*translation* /system/lib64/*houdini* 2>/dev/null' || true
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
-          adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
-          echo "ANDROID_SERIAL=127.0.0.1:5555" >> "$GITHUB_ENV"
-          echo "NATIVE_ANDROID29_ARM64_BOOT_PASS"
-      - name: Remove previous test package on restored runtime
-        run: |
-          set -euo pipefail
-          pkg=com.kyobo.ebook.common.b2c
-          if adb -s 127.0.0.1:5555 shell pm path "$pkg" | grep -q '^package:'; then
-            adb -s 127.0.0.1:5555 shell am force-stop "$pkg"
-            adb -s 127.0.0.1:5555 uninstall "$pkg"
-            if adb -s 127.0.0.1:5555 shell pm path "$pkg" | grep -q '^package:'; then
-              echo PREVIOUS_PACKAGE_NOT_REMOVED
-              exit 1
-            fi
-            echo PREVIOUS_PACKAGE_UNINSTALLED
-          else
-            echo NO_PREVIOUS_TEST_PACKAGE
-          fi
-      - name: Install and start exact integrated APK, test guest UI
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          adb -s 127.0.0.1:5555 logcat -c
-          adb -s 127.0.0.1:5555 logcat -b all -v threadtime > evidence/android-stream.log 2>&1 &
-          log_pid=$!
-          trap 'kill "$log_pid" 2>/dev/null || true; wait "$log_pid" 2>/dev/null || true' EXIT
-          sleep 1
-          kill -0 "$log_pid"
-          echo CONTINUOUS_LOG_CAPTURE_STARTED
-          timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
-      - name: Report runtime verdict and remove temporary test files
-        if: always()
-        run: |
-          if test -f evidence/device/result.json; then jq '{api,abi,sha256,installed_sha256,install,startup,startup_exit_records,initial_main,pass,routes,error}' evidence/device/result.json; fi
-          timeout 20s adb -s 127.0.0.1:5555 shell pm path com.kyobo.ebook.common.b2c || true
-          timeout 20s adb -s 127.0.0.1:5555 logcat -d -s ReaderGuest:I FourStartup:I AndroidRuntime:E | tail -180 || true
-          timeout 20s adb -s 127.0.0.1:5555 shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
-          timeout 20s adb -s 127.0.0.1:5555 logcat -d -b all -v threadtime > evidence/android-all.log || true
-          python - <<'PY'
-          import re
-          from pathlib import Path
-          stream=Path('evidence/android-stream.log')
-          log=stream if stream.exists() and stream.stat().st_size else Path('evidence/android-all.log')
-          print('TRACE_LOG_SOURCE',log.name,log.stat().st_size)
-          lines=log.read_text(errors='replace').splitlines()
-          pids=set()
-          for line in lines:
-              m=re.search(r'am_proc_died: \[\d+,(\d+),com\.kyobo\.ebook\.common\.b2c:millie,',line)
-              if m:pids.add(m.group(1))
-          print('MILLIE_DIED_PIDS',sorted(pids))
-          pending={}
-          counts={}
-          for line in lines:
-              if 'INIT_TRACE seq=' not in line:continue
-              f=line.split()
-              if len(f)<4:continue
-              pid=f[2]
-              match=re.search(r'INIT_TRACE seq=(\d+)(?: tid=\d+)? (ENTER|EXIT|THROW) (\S+)',line)
-              if not match:continue
-              seq,phase,fn=match.groups()
-              key=(pid,seq)
-              counts[(pid,phase)]=counts.get((pid,phase),0)+1
-              if phase=='ENTER':pending[key]=fn
-              else:pending.pop(key,None)
-          print('INIT_TRACE_COUNTS',sorted(counts.items()))
-          print('INIT_TRACE_UNRETURNED',sorted((pid,seq,fn) for (pid,seq),fn in pending.items() if pid in pids))
-          for line in lines:
-              if 'INIT_TRACE seq=' in line and len(line.split())>2 and line.split()[2] in pids:
-                  print('MILLIE_BOUNDARY',line[:1000])
-          for line in lines:
-              fields=line.split()
-              if len(fields)>4 and (fields[2] in pids or (any(p in line for p in pids) and re.search(r'(?:am_proc_died|am_kill|am_crash|Zygote|DEBUG|tombston|Fatal signal|ProcessRecord|libc:)',line))):
-                  print(line[:1000])
-          PY
-          timeout 20s adb -s 127.0.0.1:5555 uninstall com.kyobo.ebook.common.b2c || true
-          docker ps -a
-          docker rm -f reader-redroid || true
-          rm -rf input work
+      - name: Compare original and embedded code without launching Android
+        run: python -u full-module-trial/compare_millie_static.py
