@@ -1,0 +1,218 @@
+{
+  "scope": "resource-table and binary XML static validation only; no installable APK or runtime test",
+  "host_artifact_id": 16498056736,
+  "host_sha256": "184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221",
+  "millie_inputs": {
+    "base(1).apk": "08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9",
+    "split_config.ko(1).apk": "6c765b1a9af730e77a88b9fe2b4b3a352985ee3f9b44d45895f2767c3fd29d7a",
+    "split_config.xxhdpi.apk": "ab840399dd68c44ae82472d5c589764338dcf9964762475f8bee90379359e08a"
+  },
+  "willa_sha256": "b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87",
+  "millie": {
+    "host_package": "com.kyobo.ebook.common.b2c",
+    "host_entries": 16338,
+    "host_config_values_byte_identical": 29736,
+    "store_entries": 14166,
+    "merged_entries": 30504,
+    "id_overlap": 0,
+    "store_old_ids_reused": 0,
+    "store_paths": 3915,
+    "probe_id": "0x7f015022",
+    "type_mapping": {
+      "anim": [
+        1,
+        1
+      ],
+      "animator": [
+        2,
+        2
+      ],
+      "array": [
+        3,
+        3
+      ],
+      "attr": [
+        4,
+        4
+      ],
+      "bool": [
+        5,
+        5
+      ],
+      "color": [
+        6,
+        6
+      ],
+      "dimen": [
+        7,
+        7
+      ],
+      "drawable": [
+        8,
+        8
+      ],
+      "font": [
+        9,
+        9
+      ],
+      "id": [
+        10,
+        11
+      ],
+      "integer": [
+        11,
+        12
+      ],
+      "interpolator": [
+        12,
+        13
+      ],
+      "layout": [
+        13,
+        14
+      ],
+      "menu": [
+        15,
+        24
+      ],
+      "mipmap": [
+        16,
+        16
+      ],
+      "plurals": [
+        17,
+        17
+      ],
+      "raw": [
+        18,
+        18
+      ],
+      "string": [
+        19,
+        19
+      ],
+      "style": [
+        20,
+        20
+      ],
+      "xml": [
+        22,
+        23
+      ]
+    },
+    "rewrites": {
+      "string_index": 6119,
+      "typed_reference": 5050,
+      "bag_key": 4992,
+      "bag_parent": 1206
+    }
+  },
+  "willa": {
+    "host_package": "com.kyobo.ebook.common.b2c",
+    "host_entries": 30504,
+    "host_config_values_byte_identical": 45418,
+    "store_entries": 10771,
+    "merged_entries": 41275,
+    "id_overlap": 0,
+    "store_old_ids_reused": 0,
+    "store_paths": 4669,
+    "probe_id": "0x7f015051",
+    "type_mapping": {
+      "anim": [
+        1,
+        1
+      ],
+      "animator": [
+        2,
+        2
+      ],
+      "array": [
+        3,
+        3
+      ],
+      "attr": [
+        4,
+        4
+      ],
+      "bool": [
+        5,
+        5
+      ],
+      "color": [
+        6,
+        6
+      ],
+      "dimen": [
+        7,
+        7
+      ],
+      "drawable": [
+        8,
+        8
+      ],
+      "font": [
+        9,
+        9
+      ],
+      "id": [
+        10,
+        11
+      ],
+      "integer": [
+        11,
+        12
+      ],
+      "interpolator": [
+        12,
+        13
+      ],
+      "layout": [
+        13,
+        14
+      ],
+      "menu": [
+        14,
+        24
+      ],
+      "mipmap": [
+        15,
+        16
+      ],
+      "plurals": [
+        16,
+        17
+      ],
+      "raw": [
+        17,
+        18
+      ],
+      "string": [
+        18,
+        19
+      ],
+      "style": [
+        19,
+        20
+      ],
+      "xml": [
+        21,
+        23
+      ]
+    },
+    "rewrites": {
+      "string_index": 29484,
+      "typed_reference": 1883,
+      "bag_key": 2286,
+      "bag_parent": 846
+    }
+  },
+  "final": {
+    "unique_ids": 41275,
+    "configs": 436,
+    "unresolved_table_refs": 0,
+    "missing_physical_resource_paths": 0,
+    "millie_probe_old": "0x7f08023e",
+    "millie_probe_new": "0x7f08533d",
+    "millie_binary_xml_checked": 2998
+  }
+}
