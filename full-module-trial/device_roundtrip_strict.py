@@ -108,8 +108,9 @@ def main():
         # Never click login, purchases, terms agreement, or security settings.
         allowed={"계속하기","계속","확인","다음","시작하기","건너뛰기","시작",
                  "Continue","OK","Next","Skip","Get started","닫기","나중에","Not now"}
-        deadline=time.monotonic()+100
+        deadline=time.monotonic()+150
         last=("", "")
+        overlay_confirmed=False
         while time.monotonic()<deadline:
             last=foreground()
             try:
@@ -120,6 +121,34 @@ def main():
                          if n.get("clickable")=="true" and (n.get("text") or n.get("content-desc") or n.get("resource-id"))]
                 print("FIRST_RUN",last,[(t if t in allowed or r in ("android:id/button1","android:id/button2") else "",c if c in allowed else "",r) for t,c,r in visible][:30],flush=True)
                 (args.out/"last-onboarding.xml").write_text(raw,encoding="utf-8")
+                # Follow the baseline's normal Android UI on this isolated emulator.
+                # Only touch the test package's own permission prompt/settings entry.
+                perm=next((n for n in nodes if n.get("resource-id","").endswith((":id/permission_allow_button",":id/permission_allow_foreground_only_button"))),None)
+                if perm is not None:
+                    x,y=bounds_center(perm.get("bounds",""))
+                    adb("shell","input","tap",str(x),str(y))
+                    time.sleep(3)
+                    continue
+                if last[0]=="com.android.settings":
+                    print("SETTINGS_UI_LABELS",[(n.get("text") or n.get("content-desc"),n.get("checked")) for n in nodes if (n.get("text") or n.get("content-desc")) in ("교보eBook","Allow display over other apps","Display over other apps","Allowed","Not allowed","Navigate up")],flush=True)
+                    app_entry=next((n for n in nodes if n.get("text")=="교보eBook"),None)
+                    switches=[n for n in nodes if n.get("checkable")=="true" or n.get("class","").endswith("Switch")]
+                    if app_entry is not None and switches:
+                        switch=switches[0]
+                        if switch.get("checked")=="true":
+                            overlay_confirmed=True
+                            adb("shell","input","keyevent","4")
+                        else:
+                            x,y=bounds_center(switch.get("bounds",""))
+                            adb("shell","input","tap",str(x),str(y))
+                            print("TEST_APP_OVERLAY_PERMISSION_UI_TAP",flush=True)
+                    elif overlay_confirmed:
+                        adb("shell","input","keyevent","4")
+                    elif app_entry is not None:
+                        x,y=bounds_center(app_entry.get("bounds",""))
+                        adb("shell","input","tap",str(x),str(y))
+                    time.sleep(3)
+                    continue
                 target=MAIN.get(label) if label else None
                 if last[0]==PACKAGE and ((target and last[1]==target) or (not target and last[1] in MAIN.values())):
                     if any("화면 전환" in (n.get("text"),n.get("content-desc")) for n in nodes):
