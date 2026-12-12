@@ -1,0 +1,30 @@
+{
+  "apk": "Kyobo_Four_Trial_ARM64.apk",
+  "sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "bytes": 503515312,
+  "emulator": "37.3.10.0",
+  "api": 36,
+  "abi": [
+    "x86_64",
+    "arm64-v8a"
+  ],
+  "gpu": "swiftshader",
+  "cpu_acceleration": "off (TCG)",
+  "cores": 2,
+  "ram_mb": 3072,
+  "boot_completed": true,
+  "boot_ms": 278007,
+  "available_guest_data": "3.0G",
+  "package_present_before": false,
+  "install_command": "adb install -r --no-incremental Kyobo_Four_Trial_ARM64.apk",
+  "install_exit": 1,
+  "errors": [
+    "QEMU2 main loop no response 15818 ms",
+    "QEMU2 CPU0 thread no response 26581 ms",
+    "QEMU2 CPU0 thread no response 15219 ms",
+    "emulator process killed",
+    "adb failed to install: no PackageManager reason"
+  ],
+  "logcat": "waiting for device (emulator terminated)",
+  "verdict": "install unconfirmed; emulator process terminated; app launch not run"
+}
