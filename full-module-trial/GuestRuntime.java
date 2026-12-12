@@ -116,6 +116,36 @@ public final class GuestRuntime {
         }catch(Exception e){throw new IllegalStateException("Cannot stage "+owner,e);}
     }
     static void prepareResources(){if(app!=null)Overlay.apply(app.getResources());}
+    static synchronized void initializeWillaFirebase(ClassLoader cl){
+        if(!"willa".equals(owner)||app==null)return;
+        try {
+            Resources resources=app.getResources();
+            // Confirm SDK options are the existing guest configuration, not an
+            // identically named host resource. Do not print configuration values.
+            int id=resources.getIdentifier("google_app_id","string","kr.co.influential.youngkangapp");
+            if(id==0){
+                Log.e("ReaderGuest","WILLA_FIREBASE_CONFIG_MISSING_GUEST_RESOURCE");
+                return;
+            }
+            String guestId=resources.getString(id);
+            Class<?> options=Class.forName("com.google.firebase.FirebaseOptions",true,cl);
+            Object defaultOptions=options.getMethod("fromResource",Context.class).invoke(null,app);
+            if(defaultOptions==null){
+                Log.e("ReaderGuest","WILLA_FIREBASE_CONFIG_MISSING_DEFAULT_OPTIONS");
+                return;
+            }
+            Object defaultId=options.getMethod("getApplicationId").invoke(defaultOptions);
+            if(guestId.isEmpty()||!guestId.equals(defaultId)){
+                Log.e("ReaderGuest","WILLA_FIREBASE_CONFIG_MISMATCH");
+                return;
+            }
+            Class<?> firebase=Class.forName("com.google.firebase.FirebaseApp",true,cl);
+            Object result=firebase.getMethod("initializeApp",Context.class).invoke(null,app);
+            Log.i("ReaderGuest",result==null?"WILLA_FIREBASE_INIT_NULL":"WILLA_FIREBASE_INIT_OK");
+        }catch(ReflectiveOperationException|RuntimeException e){
+            Log.e("ReaderGuest","WILLA_FIREBASE_INIT_FAILED "+e.getClass().getSimpleName());
+        }
+    }
     private static final class Overlay {
         static ResourcesLoader overlay;
         static final Set<Resources> seen=Collections.newSetFromMap(new WeakHashMap<Resources,Boolean>());
