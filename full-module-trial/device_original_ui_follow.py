@@ -41,7 +41,7 @@ def advance_test_permissions(pkg):
         allowed=allowed or (package in ("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.packageinstaller") and
                   rid.split(":")[-1] in ("id/permission_allow_button","id/permission_allow_foreground_only_button"))
         if not allowed or n.get("enabled")!="true":continue
-        coords=re.findall(r"\\d+",n.get("bounds",""))
+        coords=re.findall(r"\d+",n.get("bounds",""))
         if len(coords)!=4:continue
         x1,y1,x2,y2=map(int,coords)
         if x2<=x1 or y2<=y1:continue
@@ -91,6 +91,9 @@ def main():
         print("EXIT_INFO",exits[-20000:],flush=True)
         result["exit_records"]=[l.strip() for l in exits.splitlines() if "reason=" in l or "timestamp=" in l]
         result["crash_markers"]=[l for l in crash.splitlines() if "FATAL EXCEPTION" in l or "Caused by:" in l or "Process:" in l]
+        _,log=adb("logcat","-d","-v","brief",timeout=30)
+        warnings=[l for l in log.splitlines() if re.search(r"FirebaseApp is not initialized|FATAL EXCEPTION|Google Play services.*(?:missing|unavailable)|GoogleApiAvailability.*(?:missing|unavailable)|Unable to find explicit activity|SSLHandshakeException|UnknownHostException",l,re.I)]
+        print("STARTUP_WARNINGS",json.dumps(warnings[-30:],ensure_ascii=False),flush=True)
         result["final_pid"]=shell("pidof",pkg)
         result["final_foreground"]=foreground()
         print("STANDALONE_RESULT",json.dumps(result,ensure_ascii=False),flush=True)
