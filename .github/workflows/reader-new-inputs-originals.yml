@@ -1,0 +1,78 @@
+name: Verify uploaded original reader APKs on Android 10 ARM64
+on:
+  push:
+    branches: [test/notebook-library-originals-20261213]
+    paths: ['.github/workflows/reader-new-inputs-originals.yml', 'full-module-trial/test_new_originals.py']
+permissions:
+  contents: read
+jobs:
+  originals:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Android native runtime
+        run: |
+          set -eu
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          sudo modprobe ashmem_linux || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then exit 1; fi
+          mkdir -p input evidence .runner-cache
+      - name: Restore previously verified Android 10 ARM64 image
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Load Android 10 image
+        run: |
+          set -eu
+          image=redroid/redroid:10.0.0-250907
+          if test -f .runner-cache/redroid-image.tar; then docker load -i .runner-cache/redroid-image.tar; echo CACHE_REUSED; else docker pull "$image"; docker save -o .runner-cache/redroid-image.tar "$image"; fi
+          test "$(docker image inspect "$image" --format '{{.Architecture}}')" = arm64
+      - name: Save Android image for future use
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Download unchanged user-uploaded test inputs
+        run: |
+          set -euo pipefail
+          base=https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213
+          curl -fsSL --retry 3 --max-time 300 "$base/Kyobo_Digital_Library_20261213_015952.2.zip" -o input/library.zip
+          curl -fsSL --retry 3 --max-time 300 "$base/NotebookLM_20261213_020002.2.zip" -o input/notebook.zip
+          echo 'd4db754307ca3db46e1bb0219335a56251a3632c100b3ebf27c66e476ca0b686  input/library.zip' | sha256sum -c
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  input/notebook.zip' | sha256sum -c
+      - name: Boot Android 10 ARM64
+        run: |
+          set -euo pipefail
+          docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 90); do
+            timeout 10s adb connect 127.0.0.1:5555 || true
+            if [[ "$(timeout 10s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          export ANDROID_SERIAL=127.0.0.1:5555
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
+          adb shell getprop ro.product.cpu.abilist | grep arm64-v8a
+          adb shell pm path com.google.android.gms || true
+          echo "ANDROID_SERIAL=$ANDROID_SERIAL" >> "$GITHUB_ENV"
+      - name: Install originals independently and capture 60s runtime evidence
+        run: python -u full-module-trial/test_new_originals.py
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notebook-library-originals-api29-arm64-evidence
+          path: evidence/
+      - name: Stop disposable test runtime
+        if: always()
+        run: docker rm -f reader-redroid || true
