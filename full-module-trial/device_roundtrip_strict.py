@@ -97,6 +97,53 @@ def main():
         root=ET.fromstring(raw)
         labels={v for node in root.iter("node") for v in (node.get("text"),node.get("content-desc")) if v}
         return labels,raw
+    MAIN = {
+        "교보문고": "testmungo.mok.android.ui.activity.main.MainActivity",
+        "교보eBook": "com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity",
+        "밀리의 서재": "kr.co.millie.millieshelf.kotlin.ui.MainTabActivity",
+        "윌라": "kr.co.influential.youngkangapp.scene.activity.MainActivity",
+    }
+    def settle_main(label=None):
+        # Match previous successful host test's ordinary first-run UI confirmations.
+        # Never click login, purchases, terms agreement, or security settings.
+        allowed={"계속하기","계속","확인","다음","시작하기","건너뛰기","시작",
+                 "Continue","OK","Next","Skip","Get started","닫기","나중에","Not now"}
+        deadline=time.monotonic()+100
+        last=("", "")
+        while time.monotonic()<deadline:
+            last=foreground()
+            try:
+                _,raw=ui_state()
+                root=ET.fromstring(raw)
+                nodes=list(root.iter("node"))
+                visible=[(n.get("text"),n.get("content-desc"),n.get("resource-id")) for n in nodes
+                         if n.get("clickable")=="true" and (n.get("text") or n.get("content-desc") or n.get("resource-id"))]
+                print("FIRST_RUN",last,[(t if t in allowed else "",c if c in allowed else "",r) for t,c,r in visible][:30],flush=True)
+                (args.out/"last-onboarding.xml").write_text(raw,encoding="utf-8")
+                target=MAIN.get(label) if label else None
+                if last[0]==PACKAGE and ((target and last[1]==target) or (not target and last[1] in MAIN.values())):
+                    if any("화면 전환" in (n.get("text"),n.get("content-desc")) for n in nodes):
+                        return last
+                activity=last[1].lower()
+                ordinary=last[0]==PACKAGE and any(k in activity for k in ("permission","intro","splash","onboarding","guide","welcome"))
+                if ordinary:
+                    for n in nodes:
+                        if (n.get("text") or n.get("content-desc") or "").strip() in allowed:
+                            x,y=bounds_center(n.get("bounds",""))
+                            adb("shell","input","tap",str(x),str(y))
+                            time.sleep(3)
+                            break
+                elif last[0] in ("com.google.android.permissioncontroller","com.android.permissioncontroller"):
+                    for n in nodes:
+                        if n.get("resource-id","").endswith(":id/permission_deny_button"):
+                            x,y=bounds_center(n.get("bounds",""))
+                            adb("shell","input","tap",str(x),str(y))
+                            time.sleep(2)
+                            break
+            except (RuntimeError,ValueError,ET.ParseError,subprocess.TimeoutExpired) as exc:
+                print("FIRST_RUN_UI_UNAVAILABLE",type(exc).__name__,flush=True)
+            time.sleep(2)
+        raise RuntimeError("main/menu not reached: "+repr(last))
     def exercise_subpage(label,prefix,index):
         labels,raw=ui_state()
         main_activity=foreground()
@@ -142,13 +189,14 @@ def main():
         adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
         wait_route("")
         snapshot("initial")
+        results["initial_main"]=settle_main()
         for i,(label,prefix) in enumerate(list(ROUTES.items())+list(reversed(list(ROUTES.items())))):
             row={"label":label,"pass":False}
             results["routes"].append(row)
             try:
                 tap("화면 전환")
                 tap(label)
-                pkg,activity=wait_route(prefix)
+                pkg,activity=settle_main(label)
                 row.update({"package":pkg,"activity":activity})
                 snapshot("route-"+str(i))
                 row["subpage"]=exercise_subpage(label,prefix,i)
@@ -158,7 +206,7 @@ def main():
                 try:
                     adb("shell","am","force-stop",PACKAGE)
                     adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
-                    wait_route(ROUTES["교보eBook"])
+                    settle_main()
                 except Exception as recovery:
                     row["recovery_error"]=str(recovery)
                     break
@@ -178,6 +226,14 @@ def main():
         except Exception:
             pass
         (args.out/"result.json").write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding="utf-8")
+        try:
+            crash=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
+            print("CRASH_SUMMARY", "\n".join(line for line in crash.splitlines()
+                if re.search(r"FATAL EXCEPTION|Process: com\.kyobo\.ebook|Caused by:|Resources\$NotFoundException|ClassNotFoundException|UnsatisfiedLinkError",line))[-6000:],flush=True)
+            tagged=adb("logcat","-d","-s","DUAL_INIT_TRIAL:I",check=False).decode(errors="replace")
+            print("MENU_LOG", "\n".join(line for line in tagged.splitlines() if "FLOAT_" in line)[-5000:],flush=True)
+        except Exception:
+            pass
         print(json.dumps(results,ensure_ascii=False,indent=2))
     return 0 if results["pass"] else 1
 
