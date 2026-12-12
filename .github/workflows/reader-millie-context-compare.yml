@@ -1,0 +1,140 @@
+name: Compare unchanged Millie original installed context with integrated startup
+on:
+  push:
+    branches: [fix/four-reader-native29-context-20261212]
+    paths: ['.github/workflows/reader-millie-context-compare.yml']
+permissions:
+  contents: read
+jobs:
+  standalone-context:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - name: Prepare native Android runtime kernel
+        run: |
+          set -eu
+          uname -a
+          docker version
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          sudo modprobe ashmem_linux || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          echo BINDER_SUPPORT
+          grep -E 'binder|ashmem' /proc/filesystems || true
+          ls -l /dev/*binder* /dev/ashmem 2>/dev/null || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then echo BINDER_KERNEL_UNAVAILABLE; exit 1; fi
+      - name: Restore cached Android 10 ARM64 system image
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Load existing image or download once
+        run: |
+          set -euo pipefail
+          mkdir -p .runner-cache
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          if test -s .runner-cache/redroid-image.tar; then
+            docker load -i .runner-cache/redroid-image.tar
+            echo REDROID_IMAGE_CACHE_REUSED
+          else
+            docker pull "$image"
+            docker tag "$image" redroid/redroid:10.0.0-250907
+            docker save -o .runner-cache/redroid-image.tar redroid/redroid:10.0.0-250907
+            echo REDROID_IMAGE_DOWNLOADED_ONCE
+          fi
+          test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
+      - name: Save Android system image cache immediately
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Start Android 10 ARM64 runtime and verify ABI
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}} {{.Id}}'
+          docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 90); do
+            timeout 10s adb connect 127.0.0.1:5555 || true
+            if [[ "$(timeout 10s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' reader-redroid)" != true ]]; then echo CONTAINER_STOPPED; docker logs reader-redroid; exit 1; fi
+            sleep 2
+          done
+          export ANDROID_SERIAL=127.0.0.1:5555
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          echo REDROID_API="$(adb shell getprop ro.build.version.sdk)"
+          echo REDROID_ABIS="$(adb shell getprop ro.product.cpu.abilist)"
+          echo REDROID_NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge)"
+          adb shell 'ls -l /system/lib64/*translation* /system/lib64/*houdini* 2>/dev/null' || true
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
+          adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
+          echo "ANDROID_SERIAL=127.0.0.1:5555" >> "$GITHUB_ENV"
+          echo "NATIVE_ANDROID29_ARM64_BOOT_PASS"
+      - name: Restore exact original APK splits (no app compilation)
+        run: |
+          set -euo pipefail
+          mkdir -p input evidence
+          curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o input/original.xapk
+          python - <<'PY'
+          import hashlib,zipfile
+          from pathlib import Path
+          expected={
+            '08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9':'base.apk',
+            'e2cdcc3612d8d4bbca47a4cd2e305335262319b627fe290d0fe13936d44765e6':'config.arm64_v8a.apk',
+            'b8425c7956269f0dca8e591d83332779d65624b2f9052cf8cbb1b7aa7e54edf3':'config.en.apk',
+            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk'
+          }
+          found=set()
+          with zipfile.ZipFile('input/original.xapk') as z:
+              for n in z.namelist():
+                  if not n.endswith('.apk'):continue
+                  data=z.read(n)
+                  h=hashlib.sha256(data).hexdigest()
+                  if h in expected:
+                      Path('input',expected[h]).write_bytes(data)
+                      found.add(h)
+                      print('ORIGINAL_SPLIT_VERIFIED',expected[h],h)
+          assert found==set(expected)
+          PY
+      - name: Install unchanged original and record real Android context metadata
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          pkg=kr.co.millie.millieshelf
+          adb shell pm path "$pkg" | grep -q '^package:' && adb uninstall "$pkg" || true
+          adb install-multiple input/base.apk input/config.arm64_v8a.apk input/config.en.apk input/config.mdpi.apk
+          echo ORIGINAL_INSTALLED_APK_PATHS
+          adb shell pm path "$pkg"
+          adb shell dumpsys package "$pkg" > evidence/package.txt
+          echo ORIGINAL_INSTALLED_PACKAGE_FIELDS
+          grep -E 'Package \[|userId=|pkg=|codePath=|resourcePath=|legacyNativeLibraryDir=|nativeLibraryDir=|primaryCpuAbi=|secondaryCpuAbi=|dataDir=|versionCode=|versionName=|minSdk=|targetSdk=|splitNames=|splits=|flags=|pkgFlags=' evidence/package.txt | head -80
+          adb logcat -c
+          adb logcat -b all -v threadtime > evidence/original-stream.log 2>&1 &
+          log_pid=$!
+          trap 'kill "$log_pid" 2>/dev/null || true; wait "$log_pid" 2>/dev/null || true' EXIT
+          sleep 1
+          adb shell am start -W -n "$pkg/.kotlin.ui.intro.IntroActivity"
+          for i in 1 2 3 4 5 6; do
+            sleep 5
+            echo ORIGINAL_SAMPLE "$((i*5))" "pid=$(adb shell pidof "$pkg" || true)"
+            adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
+          done
+          echo ORIGINAL_FINAL_PROCESS
+          adb shell ps -A | grep 'kr.co.millie.millieshelf' || true
+          kill "$log_pid" 2>/dev/null || true
+          wait "$log_pid" 2>/dev/null || true
+          echo ORIGINAL_SYSTEM_STARTUP_EVENTS
+          grep -E '(am_proc_start|am_proc_died|am_kill|am_crash|FATAL EXCEPTION|ActivityTaskManager).*kr.co.millie.millieshelf' evidence/original-stream.log | tail -50 || true
+          echo ORIGINAL_CONTEXT_COMPARE_CAPTURED
+      - name: Uninstall original test package and stop temporary runtime
+        if: always()
+        run: |
+          timeout 20s adb -s 127.0.0.1:5555 uninstall kr.co.millie.millieshelf || true
+          timeout 20s docker rm -f reader-redroid || true
+          rm -rf input evidence
