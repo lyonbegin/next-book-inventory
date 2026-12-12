@@ -104,6 +104,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-boot-timeout: 480
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: $ANDROID_HOME/emulator/emulator -accel-check && python -u full-module-trial/device_guest_focus.py --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 600 --out evidence/device
       - name: Report runtime verdict and remove temporary binaries
         if: always()
