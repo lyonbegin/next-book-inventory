@@ -18,7 +18,12 @@ final class FloatingSwitchMenu {
     static final String MARK="reader_switch_menu";
     private static int dp(Activity a,int n){return Math.round(n*a.getResources().getDisplayMetrics().density);}
     static void attach(Activity activity) {
-        if (!STORE.equals(activity.getClass().getName())&&!EBOOK.equals(activity.getClass().getName())&&!GuestRuntime.active()) return;
+        String current=activity.getClass().getName();
+        // The integration owns this navigation control. It may be offered while
+        // the host onboarding is visible without granting or changing any permission.
+        boolean hostStartup="testmungo.mok.android.ui.activity.intro.IntroActivity".equals(current)
+            ||"testmungo.mok.android.ui.activity.permission.PermissionActivity".equals(current);
+        if (!STORE.equals(current)&&!EBOOK.equals(current)&&!hostStartup&&!GuestRuntime.active()) return;
         if(!FourStartupGate.allowMenu(activity))return;
         View window=activity.getWindow().getDecorView();
         if(!(window instanceof FrameLayout))return;
