@@ -29,6 +29,12 @@ public final class ModuleFiles {
         for(byte value:md.digest())result.append(String.format(Locale.ROOT,"%02x",value&255));
         return result.toString();
     }
+    private static byte[] digestStream(InputStream in) throws Exception {
+        MessageDigest md=MessageDigest.getInstance("SHA-256");
+        byte[] b=new byte[65536];int n;
+        while((n=in.read(b))!=-1)md.update(b,0,n);
+        return md.digest();
+    }
     private static File mkdir(File dir) throws IOException {
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create "+dir);
         return dir;
@@ -87,7 +93,7 @@ public final class ModuleFiles {
                         ZipEntry existing=installed.getEntry(name);
                         if(existing==null)throw new IOException("Missing installed native dependency "+owner+" "+name);
                         try(InputStream want=moduleZip.getInputStream(entry);InputStream got=installed.getInputStream(existing)) {
-                            if(!java.util.Arrays.equals(want.readAllBytes(),got.readAllBytes()))
+                            if(!java.util.Arrays.equals(digestStream(want),digestStream(got)))
                                 throw new IOException("Native owner collision "+owner+" "+name);
                         }
                     }
