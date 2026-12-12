@@ -1,11 +1,12 @@
-"""Build a local signed ARM64 trial. Requires aapt2, D8, ECJ, java, keytool and apksigner."""
+"""Build a local signed ARM64 trial. Requires aapt2, D8, JDK and apksigner. ECJ is optional."""
 import argparse,os,sys,subprocess,zipfile,hashlib,shutil,json,re,copy
 from pathlib import Path
 from guest_manifest import merge
 from verify_apk import verify
 from pool_check import pool,ROOT
 p=argparse.ArgumentParser()
-for k in ['host','millie','willa','bt','sdk','ecj','work','output']:p.add_argument('--'+k,type=Path,required=True)
+for k in ['host','millie','willa','bt','sdk','work','output']:p.add_argument('--'+k,type=Path,required=True)
+p.add_argument('--ecj',type=Path,required=False)
 p.add_argument('--reuse-pool',action='store_true')
 p.add_argument('--bridge-only',action='store_true')
 a=p.parse_args()
@@ -30,7 +31,11 @@ run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w
 sources=[ROOT/'startup-init-trial'/(n+'.java') for n in ['ModuleLoader','ModuleFiles','ModuleContext']]
 sources+=[ROOT/'unified-resource-trial/src/ModuleResources.java',ROOT/'unified-resource-trial/floating/StartupTrialBridge.java']
 sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','SharedParts','FloatingSwitchMenu']]
-run('java','-jar',a.ecj,'-proc:none','-1.8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
+if a.ecj:
+    run('java','-jar',a.ecj,'-proc:none','-1.8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
+else:
+    print('JAVA_COMPILER_LOCAL_JDK',flush=True)
+    run('javac','-proc:none','-source','8','-target','8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
 with zipfile.ZipFile(w/'bridge.jar','w') as jar:
     for path in (w/'classes').rglob('*.class'):jar.write(path,path.relative_to(w/'classes'))
 run(bt/'d8','--lib',a.sdk,'--min-api','24','--output',w/'dex',w/'bridge.jar')
