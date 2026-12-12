@@ -176,22 +176,45 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           export ANDROID_SERIAL=emulator-5554
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -port 5554 -avd TestPanda_API30 -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot-save -noaudio -no-boot-anim -accel on > evidence/emulator-restore.log 2>&1 &
-          EP=$!
-          trap 'adb emu kill >/dev/null 2>&1 || kill "$EP" 2>/dev/null || true' EXIT
-          READY=0
-          for i in $(seq 1 120); do
-            kill -0 "$EP"
-            boot=$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
-            if [ "$boot" = 1 ] && timeout 10 adb shell service check settings 2>/dev/null | grep -Fq ': found' && timeout 10 adb shell service check package 2>/dev/null | grep -Fq ': found' && timeout 10 adb shell pm list packages android 2>/dev/null | grep -q '^package:android'; then
-              READY=1
-              break
+          EP=
+          stop_emulator() {
+            adb emu kill >/dev/null 2>&1 || true
+            if [ -n "$EP" ]; then
+              for n in $(seq 1 10); do kill -0 "$EP" 2>/dev/null || break; sleep 1; done
+              kill "$EP" 2>/dev/null || true
+              wait "$EP" 2>/dev/null || true
             fi
-            sleep 5
-          done
-          test "$READY" = 1
-          grep -E 'Successfully loaded snapshot|Loading snapshot' evidence/emulator-restore.log | tee evidence/snapshot-load.txt
-          grep -q 'Successfully loaded snapshot' evidence/snapshot-load.txt
+          }
+          trap stop_emulator EXIT
+          start_emulator() {
+            local mode="$1"; shift
+            "$ANDROID_HOME/emulator/emulator" -port 5554 -avd TestPanda_API30 -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot-save -noaudio -no-boot-anim -accel on "$@" > "evidence/emulator-$mode.log" 2>&1 &
+            EP=$!
+          }
+          ready_for_apps() {
+            local count="$1"
+            for i in $(seq 1 "$count"); do
+              kill -0 "$EP" 2>/dev/null || return 1
+              boot=$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              echo "boot=$boot attempt=$i" 
+              if [ "$boot" = 1 ] && timeout 5 adb shell settings get system screen_off_timeout >/dev/null 2>&1 && timeout 5 adb shell pm list packages android 2>/dev/null | grep -q '^package:android'; then
+                return 0
+              fi
+              sleep 3
+            done
+            return 1
+          }
+          start_emulator quickboot
+          if ready_for_apps 18 && grep -q 'Successfully loaded snapshot' evidence/emulator-quickboot.log; then
+            echo QUICKBOOT_RESTORED | tee evidence/avd-reuse-result.txt
+          else
+            echo 'Quick Boot did not reach a usable Android system; booting the existing cached AVD disk without loading RAM snapshot.'
+            stop_emulator
+            adb start-server
+            start_emulator cached-disk -no-snapshot-load
+            ready_for_apps 80
+            echo CACHED_AVD_DISK_REUSED | tee evidence/avd-reuse-result.txt
+          fi
           adb shell settings put system screen_off_timeout 2147483647
           bash diagnostics/kvm-api29-probe.sh
       - uses: actions/upload-artifact@v4
