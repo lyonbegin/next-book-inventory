@@ -39,12 +39,15 @@ jobs:
           python - <<'PY'
           import zipfile,re,json
           from pathlib import Path
-          def sig(n):return bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
+          def sig(n):return n=='stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
           for p in Path('work/signed').glob('*.apk'):
               with zipfile.ZipFile(p) as a,zipfile.ZipFile(Path('work/unsigned')/p.name) as b:
                   aa={n for n in a.namelist() if not sig(n)}
-                  assert aa=={n for n in b.namelist() if not sig(n)}
-                  assert all(a.read(n)==b.read(n) for n in aa)
+                  bb={n for n in b.namelist() if not sig(n)}
+                  print('SIGNED_META_DELTA',p.name,sorted(set(a.namelist()) ^ set(b.namelist())),flush=True)
+                  assert aa==bb,(p.name,sorted(aa-bb),sorted(bb-aa))
+                  changed=[n for n in aa if a.read(n)!=b.read(n)]
+                  assert not changed,(p.name,changed)
           print("AFTER_SIGN_PAYLOAD_IDENTICAL")
           PY
       - uses: actions/upload-artifact@v4
