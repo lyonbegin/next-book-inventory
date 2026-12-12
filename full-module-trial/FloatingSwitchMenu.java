@@ -19,6 +19,7 @@ final class FloatingSwitchMenu {
     private static int dp(Activity a,int n){return Math.round(n*a.getResources().getDisplayMetrics().density);}
     static void attach(Activity activity) {
         if (!STORE.equals(activity.getClass().getName())&&!EBOOK.equals(activity.getClass().getName())&&!GuestRuntime.active()) return;
+        if(!FourStartupGate.allowMenu(activity))return;
         View window=activity.getWindow().getDecorView();
         if(!(window instanceof FrameLayout))return;
         FrameLayout root=(FrameLayout)window;
@@ -41,6 +42,13 @@ final class FloatingSwitchMenu {
         root.addView(panel,lp);panel.setElevation(dp(activity,16));
         Log.i(TAG,"FLOAT_MENU_ATTACHED "+activity.getClass().getName());
     }
+    static void detach(Activity activity){
+        View window=activity.getWindow().getDecorView();
+        if(!(window instanceof FrameLayout))return;
+        FrameLayout root=(FrameLayout)window;
+        View panel=root.findViewWithTag(MARK);
+        if(panel!=null)root.removeView(panel);
+    }
     private static Button button(Activity a,String name){
         Button b=new Button(a);b.setText(name);b.setContentDescription(name);b.setTextColor(0xffffffff);b.setTextSize(14);b.setAllCaps(false);
         GradientDrawable g=new GradientDrawable();g.setColor(0xff444444);g.setCornerRadius(dp(a,9));b.setBackground(g);
@@ -48,6 +56,7 @@ final class FloatingSwitchMenu {
     }
     private static void launch(Activity a,String cls, View choices) {
         choices.setVisibility(View.GONE);
+        if(!FourStartupGate.allowMenu(a)){detach(a);return;}
         if(cls.equals(a.getClass().getName()))return;
         if(GuestRuntime.guestEntry(cls)&&android.os.Build.VERSION.SDK_INT<30){
             Toast.makeText(a,"밀리·윌라 전환은 Android 11 이상에서 지원됩니다.",Toast.LENGTH_LONG).show();return;
@@ -55,15 +64,15 @@ final class FloatingSwitchMenu {
         Log.i(TAG,"FLOAT_MENU_CLICK "+cls);
         // Real explicit Android launch request; do not replace this with a mock Activity.
         try {
-            String target=GuestRuntime.destination(a,cls);
+            // The gate starts the guest Application before exposing these buttons.
+            // The menu now selects the main route, not a process-starting intro route.
+            // Any required permission/login UI remains the application's responsibility.
+            String target=GuestRuntime.MILLIE.equals(cls)?GuestRuntime.MAIN_M:
+                          GuestRuntime.WILLA.equals(cls)?GuestRuntime.MAIN_W:cls;
             if(target.equals(a.getClass().getName()))return;
             Intent i=new Intent().setClassName(a.getPackageName(),target);
-            // A guest entry must receive its normal initialization flow after a crash.
-            // Only an already-running guest main or established host task may be reused.
-            boolean coldGuest=GuestRuntime.guestEntry(cls)&&target.equals(cls);
-            i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            if(!coldGuest)i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            Log.i(TAG,"FLOAT_LAUNCH_MODE "+(coldGuest?"COLD":"WARM")+" "+target);
+            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            Log.i(TAG,"FLOAT_MAIN_ROUTE "+target);
             Log.i(TAG,"FLOAT_START_ACTIVITY_BEGIN "+i.getComponent().flattenToShortString());
             a.startActivity(i);
             Log.i(TAG,"FLOAT_START_ACTIVITY_RETURN "+cls);
