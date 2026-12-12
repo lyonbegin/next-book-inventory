@@ -4,12 +4,47 @@ from pathlib import Path
 from guest_manifest import merge
 from verify_apk import verify
 from pool_check import pool,ROOT
+def align_min_sdk(manifest, module_manifests, requested):
+    # Derive the actual installation floor from every declared module requirement.
+    import struct
+    from manifest_tools import parse, U32, NIL
+    def read(raw):
+        nodes=parse(raw)[-1]
+        entries=[(pos,attrs) for pos,t,tag,attrs in nodes if t==0x102 and tag=='uses-sdk']
+        if len(entries)!=1: raise ValueError('Expected exactly one uses-sdk node')
+        pos,attrs=entries[0]
+        value=attrs.get('minSdkVersion')
+        if not isinstance(value,tuple) or value[0] not in (16,17):
+            raise ValueError(('Unsupported minSdkVersion',value))
+        return pos,value[1]
+    host_pos,host_min=read(manifest)
+    floors={'host':host_min,**{owner:read(raw)[1] for owner,raw in module_manifests.items()}}
+    floor=max(requested,*floors.values())
+    chunks,strings,_,_,before=parse(manifest)
+    node=bytearray(chunks[host_pos][1])
+    start,stride,count=struct.unpack_from('<HHH',node,24)
+    matches=0
+    for i in range(count):
+        off=16+start+i*stride
+        if strings[U32(node,off+4)]=='minSdkVersion':
+            struct.pack_into('<I',node,off+8,NIL)
+            node[off+15]=16
+            struct.pack_into('<I',node,off+16,floor)
+            matches+=1
+    if matches!=1: raise ValueError('Could not update minSdkVersion')
+    body=b''.join(bytes(node) if i==host_pos else raw for i,(_,raw) in enumerate(chunks))
+    result=struct.pack('<HHI',3,8,len(body)+8)+body
+    expected=[(t,tag,dict(attrs,minSdkVersion=(16,floor)) if pos==host_pos else attrs) for pos,t,tag,attrs in before]
+    actual=[(t,tag,attrs) for _,t,tag,attrs in parse(result)[-1]]
+    if actual!=expected or read(result)[1]!=floor: raise ValueError('SDK patch changed unexpected manifest nodes')
+    return result,floor,floors
+
 p=argparse.ArgumentParser()
 for k in ['host','millie','willa','bt','sdk','work','output']:p.add_argument('--'+k,type=Path,required=True)
 p.add_argument('--ecj',type=Path,required=False)
 p.add_argument('--reuse-pool',action='store_true')
 p.add_argument('--bridge-only',action='store_true')
-p.add_argument('--min-api',type=int,default=24)
+p.add_argument('--min-api',type=int,default=29)
 a=p.parse_args()
 def run(*args):
     subprocess.run(list(map(str,args)),check=True)
@@ -25,7 +60,12 @@ with zipfile.ZipFile(a.host) as host:
     store.write_bytes(host.read('assets/modules/store/base.apk'))
     with zipfile.ZipFile(store) as z:(w/'store/store-manifest.xml').write_bytes(z.read('AndroidManifest.xml'))
     (w/'store/pool-report.json').write_text(json.dumps({'probe_id':'0x7f13507f'}))
-    manifest,report=merge(host.read('AndroidManifest.xml'),{o:(w/o/'store-manifest.xml').read_bytes() for o in ['millie','willa']})
+    module_manifests={o:(w/o/'store-manifest.xml').read_bytes() for o in ['millie','willa']}
+    module_manifests['store']=(w/'store/store-manifest.xml').read_bytes()
+    manifest,report=merge(host.read('AndroidManifest.xml'),{o:module_manifests[o] for o in ['millie','willa']})
+    manifest,a.min_api,floors=align_min_sdk(manifest,module_manifests,a.min_api)
+    report['sdk_floor']={'declared_minimums':floors,'final_min_sdk':a.min_api}
+    print('SDK_FLOOR',json.dumps(report['sdk_floor'],sort_keys=True),flush=True)
 os.environ['PYTHONPATH']=str(ROOT/'activity-all-trial')
 run(sys.executable,ROOT/'ebook-host-trial/generate_registry.py',store,w/'src',w/'registry.json')
 run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w/'store',w/'src')
@@ -87,7 +127,12 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
 xml=subprocess.check_output([bt/'aapt2','dump','xmltree','--file','AndroidManifest.xml',a.output],text=True)
 assert sum('android.intent.category.LAUNCHER' in line for line in xml.splitlines())==1
 for n in ['MainTabActivity','youngkangapp.scene.activity.MainActivity','MainV3Activity','testmungo.mok.android.ui.activity.main.MainActivity']:assert n in xml,n
+badging=subprocess.check_output([bt/'aapt2','dump','badging',a.output],text=True)
+if f"sdkVersion:'{a.min_api}'" not in badging.splitlines():
+    raise ValueError(('Signed manifest minSdk mismatch',a.min_api))
+print('SIGNED_MANIFEST_MIN_SDK',a.min_api,flush=True)
 audit=verify(a.output,bt)
+audit['min_sdk']=a.min_api
 assert audit['target']==check['new']
 (w/'signed-qa.json').write_text(json.dumps(audit,indent=2)+'\n')
 report.update(resources=check,sha256=audit['sha256'],size=a.output.stat().st_size,verification='static only; no runtime verdict')
