@@ -1,0 +1,97 @@
+name: Native Android 10 redroid ARM64 alternative verification
+on:
+  push:
+    branches: [fix/four-reader-startup-gate-20261212]
+    paths: ['.github/workflows/reader-android10-redroid.yml']
+permissions:
+  contents: read
+jobs:
+  native-test:
+    name: Android 10 redroid on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare native Android runtime kernel
+        run: |
+          set -eu
+          uname -a
+          docker version
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          sudo modprobe ashmem_linux || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          echo BINDER_SUPPORT
+          grep -E 'binder|ashmem' /proc/filesystems || true
+          ls -l /dev/*binder* /dev/ashmem 2>/dev/null || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then echo BINDER_KERNEL_UNAVAILABLE; exit 1; fi
+      - name: Download and confirm unchanged original APK bytes
+        env:
+          APP: millie
+        run: |
+          set -euo pipefail
+          mkdir -p input work
+          if [[ "$APP" == willa ]]; then
+            curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/APK/kr.co.influential.youngkangapp?versionCode=893' -o input/willa.apk
+            echo 'b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87  input/willa.apk' | sha256sum -c -
+          else
+            curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o work/millie-original.xapk
+            python - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          expected={
+            '08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9':'base.apk',
+            'e2cdcc3612d8d4bbca47a4cd2e305335262319b627fe290d0fe13936d44765e6':'config.arm64_v8a.apk',
+            'b8425c7956269f0dca8e591d83332779d65624b2f9052cf8cbb1b7aa7e54edf3':'config.en.apk',
+            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk'
+          }
+          found=set()
+          with zipfile.ZipFile('work/millie-original.xapk') as src:
+              for name in src.namelist():
+                  if not name.endswith('.apk'):continue
+                  data=src.read(name)
+                  h=hashlib.sha256(data).hexdigest()
+                  if h in expected:
+                      dest=expected[h]
+                      Path('input',dest).write_bytes(data)
+                      found.add(dest)
+                      print('EXACT_MILLIE_INPUT_VERIFIED',dest,h)
+          if found!=set(expected.values()):
+              raise SystemExit('Missing exact integration input split files: '+str(set(expected.values())-found))
+          PY
+          fi
+      - name: Start official Android 10 redroid and verify real ABI
+        run: |
+          set -euo pipefail
+          docker pull redroid/redroid:10.0.0-250907
+          docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}} {{index .RepoDigests 0}}'
+          docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 90); do
+            adb connect 127.0.0.1:5555 || true
+            if [[ "$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' reader-redroid)" != true ]]; then echo CONTAINER_STOPPED; docker logs reader-redroid; exit 1; fi
+            sleep 2
+          done
+          export ANDROID_SERIAL=127.0.0.1:5555
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          echo REDROID_API="$(adb shell getprop ro.build.version.sdk)"
+          echo REDROID_ABIS="$(adb shell getprop ro.product.cpu.abilist)"
+          echo REDROID_NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge)"
+          adb shell 'ls -l /system/lib64/*translation* /system/lib64/*houdini* 2>/dev/null' || true
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
+          python -u full-module-trial/device_original_standalone.py --name millie --package kr.co.millie.millieshelf input/*.apk
+      - name: Report runtime and stop temporary container
+        if: always()
+        run: |
+          docker ps -a
+          docker logs reader-redroid 2>&1 | tail -80 || true
+          docker rm -f reader-redroid || true
+          rm -rf input work
