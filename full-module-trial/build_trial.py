@@ -136,7 +136,7 @@ if signed_sdk!=[(16,a.min_api)]:
     raise ValueError(('Signed binary manifest minSdk mismatch',signed_sdk,a.min_api))
 if len(sdk_lines)!=1:
     raise ValueError(('Expected exactly one AAPT2 SDK attribute',sdk_lines))
-value=re.search(r'\(type 0x10\)\s*(0x[0-9a-fA-F]+|\d+)\s*$',sdk_lines[0])
+value=re.search(r'=\s*(?:\(type 0x10\)\s*)?(0x[0-9a-fA-F]+|\d+)\s*$',sdk_lines[0])
 if not value or int(value[1],0)!=a.min_api:
     raise ValueError(('AAPT2 minSdk mismatch',sdk_lines,a.min_api))
 audit=verify(a.output,bt)
