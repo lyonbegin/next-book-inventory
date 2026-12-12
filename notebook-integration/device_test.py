@@ -17,23 +17,31 @@ def snap(label):
  return next((line for line in a.splitlines() if "mResumedActivity" in line or "topResumedActivity=" in line),"")
 def nodes():
  adb("shell","uiautomator","dump","/sdcard/probe.xml",timeout=15,check=False)
- try:return list(ET.fromstring(adb("shell","cat","/sdcard/probe.xml",check=False)).iter("node"))
+ xml=adb("shell","cat","/sdcard/probe.xml",check=False)
+ (e/f"{seq:02}-ui.xml").write_bytes(xml)
+ try:return list(ET.fromstring(xml).iter("node"))
  except ET.ParseError:return []
-def click(text):
- for n in nodes():
+def click(text,tree=None):
+ for n in nodes() if tree is None else tree:
   if text in (n.get("text"),n.get("content-desc")):
    b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
    if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
     adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2));return True
  return False
 def logs():return adb("logcat","-d","-v","threadtime").decode(errors="replace")
-def wait(target,label,seconds=70):
+def wait(target,label,seconds=150):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
   a=snap(label)
   if target in a:return a
-  for name in ["Allow","허용","앱 사용 중에만 허용","While using the app","확인","OK","계속하기","건너뛰기"]:
-   if click(name):break
+  tree=nodes()
+  print("FOREGROUND",a,"VISIBLE",[(n.get("text"),n.get("content-desc"),n.get("bounds")) for n in tree if n.get("text") or n.get("content-desc")],flush=True)
+  acted=False
+  for name in ["Allow","허용","앱 사용 중에만 허용","While using the app","확인","OK","계속하기","건너뛰기","다음","시작하기","앱 시작하기","동의하고 시작하기","권한 허용","동의","계속","동의 및 계속","확인 및 시작하기"]:
+   if click(name,tree):acted=True;break
+  if not acted and "PermissionActivity" in a:
+   size=adb("shell","wm","size").decode(); dims=re.findall(r"(\\d+)x(\\d+)",size)
+   w,h=map(int,dims[-1]);adb("shell","input","swipe",str(w//2),str(int(h*.83)),str(w//2),str(int(h*.30)),"450")
   time.sleep(2)
  raise RuntimeError("foreground missing "+target)
 def choose(name):
