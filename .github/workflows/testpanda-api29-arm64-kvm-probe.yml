@@ -31,13 +31,93 @@ jobs:
           ls -l /dev/kvm | tee evidence/kvm.txt
           test -r /dev/kvm && test -w /dev/kvm
           grep -m1 -E 'vmx|svm' /proc/cpuinfo > evidence/cpu.txt
-          sdkmanager 'emulator' 'platform-tools'
+          test -x "$ANDROID_HOME/emulator/emulator" || sdkmanager 'emulator'
+          test -x "$ANDROID_HOME/platform-tools/adb" || sdkmanager 'platform-tools'
           "$ANDROID_HOME/emulator/emulator" -accel-check | tee evidence/accel.txt
+      - name: Resolve SDK path
+        id: sdk-path
+        run: echo "dir=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+      - name: Restore Android SDK and system image cache
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.sdk-path.outputs.dir }}/platforms/android-29
+            ${{ steps.sdk-path.outputs.dir }}/build-tools/35.0.0
+            ${{ steps.sdk-path.outputs.dir }}/ndk/27.2.12479018
+            ${{ steps.sdk-path.outputs.dir }}/system-images/android-30/google_apis/x86_64
+          key: sdk29-api30-google-apis-x86_64-ndk27-ubuntu24-v1
+      - name: Install only missing SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          echo "SDK_CACHE_HIT=${{ steps.sdk-cache.outputs.cache-hit }}" | tee evidence/sdk-cache.txt
+          test -s "$ANDROID_HOME/platforms/android-29/android.jar" || sdkmanager 'platforms;android-29'
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || sdkmanager 'build-tools;35.0.0'
+          test -x "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" || sdkmanager 'ndk;27.2.12479018'
+          test -s "$ANDROID_HOME/system-images/android-30/google_apis/x86_64/system.img" || sdkmanager 'system-images;android-30;google_apis;x86_64'
+      - name: Save SDK components before app testing
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.sdk-path.outputs.dir }}/platforms/android-29
+            ${{ steps.sdk-path.outputs.dir }}/build-tools/35.0.0
+            ${{ steps.sdk-path.outputs.dir }}/ndk/27.2.12479018
+            ${{ steps.sdk-path.outputs.dir }}/system-images/android-30/google_apis/x86_64
+          key: sdk29-api30-google-apis-x86_64-ndk27-ubuntu24-v1
+      - name: Compute snapshot compatibility key
+        id: avd-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$( { "$ANDROID_HOME/emulator/emulator" -version 2>&1 | head -n 1; cat "$ANDROID_HOME/system-images/android-30/google_apis/x86_64/source.properties"; } | sha256sum | cut -c1-24 )
+          echo "key=avd-api30-google-x86_64-pixel6-4core-4096m-8g-v1-$key" >> "$GITHUB_OUTPUT"
+      - name: Restore clean AVD snapshot
+        id: avd-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/avd
+          key: ${{ steps.avd-key.outputs.key }}
+      - name: Create clean AVD and save initial snapshot (first run only)
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: TestPanda_API30
+          cores: 4
+          ram-size: 4096M
+          disk-size: 8192M
+          force-avd-creation: false
+          disable-animations: false
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -noaudio -no-boot-anim -accel on
+          script: |
+            adb shell getprop ro.build.version.sdk | grep -qx 30
+            adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
+            adb shell getprop ro.dalvik.vm.native.bridge | grep -q libndk_translation.so
+            echo CLEAN_AVD_BASELINE_READY
+      - name: Verify baseline snapshot exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "AVD_CACHE_HIT=${{ steps.avd-cache.outputs.cache-hit }}" | tee evidence/avd-cache.txt
+          find ~/.android/avd -path '*/snapshots/*/snapshot.pb' -type f -print | tee evidence/snapshot-files.txt
+          test -s evidence/snapshot-files.txt
+      - name: Save clean AVD before installing any test app
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.android/avd
+          key: ${{ steps.avd-key.outputs.key }}
       - name: Compile API 29 ARM64-only JNI environment probe
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-29' 'build-tools;35.0.0' 'ndk;27.2.12479018'
           J="$ANDROID_HOME/platforms/android-29/android.jar"
           B="$ANDROID_HOME/build-tools/35.0.0"
           N="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -87,11 +167,14 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          avd-name: TestPanda_API30
           cores: 4
           ram-size: 4096M
+          disk-size: 8192M
+          force-avd-creation: false
           disable-animations: true
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim -accel on
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot-save -noaudio -no-boot-anim -accel on
           script: bash diagnostics/kvm-api29-probe.sh
       - uses: actions/upload-artifact@v4
         if: always()
