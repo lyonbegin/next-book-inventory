@@ -58,9 +58,6 @@ final class FloatingSwitchMenu {
         choices.setVisibility(View.GONE);
         if(!FourStartupGate.allowMenu(a)){detach(a);return;}
         if(cls.equals(a.getClass().getName()))return;
-        if(GuestRuntime.guestEntry(cls)&&android.os.Build.VERSION.SDK_INT<30){
-            Toast.makeText(a,"밀리·윌라 전환은 Android 11 이상에서 지원됩니다.",Toast.LENGTH_LONG).show();return;
-        }
         Log.i(TAG,"FLOAT_MENU_CLICK "+cls);
         // Real explicit Android launch request; do not replace this with a mock Activity.
         try {
