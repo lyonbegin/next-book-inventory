@@ -2,7 +2,7 @@ name: Rebuild four-module trial directly on KVM runner
 on:
   push:
     branches: [feat/millie-welaaa-full-modules-20261212]
-    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py', 'full-module-trial/device_guest_focus.py', 'full-module-trial/GuestRuntime.java', 'full-module-trial/FloatingSwitchMenu.java']
+    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py', 'full-module-trial/device_guest_focus.py', 'full-module-trial/GuestRuntime.java', 'full-module-trial/FloatingSwitchMenu.java', 'full-module-trial/ModuleActivityFactory.java', 'full-module-trial/build_trial.py']
 permissions:
   contents: read
   actions: read
@@ -84,12 +84,8 @@ jobs:
           bt="$ANDROID_HOME/build-tools/35.0.0"
           test -f "$sdk" || sdkmanager 'platforms;android-35'
           test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
-          ecjpath='org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar'
-          if ! curl -fsSL --retry 4 --retry-delay 10 --max-time 120 "https://repo.maven.apache.org/maven2/$ecjpath" -o work/ecj.jar; then
-            curl -fsSL --retry 3 --retry-delay 10 --max-time 120 "https://repo1.maven.org/maven2/$ecjpath" -o work/ecj.jar
-          fi
-          unzip -tq work/ecj.jar
-          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$bt" --sdk "$sdk" --ecj work/ecj.jar --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
+          javac -version
+          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$bt" --sdk "$sdk" --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
           "$bt/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
