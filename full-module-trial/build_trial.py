@@ -1,0 +1,84 @@
+"""Build a local signed ARM64 trial. Requires aapt2, D8, ECJ, java, keytool and apksigner."""
+import argparse,os,sys,subprocess,zipfile,hashlib,shutil,json,re,copy
+from pathlib import Path
+from guest_manifest import merge
+from pool_check import pool,ROOT
+p=argparse.ArgumentParser()
+for k in ['host','millie','willa','bt','sdk','ecj','work','output']:p.add_argument('--'+k,type=Path,required=True)
+p.add_argument('--reuse-pool',action='store_true')
+a=p.parse_args()
+def run(*args):
+    subprocess.run(list(map(str,args)),check=True)
+def digest(f):
+    with open(f,'rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+w=a.work;bt=a.bt
+for folder in ('classes','dex','src','parts','store'):(w/folder).mkdir(parents=True,exist_ok=True)
+if not a.reuse_pool:pool(a.host,a.millie,a.willa,w,bt/'aapt2')
+check=json.loads((w/'verified.json').read_text())
+assert check['host_sha256']==digest(a.host)
+with zipfile.ZipFile(a.host) as host:
+    store=w/'store/base.apk'
+    store.write_bytes(host.read('assets/modules/store/base.apk'))
+    with zipfile.ZipFile(store) as z:(w/'store/store-manifest.xml').write_bytes(z.read('AndroidManifest.xml'))
+    (w/'store/pool-report.json').write_text(json.dumps({'probe_id':'0x7f13507f'}))
+    manifest,report=merge(host.read('AndroidManifest.xml'),{o:(w/o/'store-manifest.xml').read_bytes() for o in ['millie','willa']})
+os.environ['PYTHONPATH']=str(ROOT/'activity-all-trial')
+run(sys.executable,ROOT/'ebook-host-trial/generate_registry.py',store,w/'src',w/'registry.json')
+run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w/'store',w/'src')
+sources=[ROOT/'startup-init-trial'/(n+'.java') for n in ['ModuleLoader','ModuleFiles','ModuleContext']]
+sources+=[ROOT/'unified-resource-trial/src/ModuleResources.java',ROOT/'unified-resource-trial/floating/StartupTrialBridge.java']
+sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','FloatingSwitchMenu']]
+run('java','-jar',a.ecj,'-proc:none','-1.8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
+with zipfile.ZipFile(w/'bridge.jar','w') as jar:
+    for path in (w/'classes').rglob('*.class'):jar.write(path,path.relative_to(w/'classes'))
+run(bt/'d8','--lib',a.sdk,'--min-api','24','--output',w/'dex',w/'bridge.jar')
+assert len(list((w/'dex').glob('*.dex')))==1
+modules={'millie':[],'willa':[('base.apk',a.willa)]}
+with zipfile.ZipFile(a.millie) as z:
+    for e in sorted(z.infolist(),key=lambda item:item.filename):
+        if not e.filename.endswith('.apk'):continue
+        dst=w/'parts'/Path(e.filename).name
+        with z.open(e) as src,dst.open('wb') as out:shutil.copyfileobj(src,out)
+        with zipfile.ZipFile(dst) as part:
+            if 'classes.dex' in part.namelist():modules['millie'].insert(0,('base.apk',dst))
+            else:modules['millie'].append((dst.name,dst))
+sig=re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
+with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as out:
+    for e in host.infolist():
+        n=e.filename
+        if sig.match(n):continue
+        if n=='AndroidManifest.xml':data=manifest
+        elif n=='classes7.dex':data=(w/'dex/classes.dex').read_bytes()
+        elif n=='resources.arsc':data=(w/'willa/resources.arsc').read_bytes()
+        else:data=host.read(n)
+        out.writestr(copy.copy(e),data)
+    for owner,parts in modules.items():
+        with zipfile.ZipFile(w/owner/'store-res.zip') as resources:
+            for e in resources.infolist():out.writestr(copy.copy(e),resources.read(e))
+        root='assets/modules/'+owner+'/'
+        rows=[]
+        for name,f in parts:
+            rows.append(name+'\t'+digest(f)+'\n')
+            out.write(f,root+name,compress_type=zipfile.ZIP_DEFLATED,compresslevel=6)
+        out.writestr(root+'parts.tsv',''.join(rows))
+        report[owner]['parts']=len(rows)
+run(bt/'zipalign','-P','16','-f','4',w/'unsigned.apk',w/'aligned.apk')
+if not (w/'debug.jks').exists():
+    run('keytool','-genkeypair','-keystore',w/'debug.jks','-storepass','android','-keypass','android','-alias','debug','-dname','CN=Reader Trial','-keyalg','RSA','-keysize','2048','-validity','3650')
+run(bt/'apksigner','sign','--ks',w/'debug.jks','--ks-pass','pass:android','--v4-signing-enabled','false','--out',a.output,w/'aligned.apk')
+run(bt/'apksigner','verify','--verbose',a.output)
+run(bt/'zipalign','-c','-P','16','4',a.output)
+with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
+    assert len(z.namelist())==len(set(z.namelist())) and z.testzip() is None
+    for name in host.namelist():
+        if not sig.match(name) and name not in ['classes7.dex','resources.arsc','AndroidManifest.xml']:assert z.read(name)==host.read(name),name
+    for owner,parts in modules.items():
+        for name,path in parts:
+            with z.open('assets/modules/'+owner+'/'+name) as f:assert hashlib.file_digest(f,'sha256').hexdigest()==digest(path)
+    assert z.read('resources.arsc')==(w/'willa/resources.arsc').read_bytes()
+xml=subprocess.check_output([bt/'aapt2','dump','xmltree','--file','AndroidManifest.xml',a.output],text=True)
+assert sum('android.intent.category.LAUNCHER' in line for line in xml.splitlines())==1
+for n in ['MainTabActivity','youngkangapp.scene.activity.MainActivity','MainV3Activity','testmungo.mok.android.ui.activity.main.MainActivity']:assert n in xml,n
+report.update(resources=check,sha256=digest(a.output),size=a.output.stat().st_size,verification='static only; no runtime verdict')
+(w/'trial-report.json').write_text(json.dumps(report,indent=2)+'\n')
+print(report)

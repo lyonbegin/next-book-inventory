@@ -1,0 +1,46 @@
+{
+  "millie": {
+    "aliases": 21,
+    "skipped_metadata": 6,
+    "activity": 87,
+    "service": 21,
+    "provider": 12,
+    "receiver": 14,
+    "parts": 4
+  },
+  "willa": {
+    "aliases": 50,
+    "skipped_metadata": 7,
+    "activity": 34,
+    "service": 20,
+    "receiver": 24,
+    "provider": 7,
+    "parts": 1
+  },
+  "resources": {
+    "host_sha256": "184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221",
+    "source": [
+      "config.mdpi.apk"
+    ],
+    "old": "0x7f08023e",
+    "new": "0x7f08533d",
+    "references": {
+      "ks_millie_exo_legacy_controls_fastforward": "0x7f08534c",
+      "ks_millie_exo_notification_fastforward": "0x7f08535a",
+      "ks_millie_exo_styled_controls_simple_fastforward": "0x7f085375"
+    },
+    "icons": [
+      "res/drawable-anydpi-v21/ks_millie_split3_exo_icon_fastforward.xml"
+    ],
+    "millie_ids": 14166,
+    "willa_ids": 10771,
+    "total": 41275,
+    "missing_paths": 0,
+    "all_paths": 12691,
+    "independent_decode": "aapt2 resources + icon xmltree",
+    "scope": "static resource verification"
+  },
+  "sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "size": 503515312,
+  "verification": "static only; no runtime verdict"
+}
