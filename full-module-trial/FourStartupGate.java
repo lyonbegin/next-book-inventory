@@ -37,7 +37,12 @@ final class FourStartupGate {
         main.post(()->start(0));
     }
     static boolean allowMenu(Activity activity){
-        if(GuestRuntime.frameworkApplication())return GuestRuntime.current(GuestRuntime.MILLIE)&&activity.getApplication()!=null;
+        if(GuestRuntime.current(GuestRuntime.MILLIE)){
+            Application app=activity.getApplication();
+            return Application.getProcessName().endsWith(":millie")
+                && app instanceof GuestBootstrapApplication
+                && ((GuestBootstrapApplication)app).readyForMenu();
+        }
         if(GuestRuntime.active())return GuestStartupService.readyHere();
         foreground=new WeakReference<>(activity);
         return menuReady();

@@ -1,7 +1,7 @@
-name: Native Android 10 ARM64 four-module compile and actual guest UI test
+name: Reader ARM64 module context build and floating entry test
 on:
   push:
-    branches: [fix/four-reader-native29-context-20261212]
+    branches: [fix/reader-millie-modulecontext-arm64-20261212]
     paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json', '.github/workflows/reader-native29-rebuild.yml']
   workflow_dispatch:
     inputs:
@@ -210,6 +210,152 @@ jobs:
           if not dest.exists():raise SystemExit('No APK with supplied SHA256')
           print('EXISTING_APK_REUSED_NO_COMPILE',expected)
           PY
+      - name: Encrypt signed build for private delivery
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
+        run: |
+          set -euo pipefail
+          cat > work/receiver.crt <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEHzCCAoegAwIBAgIUS25moYDQsDYEf06Ga4Vik2i8ndgwDQYJKoZIhvcNAQEL
+          BQAwHzEdMBsGA1UEAwwUUmVhZGVyIEJ1aWxkIFJlY2VpcHQwHhcNMjYxMjEyMTQ1
+          MjEwWhcNMjYxMjE3MTQ1MjEwWjAfMR0wGwYDVQQDDBRSZWFkZXIgQnVpbGQgUmVj
+          ZWlwdDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBAJ8OAPZ4QjAWgNEJ
+          vJuTP57yBflxlcZuGVhIUpjCLgQNPLJSFk4aJ9GabkTR09paRMaUO959G/M8wdis
+          v+42TgbO4aroDPgwt5ge7eLfKKPZVV4OyIzzGWG3Fs8iZ/kgN8VXpVUY5aIlRRm4
+          +nbwEWk11/qrOxBPrfoDQtjcNjCeR8tocCuuXOproR0HYxoojBXs8cQt7s7OEjZa
+          gIPUnip3iaNnUTxjJO6nSfrDrx6iiHe3yrR53ckx9+k3VAJc5Llfv6/NadxnNcaY
+          tkqz8PTl9oSNZynrdfURwTKWMv6698PY6TmANpjjz8DrBaA7/Sb7fhNrzPv4yfxN
+          sYvopAeL5Chs6BX/biHgin61DLMIZ4xWLHfGDeP9h7pOXvhpcPLjc865R1ZUwNSD
+          WdbsCWH53hrncF29lR6ydTqHn6WtxH53rLTUgXghvzGjowimFk57PigoaHFHLd3/
+          OVjiQ0yU9Clb2JyABt14ztquRa8h/AOXVl27ZhyM8FxyDx3UuwIDAQABo1MwUTAd
+          BgNVHQ4EFgQUAmYp6F3BWNi1Ra77BI5O31/DMWAwHwYDVR0jBBgwFoAUAmYp6F3B
+          WNi1Ra77BI5O31/DMWAwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOC
+          AYEAKAmJVN/kk6rZPwYLZ4jstfMQ2V8Q51sF+PF6sVj8JVy1HyCx9VWt+x1UWaBS
+          J/H8710qVPgxTl89b2UtgIoQEwgBDmjOS8E32DGBQc/7L3oJABr//WVgnZ9/C1o6
+          /ZMi2IcbE5b6O5enrF8Q5/SRo7RbqVWbdFmZZ9FCK20ZkGDunnPf71U5kpYkOmRF
+          hSCdj8VX4FVPYpxnyzEn/P6UisNySmcr2nQO8mQNjIozuJvQTBzhnA+LZbvMod4l
+          9nQnryIpjOpzH5HFzZ0cL/DI+fY3q6gWn9BN+pJ5snc48+UcvAl/fXpWGB4+WM+2
+          DFSd+R5QD1YoU3oUMZpCWVzh9jsW+zaxIo2YAcTOjNb6ZEulqSP416TCiDsM8cZO
+          KjMUY0k3uATbMjSEbmUKg1WDiWRz2oElVDrP6H5ZgZD4z03kL7/7CoDhjOeoKoHS
+          Lcky8ngk9jWP9KB3YL5W0ARkc0S5RjREPKXR1BUqINmuoig3Nq1xxkDfx5gjtIDk
+          WjAJ
+          -----END CERTIFICATE-----
+          CERT
+          mkdir -p work/delivery
+          openssl cms -encrypt -binary -aes-256-cbc -stream -outform DER -in work/Kyobo_Four_Trial_ARM64.apk work/receiver.crt | split -d -b 47M - work/delivery/part-
+          sha256sum work/delivery/part-*
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-00') != '' }}
+        with:
+          name: reader-00
+          path: work/delivery/part-00
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-01') != '' }}
+        with:
+          name: reader-01
+          path: work/delivery/part-01
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-02') != '' }}
+        with:
+          name: reader-02
+          path: work/delivery/part-02
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-03') != '' }}
+        with:
+          name: reader-03
+          path: work/delivery/part-03
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-04') != '' }}
+        with:
+          name: reader-04
+          path: work/delivery/part-04
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-05') != '' }}
+        with:
+          name: reader-05
+          path: work/delivery/part-05
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-06') != '' }}
+        with:
+          name: reader-06
+          path: work/delivery/part-06
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-07') != '' }}
+        with:
+          name: reader-07
+          path: work/delivery/part-07
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-08') != '' }}
+        with:
+          name: reader-08
+          path: work/delivery/part-08
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-09') != '' }}
+        with:
+          name: reader-09
+          path: work/delivery/part-09
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-10') != '' }}
+        with:
+          name: reader-10
+          path: work/delivery/part-10
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-11') != '' }}
+        with:
+          name: reader-11
+          path: work/delivery/part-11
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-12') != '' }}
+        with:
+          name: reader-12
+          path: work/delivery/part-12
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-13') != '' }}
+        with:
+          name: reader-13
+          path: work/delivery/part-13
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
       - name: Restore cached Android 10 ARM64 system image
         id: image-cache
         uses: actions/cache/restore@v4

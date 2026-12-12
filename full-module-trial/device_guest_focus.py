@@ -17,6 +17,10 @@ ROUTES = {
     "윌라": "kr.co.influential.",
 }
 
+def retains_pid(initial, current):
+    """pidof can return multiple PIDs as helpers start. Track the original cohort."""
+    return not set(initial.split()).isdisjoint(current.split())
+
 def bounds_center(value):
     points = list(map(int, re.findall(r"-?\d+", value)))
     if len(points) != 4 or points[2] <= points[0] or points[3] <= points[1]:
@@ -320,7 +324,7 @@ def main():
                     print("GUEST_SAMPLE",label,json.dumps(point,ensure_ascii=False),flush=True)
                     if cold and not guest_before and guest_pid:
                         guest_before=guest_pid
-                    if not pid or pid!=before or (guest_before and guest_pid!=guest_before):
+                    if not retains_pid(before,pid) or (guest_before and not retains_pid(guest_before,guest_pid)):
                         dead=True
                         break
                     if cold and not guest_before and sample>=4:

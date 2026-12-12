@@ -17,7 +17,7 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public ClassLoader instantiateClassLoader(ClassLoader cl,ApplicationInfo info){
         ClassLoader guest=GuestRuntime.open(info);
-        if(GuestRuntime.frameworkApplication()){
+        if(GuestRuntime.current(GuestRuntime.MILLIE)){
             ClassLoader selected=original(guest).instantiateClassLoader(guest,info);
             Log.i("ReaderGuest","MILLIE_FACTORY "+original(guest).getClass().getName()+" loader="+selected.getClass().getName());
             return selected;
@@ -26,27 +26,11 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public Application instantiateApplication(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(!GuestRuntime.active())return original(cl).instantiateApplication(cl,n);
-        if(GuestRuntime.frameworkApplication()){
-            String target=GuestRuntime.applicationName();
-            long call=GuestTrace.begin("CoreComponentFactory.instantiateApplication","class="+target+" loader="+cl.getClass().getName());
-            try {
-                Application millie=original(cl).instantiateApplication(cl,target);
-                GuestTrace.end(call,"CoreComponentFactory.instantiateApplication",millie);
-                GuestRuntime.registerFrameworkApplication(millie);
-                Log.i("ReaderGuest","MILLIE_ANDROID_HANDOFF class="+millie.getClass().getName());
-                // Android's Instrumentation owns attach and onCreate from here.
-                return millie;
-            }catch(InstantiationException|IllegalAccessException|ClassNotFoundException|RuntimeException|Error failure){
-                GuestTrace.fail(call,"CoreComponentFactory.instantiateApplication",failure);
-                throw failure;
-            }
-        }
         Log.i("ReaderGuest","GUEST_BOOTSTRAP_APPLICATION "+GuestRuntime.applicationName());
         return super.instantiateApplication(ModuleActivityFactory.class.getClassLoader(),
             "kr.reader.unified.GuestBootstrapApplication");
     }
     @Override public Activity instantiateActivity(ClassLoader cl,String n,Intent i)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
-        if(GuestRuntime.frameworkApplication())GuestRuntime.attachFrameworkCallbacks();
         if(GuestRuntime.active())return original(cl).instantiateActivity(cl,GuestRuntime.resolve(n),i);
         return StoreActivityRegistry.contains(n)?super.instantiateActivity(StartupTrialBridge.requireStoreActivityLoader(),n,i):original(cl).instantiateActivity(cl,n,i);
     }

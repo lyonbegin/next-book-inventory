@@ -11,6 +11,11 @@ import android.util.Log;
 public final class GuestBootstrapApplication extends Application {
     private ModuleContext module;
     private Application original;
+    private volatile boolean initialized;
+    boolean readyForMenu(){
+        return initialized && module.getApplicationContext()==original
+            && original.getBaseContext()==module;
+    }
     @Override protected void attachBaseContext(Context base){
         long outer=GuestTrace.begin("GuestBootstrap.attachBaseContext","base="+GuestTrace.type(base));
         GuestTrace.call("Application.attachBaseContext","base="+GuestTrace.type(base),()->{super.attachBaseContext(base);return null;});
@@ -53,6 +58,7 @@ public final class GuestBootstrapApplication extends Application {
         if(original==null)throw new IllegalStateException("Guest original not attached");
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_BEGIN "+GuestRuntime.applicationName());
         GuestTrace.call("GuestApplication.onCreate","class="+GuestTrace.type(original),()->{StartupTrialBridge.createModule(original);return null;});
+        initialized=true;
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_RETURN "+GuestRuntime.applicationName());
     }
     @Override public Context getApplicationContext(){return original==null?super.getApplicationContext():original;}

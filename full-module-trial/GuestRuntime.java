@@ -20,7 +20,6 @@ public final class GuestRuntime {
     private static String owner;
     private static Application app;
     private static ClassLoader loader;
-    static boolean frameworkApplication(){return "millie".equals(owner);}
     private static ModuleFiles files;
     private static final List<File> apks=new ArrayList<>();
     static boolean active(){return owner!=null;}
@@ -131,7 +130,6 @@ public final class GuestRuntime {
     private static ModuleContext moduleContext;
     static ClassLoader guestLoader(){if(loader==null)throw new IllegalStateException("Guest classloader not ready");return loader;}
     static synchronized ModuleContext newContext(Context base){
-        if(frameworkApplication())throw new IllegalStateException("No nested Millie context");
         if(moduleContext==null){
             ModuleResources resources=GuestTrace.call("GuestPool.create","owner="+owner+" base="+GuestTrace.type(base),()->GuestPool.create(base,files));
             moduleContext=GuestTrace.call("ModuleContext.new","owner="+owner+" theme=0x"+Integer.toHexString(resources.defaultThemeId),
@@ -141,12 +139,6 @@ public final class GuestRuntime {
         return moduleContext;
     }
     static void prepareResources(){
-        if(frameworkApplication()){
-            if(app==null||app.getBaseContext()==null)throw new IllegalStateException("Missing Android application context");
-            attachFrameworkCallbacks();
-            Log.i("ReaderGuest","MILLIE_ANDROID_ATTACHED base="+app.getBaseContext().getClass().getName());
-            return;
-        }
         if(app==null||moduleContext==null||app.getResources()!=moduleContext.getResources())
             throw new IllegalStateException("Guest application resource context not ready");
         Log.i("ReaderGuest","GUEST_PROVIDER_CONTEXT_READY "+owner);
@@ -154,7 +146,7 @@ public final class GuestRuntime {
     private static void checkActivityContext(Activity activity){
         // Android attaches Activity contexts itself. Do not silently let a
         // mismatched host resource namespace masquerade as the guest UI.
-        Context context=frameworkApplication()?app:moduleContext;
+        Context context=moduleContext;
         if(context==null)throw new IllegalStateException("Missing application context");
         Resources expected=context.getResources(), actual=activity.getResources();
         String resourcePackage=activity.getPackageName();
@@ -168,14 +160,6 @@ public final class GuestRuntime {
             throw new IllegalStateException("Guest activity resource namespace does not match its unified table");
         }
         Log.i("ReaderGuest","GUEST_ACTIVITY_RESOURCE_CONTEXT_VERIFIED "+owner);
-    }
-    static void registerFrameworkApplication(Application application){
-        app=application;
-    }
-    static synchronized void attachFrameworkCallbacks(){
-        if(!frameworkApplication()||callbacksInstalled||app==null||app.getBaseContext()==null)return;
-        Log.i("ReaderGuest","MILLIE_FRAMEWORK_CONTEXT "+app.getBaseContext().getClass().getName());
-        bind(app);
     }
     private static boolean callbacksInstalled;
     static void bind(Application a){
