@@ -121,15 +121,16 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
-      - name: Start official Android 10 redroid and verify real ABI
+      - name: Start Android 10 ARM64 runtime and verify ABI
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           docker pull redroid/redroid:10.0.0-250907
           docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}} {{index .RepoDigests 0}}'
           docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
           for i in $(seq 1 90); do
-            adb connect 127.0.0.1:5555 || true
-            if [[ "$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            timeout 10s adb connect 127.0.0.1:5555 || true
+            if [[ "$(timeout 10s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
             if [[ "$(docker inspect --format '{{.State.Running}}' reader-redroid)" != true ]]; then echo CONTAINER_STOPPED; docker logs reader-redroid; exit 1; fi
             sleep 2
           done
@@ -141,11 +142,20 @@ jobs:
           adb shell 'ls -l /system/lib64/*translation* /system/lib64/*houdini* 2>/dev/null' || true
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
           adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
-          python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 600 --out evidence/device
+          echo "ANDROID_SERIAL=127.0.0.1:5555" >> "$GITHUB_ENV"
+          echo "NATIVE_ANDROID29_ARM64_BOOT_PASS"
+      - name: Install and start exact integrated APK, test guest UI
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
       - name: Report runtime verdict and remove temporary test files
         if: always()
         run: |
           if test -f evidence/device/result.json; then jq '{api,abi,sha256,installed_sha256,install,startup,startup_exit_records,initial_main,pass,routes,error}' evidence/device/result.json; fi
+          timeout 20s adb -s 127.0.0.1:5555 shell pm path com.kyobo.ebook.common.b2c || true
+          timeout 20s adb -s 127.0.0.1:5555 logcat -d -s ReaderGuest:I FourStartup:I AndroidRuntime:E | tail -180 || true
+          timeout 20s adb -s 127.0.0.1:5555 shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
           docker ps -a
           docker rm -f reader-redroid || true
           rm -rf input work
