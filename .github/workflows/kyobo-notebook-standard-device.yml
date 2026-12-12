@@ -27,6 +27,21 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Handle optional ARS permission and runtime dialogs in test only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("notebook-integration/device_test.py")
+          s=p.read_text()
+          old='  acted=False'
+          assert s.count(old)==1
+          s=s.replace(old, '  if "PermissionActivity" in a and click("허용안함",tree):time.sleep(2);continue\n'+old)
+          old='  if click(name):return'
+          assert s.count(old)==1
+          s=s.replace(old, '  tree=nodes()\n  if click("Allow",tree):time.sleep(2);continue\n  if click(name,tree):return')
+          p.write_text(s)
+          PY
+          python3 -m py_compile notebook-integration/device_test.py
       - name: Standard Android API 36 exercise
         uses: reactivecircus/android-emulator-runner@v2
         with:
