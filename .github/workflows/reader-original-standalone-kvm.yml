@@ -1,4 +1,4 @@
-name: Compare untouched Millie and Willa on Android 10 KVM
+name: Test original readers on Android 10 Google Play x86_64
 on:
   push:
     branches: [fix/four-reader-startup-gate-20261212]
@@ -62,7 +62,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
-          target: google_apis
+          target: google_apis_playstore
           arch: x86_64
           profile: pixel_6
           cores: 4
@@ -72,6 +72,11 @@ jobs:
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: |
             $ANDROID_HOME/emulator/emulator -accel-check
+            adb shell getprop ro.build.version.sdk
+            adb shell getprop ro.product.cpu.abilist
+            adb shell getprop ro.dalvik.vm.native.bridge
+            adb shell getprop ro.enable.native.bridge.exec
+            adb shell pm path com.android.vending
             python -u full-module-trial/device_original_standalone.py --name ${{ matrix.app }} --package ${{ matrix.app == 'millie' && 'kr.co.millie.millieshelf' || 'kr.co.influential.youngkangapp' }} input/*.apk
       - name: Remove temporary APKs
         if: always()
