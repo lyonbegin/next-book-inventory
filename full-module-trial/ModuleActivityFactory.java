@@ -3,6 +3,7 @@ package kr.reader.unified;
 import android.app.*;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
+import android.util.Log;
 
 /** Delegates original eBook components unchanged and routes only registered store classes. */
 public final class ModuleActivityFactory extends AppComponentFactory {
@@ -20,8 +21,12 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public Application instantiateApplication(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(!GuestRuntime.active())return original(cl).instantiateApplication(cl,n);
-        Application app=original(cl).instantiateApplication(cl,GuestRuntime.applicationName());
+        String applicationName=GuestRuntime.applicationName();
+        Log.i("ReaderGuest","APPLICATION_INSTANTIATE_BEGIN "+applicationName);
+        Application app=original(cl).instantiateApplication(cl,applicationName);
+        Log.i("ReaderGuest","APPLICATION_INSTANTIATE_RETURN "+applicationName);
         GuestRuntime.bind(app);
+        Log.i("ReaderGuest","APPLICATION_BIND_RETURN "+applicationName);
         return app;
     }
     @Override public Activity instantiateActivity(ClassLoader cl,String n,Intent i)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
@@ -44,3 +49,4 @@ public final class ModuleActivityFactory extends AppComponentFactory {
         return StoreComponentRegistry.provider(n)?super.instantiateProvider(StartupTrialBridge.requireStoreProviderLoader(),n):original(cl).instantiateProvider(cl,n);
     }
 }
+

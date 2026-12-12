@@ -1,0 +1,32 @@
+{
+  "scope": "User-provided on-device log analysis; no raw log or identifying device paths committed",
+  "apk_variant": "Kyobo_Four_Trial_ARM64.apk",
+  "module_digest_matches_trial": true,
+  "observed": {
+    "process_suffix": ":millie",
+    "exit_reason": "EXIT_SELF",
+    "exit_status": 1,
+    "exit_count": 3,
+    "staged_resource_tables": 3,
+    "classloader_warning": "Unsupported class loader",
+    "native_library": "libloader.so",
+    "native_load_result": "ok",
+    "last_two_native_to_exit_ms": [
+      107,
+      92
+    ],
+    "intro_activity_pending": true,
+    "java_fatal_exception_in_guest": false
+  },
+  "diagnosis": "Guest process exits after native library load; exact reason for the native exit is not in these logs. The unsupported custom classloader is a separate observed compatibility warning.",
+  "changes": [
+    "Replace anonymous PathClassLoader subclass with standard Android DelegateLastClassLoader for normal bridge compatibility",
+    "Log Application instantiation and bind boundaries; do not change native library or exit behavior"
+  ],
+  "validation": {
+    "android_compile": true,
+    "d8_compile": true,
+    "bridge_dex_sha256": "fb7014f2585148efc094660785bd1a76b8a38a1a732408850aafd5994603a5f0",
+    "device_retest": false
+  }
+}

@@ -6,7 +6,7 @@ import android.content.res.*;
 import android.content.res.loader.*;
 import android.os.*;
 import android.util.Log;
-import dalvik.system.PathClassLoader;
+import dalvik.system.DelegateLastClassLoader;
 import java.io.*;
 import java.util.*;
 import java.util.zip.*;
@@ -90,12 +90,12 @@ public final class GuestRuntime {
                 }
             }
             if(paths.isEmpty()||libs.isEmpty())throw new IOException("Missing module code or libraries");
-            loader=new PathClassLoader(String.join(":",paths),String.join(":",libs),Object.class.getClassLoader()){
-                protected Class<?> loadClass(String n,boolean resolve)throws ClassNotFoundException{
-                    if(n.startsWith("kr.reader.unified."))return GuestRuntime.class.getClassLoader().loadClass(n);
-                    return super.loadClass(n,resolve);
-                }
-            };
+            // Use the Android standard delegate-last loader rather than an anonymous
+            // PathClassLoader subclass. Guest classes retain priority; our bridge
+            // remains available from the parent if a component needs it.
+            loader=new DelegateLastClassLoader(String.join(":",paths),String.join(":",libs),
+                    GuestRuntime.class.getClassLoader());
+            Log.i("ReaderGuest",owner+" classloader "+loader.getClass().getName());
             Log.i("ReaderGuest",owner+" staged "+apks.size()+" tables");
             return loader;
         }catch(Exception e){throw new IllegalStateException("Cannot stage "+owner,e);}
