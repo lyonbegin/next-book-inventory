@@ -1,0 +1,19 @@
+{
+  "scope": "Signed APK, outer resources and manifest only",
+  "sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "resource_ids": 41275,
+  "paths": 12691,
+  "unresolved_local_ids": 0,
+  "target": "0x7f08533d",
+  "aliases": [
+    "ks_millie_exo_legacy_controls_fastforward",
+    "ks_millie_exo_notification_fastforward",
+    "ks_millie_exo_styled_controls_simple_fastforward"
+  ],
+  "vectors": [
+    "res/drawable-anydpi-v21/ks_millie_split3_exo_icon_fastforward.xml"
+  ],
+  "local_table_references": 30305,
+  "binary_xml_files": 8258,
+  "local_xml_references": 55110
+}

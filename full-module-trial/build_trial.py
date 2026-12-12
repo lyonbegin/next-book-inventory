@@ -2,6 +2,7 @@
 import argparse,os,sys,subprocess,zipfile,hashlib,shutil,json,re,copy
 from pathlib import Path
 from guest_manifest import merge
+from verify_apk import verify
 from pool_check import pool,ROOT
 p=argparse.ArgumentParser()
 for k in ['host','millie','willa','bt','sdk','ecj','work','output']:p.add_argument('--'+k,type=Path,required=True)
@@ -67,7 +68,6 @@ if not (w/'debug.jks').exists():
     run('keytool','-genkeypair','-keystore',w/'debug.jks','-storepass','android','-keypass','android','-alias','debug','-dname','CN=Reader Trial','-keyalg','RSA','-keysize','2048','-validity','3650')
 run(bt/'apksigner','sign','--ks',w/'debug.jks','--ks-pass','pass:android','--v4-signing-enabled','false','--out',a.output,w/'aligned.apk')
 run(bt/'apksigner','verify','--verbose',a.output)
-run(bt/'zipalign','-c','-P','16','4',a.output)
 with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
     assert len(z.namelist())==len(set(z.namelist())) and z.testzip() is None
     for name in host.namelist():
@@ -79,6 +79,9 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
 xml=subprocess.check_output([bt/'aapt2','dump','xmltree','--file','AndroidManifest.xml',a.output],text=True)
 assert sum('android.intent.category.LAUNCHER' in line for line in xml.splitlines())==1
 for n in ['MainTabActivity','youngkangapp.scene.activity.MainActivity','MainV3Activity','testmungo.mok.android.ui.activity.main.MainActivity']:assert n in xml,n
-report.update(resources=check,sha256=digest(a.output),size=a.output.stat().st_size,verification='static only; no runtime verdict')
+audit=verify(a.output,bt)
+assert audit['target']==check['new']
+(w/'signed-qa.json').write_text(json.dumps(audit,indent=2)+'\n')
+report.update(resources=check,sha256=audit['sha256'],size=a.output.stat().st_size,verification='static only; no runtime verdict')
 (w/'trial-report.json').write_text(json.dumps(report,indent=2)+'\n')
 print(report)
