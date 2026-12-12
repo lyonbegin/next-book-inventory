@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           mkdir -p evidence
           sha256sum input/Kyobo_Integrated_Floating_Switch.apk | tee evidence/input-sha256.txt
-          echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
+          echo '9868eca844e0b6326704b0ee47c6a0e6a29dd639f591631fb1fb1733db8f8fce  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
       - name: Enable KVM using previously successful runner settings
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
