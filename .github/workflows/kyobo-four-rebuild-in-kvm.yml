@@ -1,0 +1,129 @@
+name: Rebuild four-module trial directly on KVM runner
+on:
+  push:
+    branches: [feat/millie-welaaa-full-modules-20261212]
+    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Audit repository source and existing runner input assets
+        run: |
+          set -euo pipefail
+          mkdir -p input evidence work
+          git rev-parse HEAD
+          test -s full-module-trial/build_trial.py
+          test -s full-module-trial/pool_check.py
+          test -s full-module-trial/verify_apk.py
+          echo SOURCE_FILES_PRESENT
+          for repo in "$GITHUB_REPOSITORY" lyonbegin/hitel-room; do
+            name="${repo##*/}"
+            gh api --paginate "repos/$repo/actions/artifacts?per_page=100" --jq '.artifacts[] | {id,name,size_in_bytes,expired}' > "evidence/$name-artifacts.jsonl" || true
+            grep -Ei 'millie|willa|welaaa|full-module|four-module|four-trial|original-apk|originals|guest' "evidence/$name-artifacts.jsonl" || true
+          done
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[] | {key,ref,size_in_bytes}' > evidence/cache-inventory.jsonl || true
+          grep -Ei 'millie|willa|welaaa|full-module|four|original' evidence/cache-inventory.jsonl || true
+          find . -type f \( -iname '*.apk' -o -iname '*.xapk' \) -print
+      - name: Restore exact known Kyobo baseline artifact
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16498056736/zip" > work/host.zip
+          unzip -j work/host.zip 'Kyobo_Integrated_Floating_Switch.apk' -d input
+          echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
+      - name: Recover exact guest inputs from repository artifacts
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,hashlib,subprocess,zipfile,io
+          from pathlib import Path
+          expected={
+            '08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9':'base.apk',
+            'e2cdcc3612d8d4bbca47a4cd2e305335262319b627fe290d0fe13936d44765e6':'config.arm64_v8a.apk',
+            'b8425c7956269f0dca8e591d83332779d65624b2f9052cf8cbb1b7aa7e54edf3':'config.en.apk',
+            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk',
+            'b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87':'willa.apk'
+          }
+          found={}
+          def inspect(data,depth=0):
+              digest=hashlib.sha256(data).hexdigest()
+              if digest in expected:
+                  found[expected[digest]]=data
+                  print('VERIFIED_INPUT',expected[digest],flush=True)
+                  return
+              if depth>=3:return
+              try:
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      for i in z.infolist():
+                          if i.filename.lower().endswith(('.apk','.xapk','.zip')) and i.file_size<=650_000_000:
+                              inspect(z.read(i),depth+1)
+              except (zipfile.BadZipFile, OSError):pass
+          for p in Path('.').rglob('*'):
+              if p.is_file() and p.suffix.lower() in ('.apk','.xapk') and not p.name.startswith('Kyobo_Integrated'):
+                  inspect(p.read_bytes())
+          for repo in ('next-book-inventory','hitel-room'):
+              for line in Path('evidence/'+repo+'-artifacts.jsonl').read_text().splitlines():
+                  a=json.loads(line)
+                  name=a['name'].lower()
+                  if a['expired'] or a['size_in_bytes']>650_000_000:continue
+                  if not any(k in name for k in ('millie','willa','welaaa','full-module','four-module','four-trial','original-apk','originals','guest')):continue
+                  print('CHECKING_EXISTING_ARTIFACT',repo,a['id'],a['name'],flush=True)
+                  p=subprocess.run(['gh','api',f'repos/lyonbegin/{repo}/actions/artifacts/{a["id"]}/zip'],capture_output=True)
+                  if p.returncode==0:inspect(p.stdout)
+                  if len(found)==len(expected):break
+              if len(found)==len(expected):break
+          missing=sorted(set(expected.values())-found.keys())
+          print('MISSING_INPUTS',json.dumps(missing),flush=True)
+          if missing:raise SystemExit('Exact original guest binary inputs not found in accessible GitHub artifacts or checked-out source')
+          with zipfile.ZipFile('input/millie.xapk','w',zipfile.ZIP_DEFLATED) as z:
+              for n,data in found.items():
+                  if n!='willa.apk':z.writestr(n,data)
+          Path('input/willa.apk').write_bytes(found['willa.apk'])
+          print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
+          PY
+      - name: Compile entire four-module APK on same runner
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar -o work/ecj.jar
+          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$bt" --sdk "$sdk" --ecj work/ecj.jar --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
+          "$bt/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
+          sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
+          echo FOUR_MODULE_BUILD_PASS
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install freshly compiled APK and verify four routes
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 480
+          script: python -u full-module-trial/device_roundtrip_strict.py --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 600 --out evidence/device
+      - name: Report runtime verdict and remove temporary binaries
+        if: always()
+        run: |
+          if test -f evidence/device/result.json; then jq '{sha256,installed_sha256,install,pass,routes,error,new_exit_records}' evidence/device/result.json; fi
+          rm -rf input work
