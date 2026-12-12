@@ -31,10 +31,10 @@ final class GuestResourceContext extends ContextWrapper {
         super(host);
         if(parts.isEmpty())throw new IllegalStateException("No guest resource archives");
         this.owner=owner;this.loader=loader;
-        long init=GuestTrace.begin("Context.<init>","owner="+owner+" parts="+parts.size()+" loader="+GuestTrace.type(loader));
+        long init=GuestTrace.begin("Context.<init>","owner="+owner+" parts="+parts.toString()+" loader="+GuestTrace.type(loader));
         PackageManager pm=GuestTrace.call("host.getPackageManager","",host::getPackageManager);
         File base=parts.get(0);
-        PackageInfo archive=GuestTrace.call("PackageManager.getPackageArchiveInfo","file="+base.getName()+" flags="+PackageManager.GET_META_DATA,()->pm.getPackageArchiveInfo(base.getAbsolutePath(),PackageManager.GET_META_DATA));
+        PackageInfo archive=GuestTrace.call("PackageManager.getPackageArchiveInfo","file="+base.getAbsolutePath()+" flags="+PackageManager.GET_META_DATA,()->pm.getPackageArchiveInfo(base.getAbsolutePath(),PackageManager.GET_META_DATA));
         if(archive==null||archive.applicationInfo==null)throw new IllegalStateException("Cannot read guest APK metadata");
         ApplicationInfo info=new ApplicationInfo(archive.applicationInfo);
         resourcePackage=archive.packageName;
@@ -44,7 +44,7 @@ final class GuestResourceContext extends ContextWrapper {
         for(int i=1;i<parts.size();i++)splits.add(parts.get(i).getAbsolutePath());
         info.splitSourceDirs=splits.toArray(new String[0]);
         info.splitPublicSourceDirs=info.splitSourceDirs.clone();
-        long resourceCall=GuestTrace.begin("PackageManager.getResourcesForApplication","package="+info.packageName+" splitCount="+splits.size());
+        long resourceCall=GuestTrace.begin("PackageManager.getResourcesForApplication",GuestTrace.applicationInfo(info));
         try { resources=pm.getResourcesForApplication(info); GuestTrace.end(resourceCall,"PackageManager.getResourcesForApplication",resources); }
         catch(PackageManager.NameNotFoundException|RuntimeException|Error e){GuestTrace.fail(resourceCall,"PackageManager.getResourcesForApplication",e);throw e;}
         theme=GuestTrace.call("Resources.newTheme","",resources::newTheme);
@@ -54,7 +54,7 @@ final class GuestResourceContext extends ContextWrapper {
         if(id==0)throw new IllegalStateException("Guest resource namespace probe failed "+owner+" "+probe);
         if(!resourcePackage.equals(resources.getResourcePackageName(id)))throw new IllegalStateException("Unexpected resource namespace");
         long probeCall=GuestTrace.begin("Resources.getString","id=0x"+Integer.toHexString(id));
-        try { resources.getString(id); GuestTrace.end(probeCall,"Resources.getString","REDACTED_VALUE"); }
+        try { String value=resources.getString(id); GuestTrace.end(probeCall,"Resources.getString","millie".equals(owner)?value:"[REDACTED non-public configuration value]"); }
         catch(RuntimeException|Error e){GuestTrace.fail(probeCall,"Resources.getString",e);throw e;}
         GuestTrace.end(init,"Context.<init>",this);
         android.util.Log.i("ReaderGuest","API29_PUBLIC_GUEST_RESOURCE_OK owner="+owner+" resourcePackage="+resourcePackage+" id="+Integer.toHexString(id));
@@ -73,7 +73,7 @@ final class GuestResourceContext extends ContextWrapper {
     @Override public String getPackageResourcePath(){return GuestTrace.call("Context.getPackageResourcePath","",super::getPackageResourcePath);}
     @Override public android.content.ContentResolver getContentResolver(){return GuestTrace.call("Context.getContentResolver","",super::getContentResolver);}
     @Override public Object getSystemService(String name){
-        return GuestTrace.call("Context.getSystemService","service="+(LAYOUT_INFLATER_SERVICE.equals(name)?"layout_inflater":"other"),()->{
+        return GuestTrace.call("Context.getSystemService","service="+GuestTrace.serviceName(name),()->{
         if(LAYOUT_INFLATER_SERVICE.equals(name)){
             if(inflater==null)inflater=((LayoutInflater)super.getSystemService(name)).cloneInContext(this);
             return inflater;
@@ -127,14 +127,32 @@ final class GuestTrace {
         if(id<=1500){START.put(id,android.os.SystemClock.elapsedRealtimeNanos());android.util.Log.i("ReaderGuest","INIT_TRACE seq="+id+" tid="+android.os.Process.myTid()+" ENTER "+fn+" "+input);}
         return id;
     }
+    static String applicationInfo(ApplicationInfo i){
+        if(i==null)return "null";
+        return "ApplicationInfo package="+i.packageName+" class="+i.className
+            +" uid="+i.uid+" targetSdk="+i.targetSdkVersion+" minSdk="+i.minSdkVersion
+            +" flags=0x"+Integer.toHexString(i.flags)
+            +" sourceDir="+i.sourceDir+" publicSourceDir="+i.publicSourceDir
+            +" dataDir="+i.dataDir+" nativeLibraryDir="+i.nativeLibraryDir
+            +" splitSourceDirs="+java.util.Arrays.toString(i.splitSourceDirs)
+            +" splitPublicSourceDirs="+java.util.Arrays.toString(i.splitPublicSourceDirs);
+    }
+    static String serviceName(String n){return n==null?"null":n.matches("[a-z_.]{1,64}")?n:"[nonstandard name redacted]";}
+    static boolean publicPathCall(String fn){
+        return fn.equals("Context.getPackageCodePath")||fn.equals("Context.getPackageResourcePath")
+            ||fn.equals("Context.getFilesDir")||fn.equals("Context.getCacheDir")
+            ||fn.equals("Context.getNoBackupFilesDir")||fn.equals("Context.getCodeCacheDir");
+    }
     static void end(long id,String fn,Object value){
         Long start=START.remove(id);if(start==null)return;
         String result=type(value);
         if(value instanceof Integer)result=String.valueOf(value);
-        else if(value instanceof ApplicationInfo){ApplicationInfo info=(ApplicationInfo)value;result="ApplicationInfo package="+info.packageName+" class="+info.className+" splits="+(info.splitSourceDirs==null?0:info.splitSourceDirs.length);}
-        else if(value instanceof PackageInfo){PackageInfo info=(PackageInfo)value;result="PackageInfo package="+info.packageName;}
-        else if(value instanceof String && fn.equals("Context.getPackageName"))result=(String)value;
+        else if(value instanceof ApplicationInfo)result=applicationInfo((ApplicationInfo)value);
+        else if(value instanceof PackageInfo){PackageInfo info=(PackageInfo)value;result="PackageInfo package="+info.packageName+" versionName="+info.versionName+" versionCode="+info.getLongVersionCode()+" "+applicationInfo(info.applicationInfo);}
+        else if(value instanceof File && publicPathCall(fn)){File f=(File)value;result="File path="+f.getAbsolutePath();}
+        else if(value instanceof String && (fn.equals("Context.getPackageName")||fn.equals("Resources.getString")||publicPathCall(fn)))result=(String)value;
         else if(value instanceof String)result="String length="+((String)value).length();
+        else if(value!=null)result=result+" identity=0x"+Integer.toHexString(System.identityHashCode(value));
         android.util.Log.i("ReaderGuest","INIT_TRACE seq="+id+" EXIT "+fn+" result="+result+" us="+((android.os.SystemClock.elapsedRealtimeNanos()-start)/1000));
     }
     static void fail(long id,String fn,Throwable e){
