@@ -1,0 +1,46 @@
+{
+  "scope": "Signed outer APK and JVM reconstruction, excludes Android launch",
+  "sha256": "f8fe7c3487fff7389a22ed078a723dcd649d7693981d998a774bf17d205ceb6f",
+  "resource_ids": 41275,
+  "paths": 12231,
+  "unresolved_local_ids": 0,
+  "target": "0x7f08533d",
+  "aliases": [
+    "ks_millie_exo_legacy_controls_fastforward",
+    "ks_millie_exo_notification_fastforward",
+    "ks_millie_exo_styled_controls_simple_fastforward"
+  ],
+  "vectors": [
+    "res/drawable-anydpi-v21/ks_millie_split3_exo_icon_fastforward.xml"
+  ],
+  "local_table_references": 30305,
+  "binary_xml_files": 8258,
+  "local_xml_references": 55110,
+  "source_sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "bytes": 347728108,
+  "original_bytes": 503515312,
+  "modules": {
+    "millie": {
+      "reassembled_parts": 2,
+      "unchanged_other_files": 3822,
+      "retained_special_fonts": 9,
+      "shared_korean_font_paths": 10,
+      "images_checked": 852,
+      "images_changed": 423,
+      "unchanged_parts": 2
+    },
+    "willa": {
+      "reassembled_parts": 1,
+      "unchanged_other_files": 2943,
+      "removed_non_arm64": 14,
+      "retained_special_fonts": 5,
+      "shared_korean_font_paths": 11,
+      "images_checked": 2456,
+      "images_changed": 1251
+    }
+  },
+  "table_bytes": 7611060,
+  "old_table_bytes": 45973000,
+  "default_korean_font": "res/font/pretendard_regular.otf",
+  "host_payloads_unchanged": 4634
+}

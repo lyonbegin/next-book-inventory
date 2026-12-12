@@ -82,7 +82,9 @@ public final class GuestRuntime {
                 String[] r=line.split("\t");
                 if(r.length!=2||!r[0].matches("[A-Za-z0-9_.-]+\\.apk")||!r[1].matches("[a-f0-9]{64}"))throw new IOException("Invalid part");
                 File dir=new File(info.dataDir,"no_backup/reader/"+owner+"/"+r[1]);
-                File part=stage(host,host.getEntry(root+r[0]),dir,r[0],r[1]);
+                File part=host.getEntry(root+r[0]+".idx")==null
+                        ?stage(host,host.getEntry(root+r[0]),dir,r[0],r[1])
+                        :SharedParts.stage(host,root+r[0],dir,r[0],r[1]);
                 try(ZipFile z=new ZipFile(part)){
                     if(z.getEntry("classes.dex")!=null)paths.add(part.getAbsolutePath());
                     if(z.getEntry("resources.arsc")!=null)apks.add(part);

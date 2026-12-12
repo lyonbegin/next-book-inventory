@@ -7,6 +7,7 @@ from pool_check import pool,ROOT
 p=argparse.ArgumentParser()
 for k in ['host','millie','willa','bt','sdk','ecj','work','output']:p.add_argument('--'+k,type=Path,required=True)
 p.add_argument('--reuse-pool',action='store_true')
+p.add_argument('--bridge-only',action='store_true')
 a=p.parse_args()
 def run(*args):
     subprocess.run(list(map(str,args)),check=True)
@@ -28,12 +29,13 @@ run(sys.executable,ROOT/'ebook-host-trial/generate_registry.py',store,w/'src',w/
 run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w/'store',w/'src')
 sources=[ROOT/'startup-init-trial'/(n+'.java') for n in ['ModuleLoader','ModuleFiles','ModuleContext']]
 sources+=[ROOT/'unified-resource-trial/src/ModuleResources.java',ROOT/'unified-resource-trial/floating/StartupTrialBridge.java']
-sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','FloatingSwitchMenu']]
+sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','SharedParts','FloatingSwitchMenu']]
 run('java','-jar',a.ecj,'-proc:none','-1.8','-encoding','UTF-8','-classpath',a.sdk,'-d',w/'classes',*sources)
 with zipfile.ZipFile(w/'bridge.jar','w') as jar:
     for path in (w/'classes').rglob('*.class'):jar.write(path,path.relative_to(w/'classes'))
 run(bt/'d8','--lib',a.sdk,'--min-api','24','--output',w/'dex',w/'bridge.jar')
 assert len(list((w/'dex').glob('*.dex')))==1
+if a.bridge_only:sys.exit(0)
 modules={'millie':[],'willa':[('base.apk',a.willa)]}
 with zipfile.ZipFile(a.millie) as z:
     for e in sorted(z.infolist(),key=lambda item:item.filename):

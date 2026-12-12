@@ -74,11 +74,12 @@ class Table:
     assert th==16 and len(x)==th+4*cnt
     self.spec[tid]=[U32(x,th+4*i) for i in range(cnt)]
    elif t==0x201:
-    assert x[9]==0 and th+4*cnt==U32(x,16)
+    assert x[9] in (0,1) and th+4*cnt==U32(x,16)
     conf=x[20:th];key=(tid,conf);assert key not in self.config
     vals={}
-    for i in range(cnt):
-     o=U32(x,th+4*i)
+    for j in range(cnt):
+     if x[9]==1:i,o=U16(x,th+4*j),4*U16(x,th+4*j+2)
+     else:i,o=j,U32(x,th+4*j)
      if o==0xffffffff:continue
      p=U32(x,16)+o;size=U16(x,p);flags=U16(x,p+2)
      assert not flags&8
@@ -101,7 +102,7 @@ class Table:
     offsets=[0xffffffff]*len(flags);payload=bytearray()
     for i,v in sorted(vals.items()):
      offsets[i]=len(payload);payload+=pad(v)
-    hh=bytearray(h);hh[8]=tid;W(hh,12,len(offsets));W(hh,16,len(hh)+4*len(offsets));W(hh,4,len(hh)+4*len(offsets)+len(payload))
+    hh=bytearray(h);hh[8]=tid;hh[9]=0;W(hh,12,len(offsets));W(hh,16,len(hh)+4*len(offsets));W(hh,4,len(hh)+4*len(offsets)+len(payload))
     body+=hh+struct.pack('<'+'I'*len(offsets),*offsets)+payload
   W(head,4,len(head)+len(body));global_pool=self.global_pool.build()
   return struct.pack('<HHII',2,12,12+len(global_pool)+len(head)+len(body),1)+global_pool+head+body
