@@ -103,6 +103,20 @@ def main():
         "밀리의 서재": "kr.co.millie.millieshelf.kotlin.ui.MainTabActivity",
         "윌라": "kr.co.influential.youngkangapp.scene.activity.MainActivity",
     }
+    def startup_status():
+        raw=adb("logcat","-d","-s","FourStartup:I","DUAL_INIT_TRIAL:I",check=False,timeout=15).decode(errors="replace")
+        lines=[line for line in raw.splitlines() if any(k in line for k in
+               ("HOST_APPLICATIONS_READY","GUEST_INIT_BEGIN","GUEST_APPLICATION_READY",
+                "GUEST_INIT_READY","GUEST_INIT_FAILED","GUEST_INIT_LOST","STARTUP_VERDICT",
+                "ALL_FOUR_READY","MENU_BLOCKED_INITIALIZATION_INCOMPLETE","FLOAT_MENU_ATTACHED"))]
+        verdicts=[line for line in lines if "STARTUP_VERDICT " in line]
+        first_menu=next((i for i,line in enumerate(lines) if "FLOAT_MENU_ATTACHED" in line),None)
+        ready=next((i for i,line in enumerate(lines) if "ALL_FOUR_READY" in line),None)
+        status={"verdict":verdicts[-1] if verdicts else None,
+                "all_ready":ready is not None,
+                "menu_before_ready":first_menu is not None and (ready is None or first_menu<ready),
+                "events":lines[-30:]}
+        return status
     def settle_main(label=None):
         # Match previous successful host test's ordinary first-run UI confirmations.
         # Never click login, purchases, terms agreement, or security settings.
@@ -113,6 +127,14 @@ def main():
         overlay_confirmed=False
         while time.monotonic()<deadline:
             last=foreground()
+            if label is None:
+                status=startup_status()
+                if status["menu_before_ready"]:
+                    results["startup"]=status
+                    raise RuntimeError("Menu exposed before all four applications were ready")
+                if status["verdict"] and not status["all_ready"]:
+                    results["startup"]=status
+                    raise RuntimeError("Startup barrier blocked menu: "+status["verdict"])
             try:
                 _,raw=ui_state()
                 root=ET.fromstring(raw)
@@ -219,6 +241,9 @@ def main():
         wait_route("")
         snapshot("initial")
         results["initial_main"]=settle_main()
+        results["startup"]=startup_status()
+        if not results["startup"]["all_ready"] or results["startup"]["menu_before_ready"]:
+            raise RuntimeError("Invalid four-module readiness sequence")
         # Focus exclusively on the reported instant exit after the guest-menu click.
         # A host-main launch is setup, not a host functional test.
         for i,label in enumerate(("밀리의 서재","윌라")):
@@ -226,16 +251,19 @@ def main():
             results["routes"].append(row)
             try:
                 if i:
-                    # Recover independently; a Millie death must not skip Willa.
-                    adb("shell","am","force-stop",PACKAGE)
-                    adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
-                    settle_main()
+                    # Reuse the already-initialized applications, not a second cold startup.
+                    tap("화면 전환")
+                    tap("교보문고")
+                    settle_main("교보문고")
                 baseline=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
-                adb("logcat","-c",check=False)
                 before=adb("shell","pidof",PACKAGE,check=False).decode().strip()
                 row["pid_before"]=before
                 guest_process=PACKAGE+(":millie" if label=="밀리의 서재" else ":willa")
                 row["guest_process"]=guest_process
+                guest_before=adb("shell","pidof",guest_process,check=False).decode().strip()
+                row["guest_pid_before_click"]=guest_before
+                if not guest_before:
+                    raise RuntimeError("Guest process not ready before click")
                 tap("화면 전환")
                 tap(label)
                 click_time=time.monotonic()
@@ -249,7 +277,7 @@ def main():
                     point={"seconds":round(time.monotonic()-click_time,2),"package":phase[0],"activity":phase[1],"host_pid":pid,"guest_pid":guest_pid}
                     row["samples"].append(point)
                     print("GUEST_SAMPLE",label,json.dumps(point,ensure_ascii=False),flush=True)
-                    if not pid or pid!=before or (guest_seen and not guest_pid):
+                    if not pid or pid!=before or guest_pid!=guest_before:
                         dead=True
                         break
                     if guest_pid:
@@ -280,6 +308,11 @@ def main():
     finally:
         try:
             (args.out/"logcat.txt").write_bytes(adb("logcat","-d","-v","threadtime",check=False))
+        except Exception:
+            pass
+        try:
+            results["startup"]=startup_status()
+            print("FOUR_STARTUP_EVIDENCE",json.dumps(results["startup"],ensure_ascii=False),flush=True)
         except Exception:
             pass
         (args.out/"result.json").write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding="utf-8")
