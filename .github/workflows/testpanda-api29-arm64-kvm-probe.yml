@@ -23,6 +23,7 @@ jobs:
           ls -l /dev/kvm | tee evidence/kvm.txt
           test -r /dev/kvm && test -w /dev/kvm
           grep -m1 -E 'vmx|svm' /proc/cpuinfo > evidence/cpu.txt
+          sdkmanager 'emulator' 'platform-tools'
           "$ANDROID_HOME/emulator/emulator" -accel-check | tee evidence/accel.txt
       - uses: actions/setup-java@v4
         with:
