@@ -118,7 +118,7 @@ def main():
                 nodes=list(root.iter("node"))
                 visible=[(n.get("text"),n.get("content-desc"),n.get("resource-id")) for n in nodes
                          if n.get("clickable")=="true" and (n.get("text") or n.get("content-desc") or n.get("resource-id"))]
-                print("FIRST_RUN",last,[(t if t in allowed else "",c if c in allowed else "",r) for t,c,r in visible][:30],flush=True)
+                print("FIRST_RUN",last,[(t if t in allowed or r in ("android:id/button1","android:id/button2") else "",c if c in allowed else "",r) for t,c,r in visible][:30],flush=True)
                 (args.out/"last-onboarding.xml").write_text(raw,encoding="utf-8")
                 target=MAIN.get(label) if label else None
                 if last[0]==PACKAGE and ((target and last[1]==target) or (not target and last[1] in MAIN.values())):
@@ -135,7 +135,7 @@ def main():
                             break
                 elif last[0] in ("com.google.android.permissioncontroller","com.android.permissioncontroller"):
                     for n in nodes:
-                        if n.get("resource-id","").endswith(":id/permission_deny_button"):
+                        if n.get("resource-id","").endswith((":id/permission_allow_button",":id/permission_allow_foreground_only_button")):
                             x,y=bounds_center(n.get("bounds",""))
                             adb("shell","input","tap",str(x),str(y))
                             time.sleep(2)
