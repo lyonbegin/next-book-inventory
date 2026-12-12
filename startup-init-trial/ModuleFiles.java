@@ -74,6 +74,11 @@ public final class ModuleFiles {
             }
         }
         if(parts.isEmpty())throw new IOException("No APKs");
+        return loadInstalled(host.getApplicationInfo(),owner,parts,host.getCodeCacheDir());
+    }
+    static ModuleFiles loadInstalled(android.content.pm.ApplicationInfo info,String owner,
+                                     List<File> parts,File cacheRoot)throws Exception{
+        boolean privateOverlay=false;
         Set<String> available=new HashSet<>();
         for(File part:parts)try(ZipFile zip=new ZipFile(part)) {
             Enumeration<? extends ZipEntry> entries=zip.entries();
@@ -89,7 +94,7 @@ public final class ModuleFiles {
         // Additional modules must never silently bind a same-name native library
         // from another owner. This gate preserves the working store/ebook path.
         if(abi!=null&&(owner.equals("millie")||owner.equals("willa"))) {
-            try(ZipFile installed=new ZipFile(host.getApplicationInfo().sourceDir)) {
+            try(ZipFile installed=new ZipFile(info.sourceDir)) {
                 for(File part:parts)try(ZipFile moduleZip=new ZipFile(part)) {
                     Enumeration<? extends ZipEntry> es=moduleZip.entries();
                     while(es.hasMoreElements()) {
@@ -97,6 +102,10 @@ public final class ModuleFiles {
                         String name=entry.getName();
                         if(!name.startsWith("lib/"+abi+"/")||!name.endsWith(".so"))continue;
                         ZipEntry existing=installed.getEntry(name);
+                        if("millie".equals(owner)){
+                            ZipEntry overlay=installed.getEntry("assets/modules/millie/native/"+name);
+                            if(overlay!=null){existing=overlay;privateOverlay=true;}
+                        }
                         if(existing==null)throw new IOException("Missing installed native dependency "+owner+" "+name);
                         try(InputStream want=moduleZip.getInputStream(entry);InputStream got=installed.getInputStream(existing)) {
                             if(!java.util.Arrays.equals(digestStream(want),digestStream(got)))
@@ -108,12 +117,14 @@ public final class ModuleFiles {
         }
         // Use Android's installed APK native library namespace rather than directly
         // extracting ARM64 machine code into app-private data on x86 translation.
-        File nativeDir=new File(host.getApplicationInfo().nativeLibraryDir);
+        File nativeDir=new File(info.nativeLibraryDir);
         String installedNativePath=nativeDir.getAbsolutePath();
-        if(abi!=null) installedNativePath+=File.pathSeparator+host.getApplicationInfo().sourceDir+"!/lib/"+abi;
+        if(abi!=null) installedNativePath+=File.pathSeparator+info.sourceDir+"!/lib/"+abi;
+        if(privateOverlay)installedNativePath=info.sourceDir+"!/assets/modules/millie/native/lib/"+abi+File.pathSeparator+installedNativePath;
+        android.util.Log.i("ReaderGuest","INSTALLED_NATIVE_PATH "+owner+" "+installedNativePath);
         android.util.Log.i("DUAL_INIT_TRIAL","EBOOK_NATIVE_PATH "+installedNativePath+" abi="+abi);
         StringBuilder path=new StringBuilder();for(File part:parts){if(path.length()>0)path.append(File.pathSeparator);path.append(part.getAbsolutePath());}
-        File cache=mkdir(new File(host.getCodeCacheDir(),"modules/"+owner));
+        File cache=mkdir(new File(cacheRoot,"modules/"+owner));
         return new ModuleFiles(owner,parts,nativeDir,new ModuleLoader(path.toString(),cache.getAbsolutePath(),installedNativePath));
     }
 }

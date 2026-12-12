@@ -104,6 +104,9 @@ with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as ou
         elif n=='resources.arsc':data=(w/'willa/resources.arsc').read_bytes()
         else:data=host.read(n)
         out.writestr(copy.copy(e),data)
+    # Millie uses the installed APK loader shared with Store. Never replace a host library.
+    from millie_native import install_libraries
+    native_manifest=install_libraries(host,out,modules['millie'])
     for owner,parts in modules.items():
         with zipfile.ZipFile(w/owner/'store-res.zip') as resources:
             for e in resources.infolist():out.writestr(copy.copy(e),resources.read(e))
@@ -126,6 +129,9 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
     for owner,parts in modules.items():
         for name,path in parts:
             with z.open('assets/modules/'+owner+'/'+name) as f:assert hashlib.file_digest(f,'sha256').hexdigest()==digest(path)
+    for location,want in native_manifest.items():
+        assert hashlib.sha256(z.read(location)).hexdigest()==want,location
+    print("MILLIE_SIGNED_NATIVE_VERIFIED",len(native_manifest),flush=True)
     assert z.read('resources.arsc')==(w/'willa/resources.arsc').read_bytes()
 xml=subprocess.check_output([bt/'aapt2','dump','xmltree','--file','AndroidManifest.xml',a.output],text=True)
 assert sum('android.intent.category.LAUNCHER' in line for line in xml.splitlines())==1

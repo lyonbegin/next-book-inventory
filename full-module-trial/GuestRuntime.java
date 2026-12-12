@@ -93,6 +93,7 @@ public final class GuestRuntime {
                 try(ZipFile z=new ZipFile(part)){
                     if(z.getEntry("classes.dex")!=null)paths.add(part.getAbsolutePath());
                     apks.add(part);
+                    if("millie".equals(owner))continue;
                     File lib=new File(dir,"lib");
                     Enumeration<? extends ZipEntry> entries=z.entries();
                     while(entries.hasMoreElements()){
@@ -104,8 +105,14 @@ public final class GuestRuntime {
                     if(lib.isDirectory())libs.add(lib.getAbsolutePath());
                 }
             }
+            if("millie".equals(owner)){
+                if(paths.isEmpty())throw new IOException("Missing Millie code");
+                files=ModuleFiles.loadInstalled(info,owner,apks,new File(info.dataDir,"code_cache"));
+                loader=files.loader;
+                Log.i("ReaderGuest","MILLIE_STORE_LOADER_READY parts="+apks.size());
+                return loader;
+            }
             if(paths.isEmpty()||libs.isEmpty())throw new IOException("Missing module code or libraries");
-            // Use the Android standard delegate-last loader rather than an anonymous
             File cache=new File(info.dataDir,"code_cache/modules/"+owner);
             if(!cache.mkdirs()&&!cache.isDirectory())throw new IOException("Missing module cache");
             loader=new ModuleLoader(String.join(":",paths),cache.getAbsolutePath(),String.join(":",libs));
