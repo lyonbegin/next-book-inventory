@@ -13,7 +13,6 @@ PACKAGE = "com.kyobo.ebook.common.b2c"
 ROUTES = {
     "교보문고": "testmungo.mok.android.",
     "교보eBook": "com.kyobo.ebook.",
-    "밀리의 서재": "kr.co.millie.",
     "윌라": "kr.co.influential.",
 }
 
@@ -39,7 +38,7 @@ def main():
     p.add_argument("--serial")
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--install-timeout", type=int, default=600)
-    p.add_argument("--out", type=Path, default=Path("four-trial-evidence"))
+    p.add_argument("--out", type=Path, default=Path("three-trial-evidence"))
     p.add_argument("--timeout", type=int, default=45)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -81,8 +80,8 @@ def main():
         deadline = time.monotonic()+args.timeout
         while time.monotonic()<deadline:
             try:
-                adb("shell","uiautomator","dump","/sdcard/four_trial_ui.xml",timeout=15)
-                root = ET.fromstring(adb("shell","cat","/sdcard/four_trial_ui.xml"))
+                adb("shell","uiautomator","dump","/sdcard/three_trial_ui.xml",timeout=15)
+                root = ET.fromstring(adb("shell","cat","/sdcard/three_trial_ui.xml"))
                 target=find_clickable(list(root.iter("node")),label)
                 if target:
                     x,y=target
@@ -116,15 +115,14 @@ def main():
             time.sleep(1)
         raise RuntimeError("route did not stabilize: "+repr(last))
     def ui_state():
-        adb("shell","uiautomator","dump","/sdcard/four_trial_ui.xml",timeout=25)
-        raw=adb("shell","cat","/sdcard/four_trial_ui.xml").decode(errors="replace")
+        adb("shell","uiautomator","dump","/sdcard/three_trial_ui.xml",timeout=25)
+        raw=adb("shell","cat","/sdcard/three_trial_ui.xml").decode(errors="replace")
         root=ET.fromstring(raw)
         labels={v for node in root.iter("node") for v in (node.get("text"),node.get("content-desc")) if v}
         return labels,raw
     MAIN = {
         "교보문고": "testmungo.mok.android.ui.activity.main.MainActivity",
         "교보eBook": "com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity",
-        "밀리의 서재": "kr.co.millie.millieshelf.kotlin.ui.MainTabActivity",
         "윌라": "kr.co.influential.youngkangapp.scene.activity.MainActivity",
     }
     def startup_status():
@@ -281,7 +279,7 @@ def main():
             raise RuntimeError("Invalid host menu readiness sequence")
         # Focus exclusively on the reported instant exit after the guest-menu click.
         # A host-main launch is setup, not a host functional test.
-        for i,label in enumerate(("밀리의 서재",)):
+        for i,label in enumerate(("윌라",)):
             row={"label":label,"pass":False,"samples":[]}
             results["routes"].append(row)
             try:
@@ -296,14 +294,11 @@ def main():
                 baseline=capture_exit_info()
                 before=adb("shell","pidof",PACKAGE,check=False).decode().strip()
                 row["pid_before"]=before
-                guest_process=PACKAGE+(":millie" if label=="밀리의 서재" else ":willa")
+                guest_process=PACKAGE+":willa"
                 row["guest_process"]=guest_process
                 guest_before=adb("shell","pidof",guest_process,check=False).decode().strip()
                 row["guest_pid_before_click"]=guest_before
-                cold=label=="밀리의 서재"
-                if cold and guest_before:
-                    raise RuntimeError("Millie already running before first foreground click")
-                if not cold and not guest_before:
+                if not guest_before:
                     raise RuntimeError("Guest process not ready before click")
                 tap("화면 전환")
                 tap(label)
@@ -318,12 +313,7 @@ def main():
                     point={"seconds":round(time.monotonic()-click_time,2),"package":phase[0],"activity":phase[1],"host_pid":pid,"guest_pid":guest_pid}
                     row["samples"].append(point)
                     print("GUEST_SAMPLE",label,json.dumps(point,ensure_ascii=False),flush=True)
-                    if cold and not guest_before and guest_pid:
-                        guest_before=guest_pid
                     if not pid or pid!=before or (guest_before and guest_pid!=guest_before):
-                        dead=True
-                        break
-                    if cold and not guest_before and sample>=4:
                         dead=True
                         break
                     if guest_pid:
@@ -368,10 +358,10 @@ def main():
             print("FOREGROUND_ROUTE_TRACE",flush=True)
             combined=adb("logcat","-d","-v","threadtime",check=False).decode(errors="replace")
             for line in combined.splitlines():
-                if any(x in line for x in ("MILLIE_FOREGROUND_INTRO","MILLIE_ANDROID_HANDOFF","MILLIE_FRAMEWORK_CONTEXT","GUEST_INIT_BEGIN","FLOAT_MENU_CLICK","FLOAT_START_ACTIVITY","millie resumed","MILLIE_FACTORY","FATAL EXCEPTION")) or (":millie" in line and "Start proc" in line):
+                if any(x in line for x in ("GUEST_INIT_BEGIN","FLOAT_MENU_CLICK","FLOAT_START_ACTIVITY","willa resumed","FATAL EXCEPTION")) or (":willa" in line and "Start proc" in line):
                     print("ROUTE_TRACE",line[:420],flush=True)
             print("STARTUP_RUNTIME_LOG",tagged[-18000:],flush=True)
-            print("FOUR_STARTUP_EVIDENCE",json.dumps(results["startup"],ensure_ascii=False),flush=True)
+            print("THREE_STARTUP_EVIDENCE",json.dumps(results["startup"],ensure_ascii=False),flush=True)
         except Exception:
             pass
         (args.out/"result.json").write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding="utf-8")
@@ -387,41 +377,4 @@ def main():
     return 0 if results["pass"] else 1
 
 if __name__ == "__main__":
-    result=main()
-    # Compare only on this workflow's disposable Redroid, after integrated evidence is saved.
-    import os,sys
-    if (os.getenv("GITHUB_ACTIONS")=="true" and Path("input/millie.xapk").exists()
-            and "127.0.0.1:5555" in sys.argv and Path("work/build/parts").is_dir()):
-        pkg="kr.co.millie.millieshelf"
-        def control(*args):
-            proc=subprocess.run(["adb","-s","127.0.0.1:5555",*map(str,args)],capture_output=True,
-                                  timeout=70,text=True,errors="replace")
-            return (proc.stdout+proc.stderr).strip()
-        try:
-            parts=sorted(Path("work/build/parts").glob("*.apk"))
-            if len(parts)!=4 or control("shell","pm","path",pkg):raise ValueError("Unexpected baseline")
-            install=control("install-multiple",*parts)
-            print("ORIGINAL_INSTALL",install,flush=True)
-            if "Success" in install:
-                try:
-                    print("ORIGINAL_PATH",control("shell","pm","path",pkg))
-                    time.sleep(3)
-                    component=control("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER",pkg).splitlines()
-                    print("ORIGINAL_RESOLVE",component)
-                    target=next((x for x in component if x.startswith(pkg+"/")),pkg+"/.kotlin.ui.intro.IntroActivity")
-                    start=control("shell","am","start","-W","-n",target)
-                    if "Error" in start or "Exception" in start:
-                        print("ORIGINAL_FIRST_ATTEMPT",start)
-                        print("ORIGINAL_COMPONENTS",[x.strip() for x in control("shell","dumpsys","package",pkg).splitlines() if "Activity" in x or "enabled=" in x][:12])
-                        start=control("shell","monkey","-p",pkg,"1")
-                    print("ORIGINAL_START",start,flush=True)
-                    for wait in (2,10):
-                        time.sleep(wait)
-                        pid=control("shell","pidof",pkg)
-                        print("ORIGINAL_PID",pid,"FOCUS",[x.strip() for x in control("shell","dumpsys","activity","activities").splitlines() if "mResumedActivity" in x][:1],flush=True)
-                    for line in control("logcat","-d","-v","threadtime").splitlines():
-                        if ("AG_Loader" in line or "exited cleanly" in line) or (pkg in line and any(k in line for k in ("am_proc_died","am_crash","Displayed","Start proc","has died"))):
-                            print("CONTROL_LOG",line[:260])
-                finally:print("CONTROL_CLEANUP",control("uninstall",pkg))
-        except Exception as exc:print("CONTROL_ERROR",type(exc).__name__)
-    raise SystemExit(result)
+    raise SystemExit(main())

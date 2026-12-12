@@ -52,8 +52,6 @@ def merge(host,parts):
                     stats['aliases']+=1
                 known.add(name)
                 process=':'+owner
-                if owner=='millie' and a.get('process')==':phoenix':
-                    process=':phoenix'
                 changes={'name':name,'exported':(18,0),'process':process}
                 if tag=='provider':
                     changes['authorities']='com.kyobo.ebook.common.b2c.'+owner+'.'+str(start)
@@ -115,9 +113,7 @@ def merge(host,parts):
         match=[a for _,_,k,a in direct(nodes) if k=='service' and a.get('name')==name]
         assert len(match)==1 and match[0].get('process')==':'+owner, name
     declared=[a for _,_,k,a in direct(nodes) if k in components]
-    phoenix=sorted(a['name'] for a in declared if a.get('process')==':phoenix')
-    assert phoenix==['com.jakewharton.processphoenix.PhoenixActivity','com.jakewharton.processphoenix.PhoenixService'],phoenix
-    assert not any(a.get('name')=='kr.reader.unified.GuestStartupService$Millie' for a in declared)
-    assert sum(a.get('process')==':millie' for a in declared)==132
-    print('MILLIE_MANIFEST_VERIFIED foreground=IntroActivity primary=132 phoenix=',phoenix,flush=True)
+    assert not any('millie' in str(a).lower() for a in declared)
+    assert sum(a.get('process')==':willa' for a in declared)>0
+    print('THREE_MANIFEST_VERIFIED willa_only',flush=True)
     return result,report

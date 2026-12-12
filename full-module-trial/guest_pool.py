@@ -7,8 +7,7 @@ from pool_check import ROOT, Table
 def bindings(work):
     table=Table((work/'willa/resources.arsc').read_bytes())
     rows=[]
-    for owner,prefix,probe,label in [('millie','ks_millie_','app_name','밀리의 서재'),
-                                     ('willa','ks_welaaa_','google_app_id','윌라')]:
+    for owner,prefix,probe,label in [('willa','ks_welaaa_','google_app_id','윌라')]:
         manifest=(work/owner/'store-manifest.xml').read_bytes()
         app=next(a for _,t,tag,a in parse(manifest)[-1] if t==0x102 and tag=='application')
         def rid(key):
@@ -24,20 +23,15 @@ def bindings(work):
         print('STORE_STYLE_POOL',owner,rows[-1],flush=True)
     src="""package kr.reader.unified;
 final class GuestPool {
-    static boolean millie(String o){
-        if("millie".equals(o))return true;
-        if("willa".equals(o))return false;
-        throw new IllegalArgumentException(o);
-    }
-    static String probe(String o){return millie(o)?"%s":"%s";}
-    static int id(String o){return millie(o)?%s:%s;}
+    static void check(String o){if(!"willa".equals(o))throw new IllegalArgumentException(o);}
+    static String probe(String o){check(o);return "%s";}
+    static int id(String o){check(o);return %s;}
     static ModuleResources create(android.content.Context base,ModuleFiles files){
         String o=files.owner;
-        if(millie(o))return new ModuleResources(base,files,probe(o),"string",id(o),%s,%s,%s);
         return new ModuleResources(base,files,probe(o),"string",id(o),%s,%s,%s);
     }
 }
-"""%(rows[0][0],rows[1][0],rows[0][1],rows[1][1],*rows[0][2:],*rows[1][2:])
+"""%rows[0]
     (work/'src/GuestPool.java').write_text(src)
 
 def rebuild(work,modules,bt):
@@ -70,24 +64,8 @@ def rebuild(work,modules,bt):
                     run(sys.executable,ROOT/'store-id-trial/remap.py','smali',code,mapping,report)
                     tokens=json.loads(report.read_text()).get('tokens',0)
                     count+=tokens
-                    if owner=='millie' and not tokens:
-                        out.write(dex,n,compress_type=entry.compress_type)
-                        print('MILLIE_DEX_ORIGINAL',n,flush=True)
-                        continue
                     run('java','-Xmx3g','-jar',work/'smali.jar','assemble','--api','29','-j','4','-o',d/'pool.dex',code)
-                    out.write(d/'pool.dex',n,compress_type=entry.compress_type if owner=='millie' else zipfile.ZIP_DEFLATED)
+                    out.write(d/'pool.dex',n,compress_type=zipfile.ZIP_DEFLATED)
         assert count>0,owner
         print('STORE_DEX_MAPPED',owner,count,flush=True)
-        if owner=='millie':
-            aligned=work/'millie-pool-aligned.apk'
-            run(bt/'zipalign','-P','16','-f','4',target,aligned)
-            run(bt/'zipalign','-c','-P','16','4',aligned)
-            with zipfile.ZipFile(source) as original,zipfile.ZipFile(aligned) as result:
-                for item in original.infolist():
-                    if re.fullmatch(r'classes[0-9]*\.dex',item.filename):
-                        assert result.getinfo(item.filename).compress_type==item.compress_type
-                        if not json.loads((work/owner/(item.filename+'.json')).read_text()).get('tokens',0):
-                            assert original.read(item.filename)==result.read(item.filename)
-            print('MILLIE_INNER_APK_ALIGNMENT_AND_DEX_LAYOUT_VERIFIED',flush=True)
-            target=aligned
         parts[0]=(name,target)

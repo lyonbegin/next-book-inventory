@@ -35,10 +35,9 @@ final class FloatingSwitchMenu {
         Button toggle=button(activity,"화면 전환");
         LinearLayout choices=new LinearLayout(activity);choices.setOrientation(LinearLayout.VERTICAL);choices.setVisibility(View.GONE);
         Button store=button(activity,"교보문고");Button ebook=button(activity,"교보eBook");
-        Button millie=button(activity,"밀리의 서재"),willa=button(activity,"윌라");
-        choices.addView(millie);choices.addView(willa);
+        Button willa=button(activity,"윌라");
+        choices.addView(willa);
         choices.addView(store);choices.addView(ebook);panel.addView(choices);panel.addView(toggle);
-        millie.setOnClickListener(v->launch(activity,GuestRuntime.MILLIE,choices));
         willa.setOnClickListener(v->launch(activity,GuestRuntime.WILLA,choices));
         toggle.setOnClickListener(v->{choices.setVisibility(choices.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);Log.i(TAG,"FLOAT_MENU_TOGGLED");});
         store.setOnClickListener(v->launch(activity,STORE,choices));
@@ -66,15 +65,11 @@ final class FloatingSwitchMenu {
         Log.i(TAG,"FLOAT_MENU_CLICK "+cls);
         // Real explicit Android launch request; do not replace this with a mock Activity.
         try {
-            // Millie receives its original foreground launcher request, never a service cold start.
-            String target=GuestRuntime.MILLIE.equals(cls)?GuestRuntime.destination(a,cls):
-                          GuestRuntime.WILLA.equals(cls)?GuestRuntime.MAIN_W:cls;
+            // Willa is initialized before this menu is available.
+            String target=GuestRuntime.WILLA.equals(cls)?GuestRuntime.MAIN_W:cls;
             if(target.equals(a.getClass().getName()))return;
             Intent i=new Intent().setClassName(a.getPackageName(),target);
-            if(GuestRuntime.MILLIE.equals(target)){
-                i=Intent.makeMainActivity(i.getComponent());
-                Log.i(TAG,"MILLIE_FOREGROUND_INTRO "+i.getComponent().flattenToShortString());
-            }else i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
             Log.i(TAG,"FLOAT_MAIN_ROUTE "+target);
             Log.i(TAG,"FLOAT_START_ACTIVITY_BEGIN "+i.getComponent().flattenToShortString());
             a.startActivity(i);

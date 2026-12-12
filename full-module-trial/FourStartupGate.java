@@ -37,7 +37,6 @@ final class FourStartupGate {
         main.post(()->start(0));
     }
     static boolean allowMenu(Activity activity){
-        if(GuestRuntime.frameworkApplication())return GuestRuntime.current(GuestRuntime.MILLIE)&&activity.getApplication()!=null;
         if(GuestRuntime.active())return GuestStartupService.readyHere();
         foreground=new WeakReference<>(activity);
         return menuReady();
@@ -52,7 +51,7 @@ final class FourStartupGate {
     }
     private static void start(int index){
         if(index>=owners.length){
-            Log.i(TAG,"STARTUP_VERDICT store=READY ebook=READY millie=ON_DEMAND willa="+state[0]);
+            Log.i(TAG,"STARTUP_VERDICT store=READY ebook=READY willa="+state[0]);
             if(menuReady())Log.i(TAG,"HOST_MENU_READY");
             else Log.e(TAG,"MENU_BLOCKED_INITIALIZATION_INCOMPLETE");
             refresh();

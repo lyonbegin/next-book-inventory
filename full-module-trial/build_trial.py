@@ -40,7 +40,7 @@ def align_min_sdk(manifest, module_manifests, requested):
     return result,floor,floors
 
 p=argparse.ArgumentParser()
-for k in ['host','millie','willa','bt','sdk','work','output']:p.add_argument('--'+k,type=Path,required=True)
+for k in ['host','willa','bt','sdk','work','output']:p.add_argument('--'+k,type=Path,required=True)
 p.add_argument('--ecj',type=Path,required=False)
 p.add_argument('--reuse-pool',action='store_true')
 p.add_argument('--bridge-only',action='store_true')
@@ -52,7 +52,7 @@ def digest(f):
     with open(f,'rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 w=a.work;bt=a.bt
 for folder in ('classes','dex','src','parts','store'):(w/folder).mkdir(parents=True,exist_ok=True)
-if not a.reuse_pool:pool(a.host,a.millie,a.willa,w,bt/'aapt2')
+if not a.reuse_pool:pool(a.host,a.willa,w,bt/'aapt2')
 check=json.loads((w/'verified.json').read_text())
 assert check['host_sha256']==digest(a.host)
 with zipfile.ZipFile(a.host) as host:
@@ -60,9 +60,9 @@ with zipfile.ZipFile(a.host) as host:
     store.write_bytes(host.read('assets/modules/store/base.apk'))
     with zipfile.ZipFile(store) as z:(w/'store/store-manifest.xml').write_bytes(z.read('AndroidManifest.xml'))
     (w/'store/pool-report.json').write_text(json.dumps({'probe_id':'0x7f13507f'}))
-    module_manifests={o:(w/o/'store-manifest.xml').read_bytes() for o in ['millie','willa']}
+    module_manifests={o:(w/o/'store-manifest.xml').read_bytes() for o in ['willa']}
     module_manifests['store']=(w/'store/store-manifest.xml').read_bytes()
-    manifest,report=merge(host.read('AndroidManifest.xml'),{o:module_manifests[o] for o in ['millie','willa']})
+    manifest,report=merge(host.read('AndroidManifest.xml'),{o:module_manifests[o] for o in ['willa']})
     manifest,a.min_api,floors=align_min_sdk(manifest,module_manifests,a.min_api)
     report['sdk_floor']={'declared_minimums':floors,'final_min_sdk':a.min_api}
     print('SDK_FLOOR',json.dumps(report['sdk_floor'],sort_keys=True),flush=True)
@@ -70,6 +70,7 @@ os.environ['PYTHONPATH']=str(ROOT/'activity-all-trial')
 run(sys.executable,ROOT/'ebook-host-trial/generate_registry.py',store,w/'src',w/'registry.json')
 run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w/'store',w/'src')
 from guest_pool import bindings,rebuild
+from lite_media import transform,image_ext
 bindings(w)
 sources=[ROOT/'startup-init-trial'/(n+'.java') for n in ['ModuleLoader','ModuleFiles','ModuleContext']]
 sources+=[ROOT/'unified-resource-trial/src/ModuleResources.java',ROOT/'unified-resource-trial/floating/StartupTrialBridge.java']
@@ -84,16 +85,34 @@ with zipfile.ZipFile(w/'bridge.jar','w') as jar:
 run(bt/'d8','--lib',a.sdk,'--min-api',str(a.min_api),'--output',w/'dex',w/'bridge.jar')
 assert len(list((w/'dex').glob('*.dex')))==1
 if a.bridge_only:sys.exit(0)
-modules={'millie':[],'willa':[('base.apk',a.willa)]}
-with zipfile.ZipFile(a.millie) as z:
-    for e in sorted(z.infolist(),key=lambda item:item.filename):
-        if not e.filename.endswith('.apk'):continue
-        dst=w/'parts'/Path(e.filename).name
-        with z.open(e) as src,dst.open('wb') as out:shutil.copyfileobj(src,out)
-        with zipfile.ZipFile(dst) as part:
-            if 'classes.dex' in part.namelist():modules['millie'].insert(0,('base.apk',dst))
-            else:modules['millie'].append((dst.name,dst))
+modules={'willa':[('base.apk',a.willa)]}
 rebuild(w,modules,bt)
+# Reuse only the existing bitmap style pass, not Lite APK packaging. Keep each
+# resource path and table entry intact and audit the decoded image transformation.
+media_cache={}
+media_counts={'changed':0,'unchanged':0,'fallback':0}
+def restyle(name,data):
+    if not name.lower().endswith(image_ext):return data
+    key=hashlib.sha256(data).digest()
+    if key not in media_cache:
+        try:media_cache[key]=transform(data)
+        except Exception as e:
+            print('STYLE_IMAGE_PRESERVED',name,type(e).__name__,flush=True)
+            media_cache[key]=data
+            media_counts['fallback']+=1
+    result=media_cache[key]
+    media_counts['changed' if result!=data else 'unchanged']+=1
+    return result
+for owner,parts in modules.items():
+    name,src=parts[0]
+    dst=w/'willa-style.apk'
+    with zipfile.ZipFile(src) as original,zipfile.ZipFile(dst,'w') as styled:
+        for e in original.infolist():
+            data=original.read(e)
+            if e.filename.startswith(('res/','assets/')):data=restyle(e.filename,data)
+            styled.writestr(copy.copy(e),data)
+    parts[0]=(name,dst)
+
 sig=re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
 with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as out:
     for e in host.infolist():
@@ -104,12 +123,9 @@ with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as ou
         elif n=='resources.arsc':data=(w/'willa/resources.arsc').read_bytes()
         else:data=host.read(n)
         out.writestr(copy.copy(e),data)
-    # Millie uses the installed APK loader shared with Store. Never replace a host library.
-    from millie_native import install_libraries
-    native_manifest=install_libraries(host,out,modules['millie'])
     for owner,parts in modules.items():
         with zipfile.ZipFile(w/owner/'store-res.zip') as resources:
-            for e in resources.infolist():out.writestr(copy.copy(e),resources.read(e))
+            for e in resources.infolist():out.writestr(copy.copy(e),restyle(e.filename,resources.read(e)))
         root='assets/modules/'+owner+'/'
         rows=[]
         for name,f in parts:
@@ -129,19 +145,11 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
     for owner,parts in modules.items():
         for name,path in parts:
             with z.open('assets/modules/'+owner+'/'+name) as f:assert hashlib.file_digest(f,'sha256').hexdigest()==digest(path)
-    import io
-    with zipfile.ZipFile(io.BytesIO(z.read('assets/modules/millie/base.apk'))) as packed:
-        first=hashlib.sha256(packed.read('classes.dex')).hexdigest()
-        if first!='dd2634b6d3cb3ec59c9d03182fe47f518b284ae77cd7fc5e49bf89c24be397aa':
-            raise ValueError('Millie startup DEX differs from verified 5.47.3.0 original')
-        print('SIGNED_MILLIE_STARTUP_DEX_MATCH',first,flush=True)
-    for location,want in native_manifest.items():
-        assert hashlib.sha256(z.read(location)).hexdigest()==want,location
-    print("MILLIE_SIGNED_NATIVE_VERIFIED",len(native_manifest),flush=True)
+    assert not any('/millie/' in name or '/ks_millie_' in name for name in z.namelist())
     assert z.read('resources.arsc')==(w/'willa/resources.arsc').read_bytes()
 xml=subprocess.check_output([bt/'aapt2','dump','xmltree','--file','AndroidManifest.xml',a.output],text=True)
 assert sum('android.intent.category.LAUNCHER' in line for line in xml.splitlines())==1
-for n in ['MainTabActivity','youngkangapp.scene.activity.MainActivity','MainV3Activity','testmungo.mok.android.ui.activity.main.MainActivity']:assert n in xml,n
+for n in ['youngkangapp.scene.activity.MainActivity','MainV3Activity','testmungo.mok.android.ui.activity.main.MainActivity']:assert n in xml,n
 from manifest_tools import parse
 with zipfile.ZipFile(a.output) as signed:
     signed_sdk=[attrs.get('minSdkVersion') for _,t,tag,attrs in parse(signed.read('AndroidManifest.xml'))[-1] if t==0x102 and tag=='uses-sdk']
@@ -156,8 +164,11 @@ if not value or int(value[1],0)!=a.min_api:
     raise ValueError(('AAPT2 minSdk mismatch',sdk_lines,a.min_api))
 audit=verify(a.output,bt)
 audit['min_sdk']=a.min_api
-assert audit['target']==check['new']
+assert audit['resource_ids']==check['total']
 (w/'signed-qa.json').write_text(json.dumps(audit,indent=2)+'\n')
+report['willa_bitmap_style']=media_counts
+assert media_counts['changed']>0,'No Willa bitmap style changes applied'
+print('WILLA_BITMAP_STYLE',media_counts,flush=True)
 report.update(resources=check,sha256=audit['sha256'],size=a.output.stat().st_size,verification='static only; no runtime verdict')
 (w/'trial-report.json').write_text(json.dumps(report,indent=2)+'\n')
 print(report)

@@ -1,5 +1,5 @@
 """Run the Android bitmap packaging pass with ImageMagick. Validate decoded pixels."""
-import os,hashlib,subprocess,io,struct,zipfile,sys
+import os,hashlib,subprocess,io,struct,zipfile,sys,shutil
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image,ImageChops,ImageSequence
@@ -30,7 +30,7 @@ def transform(raw):
     codec={'PNG':['-depth','8','-define','png:compression-level=9','-define','png:exclude-chunk=date,time'],
            'WEBP':['-colorspace','sRGB','-type','TrueColorAlpha','-depth','8','-define','webp:lossless=true'],
            'JPEG':['-quality','92'],'GIF':[]}[fmt]
-    args=['magick',fmt+':-','-colorspace','Gray','-strip']+codec+[fmt+':-']
+    args=[shutil.which('magick') or shutil.which('convert'),fmt+':-','-colorspace','Gray','-strip']+codec+[fmt+':-']
     data=subprocess.run(args,input=raw,capture_output=True,check=True).stdout
     if fmt=='PNG':
         extra=special(raw)

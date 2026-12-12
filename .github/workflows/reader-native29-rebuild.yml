@@ -1,7 +1,7 @@
-name: Native Android 10 ARM64 four-module compile and actual guest UI test
+name: Native Android 10 ARM64 three-reader compile and Willa UI test
 on:
   push:
-    branches: [fix/four-reader-native29-context-20261212]
+    branches: [fix/three-reader-willa-only-20261213]
     paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json', '.github/workflows/reader-native29-rebuild.yml']
   workflow_dispatch:
     inputs:
@@ -144,46 +144,24 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16498056736/zip" > work/host.zip
           unzip -j work/host.zip 'Kyobo_Integrated_Floating_Switch.apk' -d input
           echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
-      - name: Download public original versions and verify exact supplied binary hashes
+      - name: Restore verified Willa input only
         if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
-          curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o work/millie-original.xapk
           curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/APK/kr.co.influential.youngkangapp?versionCode=893' -o input/willa.apk
           echo 'b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87  input/willa.apk' | sha256sum -c -
-          python - <<'PY'
-          import zipfile,hashlib
-          expected={
-            '08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9':'base.apk',
-            'e2cdcc3612d8d4bbca47a4cd2e305335262319b627fe290d0fe13936d44765e6':'config.arm64_v8a.apk',
-            'b8425c7956269f0dca8e591d83332779d65624b2f9052cf8cbb1b7aa7e54edf3':'config.en.apk',
-            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk'
-          }
-          found=set()
-          with zipfile.ZipFile('work/millie-original.xapk') as src,zipfile.ZipFile('input/millie.xapk','w',zipfile.ZIP_DEFLATED) as out:
-              for name in src.namelist():
-                  if not name.endswith('.apk'):continue
-                  data=src.read(name)
-                  digest=hashlib.sha256(data).hexdigest()
-                  if digest in expected:
-                      dest=expected[digest]
-                      out.writestr(dest,data)
-                      found.add(dest)
-                      print('EXACT_MILLIE_INPUT_VERIFIED',dest)
-          missing=set(expected.values())-found
-          if missing:raise SystemExit('Original split hashes did not match: '+str(sorted(missing)))
-          print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
-          PY
+          if ! command -v magick >/dev/null && ! command -v convert >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y imagemagick; fi
+          python -c "import PIL" || python -m pip install pillow
       - name: Compile newly coded integration against API 29 and sign
         if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
           git rev-parse HEAD
           javac -version
-          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$BUILD_TOOLS" --sdk "$SDK_JAR" --min-api 29 --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
-          sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
-          echo FOUR_MODULE_BUILD_PASS
+          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --willa input/willa.apk --bt "$BUILD_TOOLS" --sdk "$SDK_JAR" --min-api 29 --work work/build --output work/Kyobo_Three_Trial_ARM64.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Three_Trial_ARM64.apk
+          sha256sum work/Kyobo_Three_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
+          echo THREE_MODULE_BUILD_PASS
       - name: Restore existing APK without recompilation
         if: ${{ steps.run-mode.outputs.artifact != '' }}
         env:
@@ -199,7 +177,7 @@ jobs:
           import hashlib, os, shutil, zipfile
           from pathlib import Path
           expected=os.environ['EXPECTED_SHA'].lower()
-          dest=Path('work/Kyobo_Four_Trial_ARM64.apk')
+          dest=Path('work/Kyobo_Three_Trial_ARM64.apk')
           with zipfile.ZipFile('work/existing.zip') as z:
               for entry in z.infolist():
                   if not entry.filename.endswith('.apk'):continue
@@ -285,7 +263,7 @@ jobs:
           sleep 1
           kill -0 "$log_pid"
           echo CONTINUOUS_LOG_CAPTURE_STARTED
-          timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
+          timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Three_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Three_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
       - name: Report runtime verdict and remove temporary test files
         if: always()
         run: |
@@ -294,43 +272,17 @@ jobs:
           timeout 20s adb -s 127.0.0.1:5555 logcat -d -s ReaderGuest:I FourStartup:I AndroidRuntime:E | tail -180 || true
           timeout 20s adb -s 127.0.0.1:5555 shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
           timeout 20s adb -s 127.0.0.1:5555 logcat -d -b all -v threadtime > evidence/android-all.log || true
-          python - <<'PY'
-          import re
-          from pathlib import Path
-          stream=Path('evidence/android-stream.log')
-          log=stream if stream.exists() and stream.stat().st_size else Path('evidence/android-all.log')
-          print('TRACE_LOG_SOURCE',log.name,log.stat().st_size)
-          lines=log.read_text(errors='replace').splitlines()
-          pids=set()
-          for line in lines:
-              m=re.search(r'am_proc_died: \[\d+,(\d+),com\.kyobo\.ebook\.common\.b2c:millie,',line)
-              if m:pids.add(m.group(1))
-          print('MILLIE_DIED_PIDS',sorted(pids))
-          pending={}
-          counts={}
-          for line in lines:
-              if 'INIT_TRACE seq=' not in line:continue
-              f=line.split()
-              if len(f)<4:continue
-              pid=f[2]
-              match=re.search(r'INIT_TRACE seq=(\d+)(?: tid=\d+)? (ENTER|EXIT|THROW) (\S+)',line)
-              if not match:continue
-              seq,phase,fn=match.groups()
-              key=(pid,seq)
-              counts[(pid,phase)]=counts.get((pid,phase),0)+1
-              if phase=='ENTER':pending[key]=fn
-              else:pending.pop(key,None)
-          print('INIT_TRACE_COUNTS',sorted(counts.items()))
-          print('INIT_TRACE_UNRETURNED',sorted((pid,seq,fn) for (pid,seq),fn in pending.items() if pid in pids))
-          for line in lines:
-              if 'INIT_TRACE seq=' in line and len(line.split())>2 and line.split()[2] in pids:
-                  print('MILLIE_BOUNDARY',line[:1000])
-          for line in lines:
-              fields=line.split()
-              if len(fields)>4 and (fields[2] in pids or (any(p in line for p in pids) and re.search(r'(?:am_proc_died|am_kill|am_crash|Zygote|DEBUG|tombston|Fatal signal|ProcessRecord|libc:)',line))):
-                  print(line[:1000])
-          PY
           timeout 20s adb -s 127.0.0.1:5555 uninstall com.kyobo.ebook.common.b2c || true
           docker ps -a
           docker rm -f reader-redroid || true
-          rm -rf input work
+      - name: Save built APK and UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-three-willa-android29
+          path: |
+            work/Kyobo_Three_Trial_ARM64.apk
+            work/build/trial-report.json
+            work/build/signed-qa.json
+            evidence/
+          retention-days: 7
