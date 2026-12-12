@@ -76,7 +76,7 @@ jobs:
             adb shell getprop ro.product.cpu.abilist
             adb shell getprop ro.dalvik.vm.native.bridge
             adb shell getprop ro.enable.native.bridge.exec
-            adb shell pm path com.android.vending
+            adb shell pm path com.android.vending || true
             bash full-module-trial/android10-native-bridge-check.sh
             python -u full-module-trial/device_original_standalone.py --name millie --package kr.co.millie.millieshelf input/*.apk
       - name: Remove temporary APKs
