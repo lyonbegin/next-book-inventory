@@ -1,0 +1,111 @@
+{
+  "scope": "Original installed split APK static audit; not runtime or final APK validation",
+  "versions": {
+    "AAPT2": "35.0.0 / 2.19-11948202",
+    "Androguard": "4.1.3",
+    "Apktool": "2.12.1",
+    "JADX": "1.5.3",
+    "Diffoscope": "259"
+  },
+  "tools": {
+    "AAPT2": {
+      "status": "pass",
+      "manifests": 4,
+      "resource_tables": 3,
+      "unique_original_ids": 14166
+    },
+    "Androguard": {
+      "status": "pass",
+      "data": {
+        "version": "4.1.3",
+        "parts": [
+          {
+            "file": "base(1).apk",
+            "valid": true,
+            "package": "kr.co.millie.millieshelf",
+            "version_code": "6431",
+            "dex_count": 12,
+            "class_count": 62039,
+            "method_refs": 396313,
+            "resource_0x7f08023e": null,
+            "main": "kr.co.millie.millieshelf.kotlin.ui.intro.IntroActivity",
+            "application": "android.support.v4.soft.ApplicationMain"
+          },
+          {
+            "file": "split_config.arm64_v8a.apk",
+            "valid": true,
+            "package": "kr.co.millie.millieshelf",
+            "version_code": "6431",
+            "dex_count": 0,
+            "class_count": 0,
+            "method_refs": 0,
+            "resource_0x7f08023e": null,
+            "main": null,
+            "application": null
+          },
+          {
+            "file": "split_config.ko(1).apk",
+            "valid": true,
+            "package": "kr.co.millie.millieshelf",
+            "version_code": "6431",
+            "dex_count": 0,
+            "class_count": 0,
+            "method_refs": 0,
+            "resource_0x7f08023e": null,
+            "main": null,
+            "application": null
+          },
+          {
+            "file": "split_config.xxhdpi.apk",
+            "valid": true,
+            "package": "kr.co.millie.millieshelf",
+            "version_code": "6431",
+            "dex_count": 0,
+            "class_count": 0,
+            "method_refs": 0,
+            "resource_0x7f08023e": "@kr.co.millie.millieshelf:drawable/exo_icon_fastforward",
+            "main": null,
+            "application": null
+          }
+        ],
+        "unique_classes": 62039,
+        "launcher_in_standard_dex": false,
+        "application_in_standard_dex": true
+      }
+    },
+    "Apktool": {
+      "status": "pass",
+      "lines": [
+        "APKTOOL base(1).apk exit=0 XML=2989",
+        "APKTOOL split_config.arm64_v8a.apk exit=0 XML=2",
+        "APKTOOL split_config.ko(1).apk exit=0 XML=6",
+        "APKTOOL split_config.xxhdpi.apk exit=0 XML=72"
+      ]
+    },
+    "JADX": {
+      "status": "partial",
+      "lines": [
+        "JADX android.support.v4.soft.ApplicationMain exit=0 JAVA=1",
+        "JADX kr.co.millie.millieshelf.kotlin.ui.intro.IntroActivity exit=1 JAVA=0"
+      ],
+      "application_attachBaseContext_and_onCreate_present": true,
+      "launcher_error": "Input class not found: kr.co.millie.millieshelf.kotlin.ui.intro.IntroActivity"
+    },
+    "Diffoscope": {
+      "status": "pass for source identity only",
+      "lines": [
+        "DIFFOSCOPE kr.co.millie.millieshelf.apk vs base(1).apk exit=0",
+        "DIFFOSCOPE config.arm64_v8a.apk vs split_config.arm64_v8a.apk exit=0"
+      ],
+      "note": "XAPK base and ARM64 part compared to installed versions; KO/XXHDPI differ from XAPK EN/MDPI; no final DEX comparison available."
+    }
+  },
+  "merged_table_aapt2": {
+    "resource_count": 41275,
+    "before_style_warning_count": 24597,
+    "after_style_warning_count": 0,
+    "missing_paths": 0,
+    "exit": 0,
+    "patch": "dadc52063b837d1b38319a65b25a642e969a858c"
+  }
+}
