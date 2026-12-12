@@ -1,0 +1,30 @@
+name: Check Android 10 ARM64 KVM availability
+on:
+  push:
+    branches: [fix/four-reader-startup-gate-20261212]
+    paths: ['.github/workflows/android10-arm64-kvm-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Verify ARM64 runner, KVM and official emulator distribution
+        run: |
+          uname -m
+          lscpu | head -30
+          if test -c /dev/kvm; then ls -l /dev/kvm; else echo NO_KVM_DEVICE; fi
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          command -v emulator || true
+          curl -fL --connect-timeout 15 --max-time 40 'https://dl.google.com/android/repository/repository2-1.xml' -o /tmp/sdk.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse('/tmp/sdk.xml').getroot()
+          for p in root.iter():
+              if p.tag.split('}')[-1]=='remotePackage' and p.attrib.get('path')=='emulator':
+                  for archive in p.iter():
+                      if archive.tag.split('}')[-1]=='archive':
+                          print('OFFICIAL_EMULATOR_ARCHIVE',ET.tostring(archive,encoding='unicode')[:1400])
+          PY
+          test -c /dev/kvm || { echo ARM64_KVM_UNAVAILABLE; exit 1; }
