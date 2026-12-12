@@ -11,13 +11,14 @@ jobs:
     timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
-      TRANSFER_DIR: ${{ runner.temp }}/kyobo-transfer
     steps:
       - uses: actions/checkout@v4
       - name: Create ephemeral receiver key
         run: |
           set -euo pipefail
           umask 077
+          TRANSFER_DIR="$RUNNER_TEMP/kyobo-transfer"
+          echo "TRANSFER_DIR=$TRANSFER_DIR" >> "$GITHUB_ENV"
           mkdir -p "$TRANSFER_DIR" input evidence
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$TRANSFER_DIR/private.pem" 2>/dev/null
           openssl pkey -in "$TRANSFER_DIR/private.pem" -pubout -out "$TRANSFER_DIR/public.pem"
