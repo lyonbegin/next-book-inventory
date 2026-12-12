@@ -2,7 +2,7 @@ name: Kyobo Notebook isolated internal integration diagnostic
 on:
   push:
     branches: [test/kyobo-notebook-isolated-runtime-20261213]
-    paths: ['.github/workflows/kyobo-notebook-isolation.yml']
+    paths: ['.github/workflows/kyobo-notebook-isolation.yml', 'notebook-integration/**']
 permissions:
   contents: read
   actions: read
@@ -99,7 +99,8 @@ jobs:
           if test -s .runner-cache/redroid-image.tar; then
             docker load -i .runner-cache/redroid-image.tar
           else
-            docker pull --platform linux/arm64 redroid/redroid:10.0.0-250907
+            docker pull --platform linux/arm64 redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9
+            docker tag redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9 redroid/redroid:10.0.0-250907
           fi
           test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
           docker image inspect redroid/redroid:10.0.0-250907 > evidence/runtime-image.json
