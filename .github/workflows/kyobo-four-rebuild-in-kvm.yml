@@ -41,54 +41,33 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16498056736/zip" > work/host.zip
           unzip -j work/host.zip 'Kyobo_Integrated_Floating_Switch.apk' -d input
           echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
-      - name: Recover exact guest inputs from repository artifacts
+      - name: Download public original versions and verify exact supplied binary hashes
         run: |
           set -euo pipefail
+          curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o work/millie-original.xapk
+          curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/APK/kr.co.influential.youngkangapp?versionCode=893' -o input/willa.apk
+          echo 'b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87  input/willa.apk' | sha256sum -c -
           python - <<'PY'
-          import json,hashlib,subprocess,zipfile,io
-          from pathlib import Path
+          import zipfile,hashlib
           expected={
             '08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9':'base.apk',
             'e2cdcc3612d8d4bbca47a4cd2e305335262319b627fe290d0fe13936d44765e6':'config.arm64_v8a.apk',
             'b8425c7956269f0dca8e591d83332779d65624b2f9052cf8cbb1b7aa7e54edf3':'config.en.apk',
-            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk',
-            'b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87':'willa.apk'
+            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk'
           }
-          found={}
-          def inspect(data,depth=0):
-              digest=hashlib.sha256(data).hexdigest()
-              if digest in expected:
-                  found[expected[digest]]=data
-                  print('VERIFIED_INPUT',expected[digest],flush=True)
-                  return
-              if depth>=3:return
-              try:
-                  with zipfile.ZipFile(io.BytesIO(data)) as z:
-                      for i in z.infolist():
-                          if i.filename.lower().endswith(('.apk','.xapk','.zip')) and i.file_size<=650_000_000:
-                              inspect(z.read(i),depth+1)
-              except (zipfile.BadZipFile, OSError):pass
-          for p in Path('.').rglob('*'):
-              if p.is_file() and p.suffix.lower() in ('.apk','.xapk') and not p.name.startswith('Kyobo_Integrated'):
-                  inspect(p.read_bytes())
-          for repo in ('next-book-inventory','hitel-room'):
-              for line in Path('evidence/'+repo+'-artifacts.jsonl').read_text().splitlines():
-                  a=json.loads(line)
-                  name=a['name'].lower()
-                  if a['expired'] or a['size_in_bytes']>650_000_000:continue
-                  if not any(k in name for k in ('millie','willa','welaaa','full-module','four-module','four-trial','original-apk','originals','guest')):continue
-                  print('CHECKING_EXISTING_ARTIFACT',repo,a['id'],a['name'],flush=True)
-                  p=subprocess.run(['gh','api',f'repos/lyonbegin/{repo}/actions/artifacts/{a["id"]}/zip'],capture_output=True)
-                  if p.returncode==0:inspect(p.stdout)
-                  if len(found)==len(expected):break
-              if len(found)==len(expected):break
-          missing=sorted(set(expected.values())-found.keys())
-          print('MISSING_INPUTS',json.dumps(missing),flush=True)
-          if missing:raise SystemExit('Exact original guest binary inputs not found in accessible GitHub artifacts or checked-out source')
-          with zipfile.ZipFile('input/millie.xapk','w',zipfile.ZIP_DEFLATED) as z:
-              for n,data in found.items():
-                  if n!='willa.apk':z.writestr(n,data)
-          Path('input/willa.apk').write_bytes(found['willa.apk'])
+          found=set()
+          with zipfile.ZipFile('work/millie-original.xapk') as src,zipfile.ZipFile('input/millie.xapk','w',zipfile.ZIP_DEFLATED) as out:
+              for name in src.namelist():
+                  if not name.endswith('.apk'):continue
+                  data=src.read(name)
+                  digest=hashlib.sha256(data).hexdigest()
+                  if digest in expected:
+                      dest=expected[digest]
+                      out.writestr(dest,data)
+                      found.add(dest)
+                      print('EXACT_MILLIE_INPUT_VERIFIED',dest)
+          missing=set(expected.values())-found
+          if missing:raise SystemExit('Original split hashes did not match: '+str(sorted(missing)))
           print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
           PY
       - name: Compile entire four-module APK on same runner
