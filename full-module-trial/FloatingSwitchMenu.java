@@ -58,7 +58,12 @@ final class FloatingSwitchMenu {
             String target=GuestRuntime.destination(a,cls);
             if(target.equals(a.getClass().getName()))return;
             Intent i=new Intent().setClassName(a.getPackageName(),target);
-            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            // A guest entry must receive its normal initialization flow after a crash.
+            // Only an already-running guest main or established host task may be reused.
+            boolean coldGuest=GuestRuntime.guestEntry(cls)&&target.equals(cls);
+            i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if(!coldGuest)i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            Log.i(TAG,"FLOAT_LAUNCH_MODE "+(coldGuest?"COLD":"WARM")+" "+target);
             Log.i(TAG,"FLOAT_START_ACTIVITY_BEGIN "+i.getComponent().flattenToShortString());
             a.startActivity(i);
             Log.i(TAG,"FLOAT_START_ACTIVITY_RETURN "+cls);
