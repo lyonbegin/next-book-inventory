@@ -29,10 +29,25 @@ public final class GuestRuntime {
         if(!guestEntry(n))return n;
         String main=MILLIE.equals(n)?MAIN_M:MAIN_W;
         ActivityManager am=(ActivityManager)a.getSystemService(Context.ACTIVITY_SERVICE);
+        // A stale recent task is not evidence that the guest Application exists.
+        // Only use warm navigation when its own process is actually running.
+        String process=a.getPackageName()+(MILLIE.equals(n)?":millie":":willa");
+        boolean running=false;
+        List<ActivityManager.RunningAppProcessInfo> processes=am.getRunningAppProcesses();
+        if(processes!=null)for(ActivityManager.RunningAppProcessInfo p:processes){
+            if(process.equals(p.processName)&&p.pid>0){running=true;break;}
+        }
+        if(!running){
+            Log.i("ReaderGuest","COLD_ENTRY "+process+" "+n);
+            return n;
+        }
         for(ActivityManager.AppTask task:am.getAppTasks()){
             ActivityManager.RecentTaskInfo info=task.getTaskInfo();
             if((info.topActivity!=null&&main.equals(info.topActivity.getClassName()))
-                ||(info.baseActivity!=null&&main.equals(info.baseActivity.getClassName())))return main;
+                ||(info.baseActivity!=null&&main.equals(info.baseActivity.getClassName()))){
+                Log.i("ReaderGuest","WARM_ENTRY "+process+" "+main);
+                return main;
+            }
         }
         return n;
     }
