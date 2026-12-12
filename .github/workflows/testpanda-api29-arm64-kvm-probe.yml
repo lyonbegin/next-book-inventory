@@ -31,28 +31,36 @@ jobs:
           ls -l /dev/kvm | tee evidence/kvm.txt
           test -r /dev/kvm && test -w /dev/kvm
           grep -m1 -E 'vmx|svm' /proc/cpuinfo > evidence/cpu.txt
-          test -x "$ANDROID_HOME/emulator/emulator" || sdkmanager 'emulator'
-          test -x "$ANDROID_HOME/platform-tools/adb" || sdkmanager 'platform-tools'
-          "$ANDROID_HOME/emulator/emulator" -accel-check | tee evidence/accel.txt
       - name: Resolve SDK path
         id: sdk-path
         run: echo "dir=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+      - name: Prepare SDK ownership for cache extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in platforms/android-29 build-tools/35.0.0 ndk/27.2.12479018 system-images/android-30/google_apis/x86_64 emulator; do
+            if [ -e "$ANDROID_HOME/$p" ]; then sudo chown -R "$(id -u):$(id -g)" "$ANDROID_HOME/$p"; fi
+          done
       - name: Restore Android SDK and system image cache
         id: sdk-cache
         uses: actions/cache/restore@v4
         with:
           path: |
+            ${{ steps.sdk-path.outputs.dir }}/emulator
             ${{ steps.sdk-path.outputs.dir }}/platforms/android-29
             ${{ steps.sdk-path.outputs.dir }}/build-tools/35.0.0
             ${{ steps.sdk-path.outputs.dir }}/ndk/27.2.12479018
             ${{ steps.sdk-path.outputs.dir }}/system-images/android-30/google_apis/x86_64
-          key: sdk29-api30-google-apis-x86_64-ndk27-ubuntu24-v1
+          key: sdk29-api30-google-apis-x86_64-ndk27-ubuntu24-v2
       - name: Install only missing SDK components
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p evidence
           echo "SDK_CACHE_HIT=${{ steps.sdk-cache.outputs.cache-hit }}" | tee evidence/sdk-cache.txt
+          test -x "$ANDROID_HOME/emulator/emulator" || sdkmanager 'emulator'
+          test -x "$ANDROID_HOME/platform-tools/adb" || sdkmanager 'platform-tools'
+          "$ANDROID_HOME/emulator/emulator" -accel-check | tee evidence/accel.txt
           test -s "$ANDROID_HOME/platforms/android-29/android.jar" || sdkmanager 'platforms;android-29'
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || sdkmanager 'build-tools;35.0.0'
           test -x "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" || sdkmanager 'ndk;27.2.12479018'
@@ -62,11 +70,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
+            ${{ steps.sdk-path.outputs.dir }}/emulator
             ${{ steps.sdk-path.outputs.dir }}/platforms/android-29
             ${{ steps.sdk-path.outputs.dir }}/build-tools/35.0.0
             ${{ steps.sdk-path.outputs.dir }}/ndk/27.2.12479018
             ${{ steps.sdk-path.outputs.dir }}/system-images/android-30/google_apis/x86_64
-          key: sdk29-api30-google-apis-x86_64-ndk27-ubuntu24-v1
+          key: sdk29-api30-google-apis-x86_64-ndk27-ubuntu24-v2
       - name: Compute snapshot compatibility key
         id: avd-key
         shell: bash
@@ -160,22 +169,69 @@ jobs:
           "$B/apksigner" sign --ks probe/debug.jks --ks-pass pass:android --out probe.apk probe/aligned.apk
           "$B/apksigner" verify --verbose probe.apk | tee evidence/signature.txt
           "$B/aapt2" dump badging probe.apk | tee evidence/badging.txt
-      - name: Android 11 x86_64 ARM64 native bridge on KVM
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Restore AVD and wait for Android system services before APK testing
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          export ANDROID_SERIAL=emulator-5554
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -port 5554 -avd TestPanda_API30 -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot-save -noaudio -no-boot-anim -accel on > evidence/emulator-restore.log 2>&1 &
+          EP=$!
+          trap 'adb emu kill >/dev/null 2>&1 || kill "$EP" 2>/dev/null || true' EXIT
+          READY=0
+          for i in $(seq 1 120); do
+            kill -0 "$EP"
+            boot=$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            if [ "$boot" = 1 ] && timeout 10 adb shell service check settings 2>/dev/null | grep -Eq ': found\r? && timeout 10 adb shell service check package 2>/dev/null | grep -q 'found' && timeout 10 adb shell pm list packages android 2>/dev/null | grep -q '^package:android'; then
+              READY=1
+              break
+            fi
+            sleep 5
+          done
+          test "$READY" = 1
+          grep -E 'Successfully loaded snapshot|Loading snapshot' evidence/emulator-restore.log | tee evidence/snapshot-load.txt
+          grep -q 'Successfully loaded snapshot' evidence/snapshot-load.txt
+          adb shell settings put system screen_off_timeout 2147483647
+          bash diagnostics/kvm-api29-probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          api-level: 30
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          avd-name: TestPanda_API30
-          cores: 4
-          ram-size: 4096M
-          disk-size: 8192M
-          force-avd-creation: false
-          disable-animations: true
-          emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot-save -noaudio -no-boot-anim -accel on
-          script: bash diagnostics/kvm-api29-probe.sh
+          name: api29-arm64-kvm-evidence
+          path: evidence/
+      - name: Remove test inputs
+        if: always()
+        run: rm -rf probe probe.apk
+ && timeout 10 adb shell service check package 2>/dev/null | grep -Eq ': found\r? && timeout 10 adb shell pm list packages android 2>/dev/null | grep -q '^package:android'; then
+              READY=1
+              break
+            fi
+            sleep 5
+          done
+          test "$READY" = 1
+          grep -E 'Successfully loaded snapshot|Loading snapshot' evidence/emulator-restore.log | tee evidence/snapshot-load.txt
+          grep -q 'Successfully loaded snapshot' evidence/snapshot-load.txt
+          adb shell settings put system screen_off_timeout 2147483647
+          bash diagnostics/kvm-api29-probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api29-arm64-kvm-evidence
+          path: evidence/
+      - name: Remove test inputs
+        if: always()
+        run: rm -rf probe probe.apk
+ && timeout 10 adb shell pm list packages android 2>/dev/null | grep -q '^package:android'; then
+              READY=1
+              break
+            fi
+            sleep 5
+          done
+          test "$READY" = 1
+          grep -E 'Successfully loaded snapshot|Loading snapshot' evidence/emulator-restore.log | tee evidence/snapshot-load.txt
+          grep -q 'Successfully loaded snapshot' evidence/snapshot-load.txt
+          adb shell settings put system screen_off_timeout 2147483647
+          bash diagnostics/kvm-api29-probe.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
