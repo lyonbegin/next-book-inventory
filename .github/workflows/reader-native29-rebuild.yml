@@ -259,6 +259,21 @@ jobs:
           adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
           echo "ANDROID_SERIAL=127.0.0.1:5555" >> "$GITHUB_ENV"
           echo "NATIVE_ANDROID29_ARM64_BOOT_PASS"
+      - name: Remove previous test package on restored runtime
+        run: |
+          set -euo pipefail
+          pkg=com.kyobo.ebook.common.b2c
+          if adb -s 127.0.0.1:5555 shell pm path "$pkg" | grep -q '^package:'; then
+            adb -s 127.0.0.1:5555 shell am force-stop "$pkg"
+            adb -s 127.0.0.1:5555 uninstall "$pkg"
+            if adb -s 127.0.0.1:5555 shell pm path "$pkg" | grep -q '^package:'; then
+              echo PREVIOUS_PACKAGE_NOT_REMOVED
+              exit 1
+            fi
+            echo PREVIOUS_PACKAGE_UNINSTALLED
+          else
+            echo NO_PREVIOUS_TEST_PACKAGE
+          fi
       - name: Install and start exact integrated APK, test guest UI
         timeout-minutes: 8
         run: |
