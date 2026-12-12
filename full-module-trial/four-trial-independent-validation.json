@@ -1,0 +1,84 @@
+{
+  "artifact": "Kyobo_Four_Trial_ARM64.apk",
+  "artifact_sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "artifact_bytes": 503515312,
+  "source_commit": "fab95a443d056f1d19be5dbec07a1f3fa31e95bd",
+  "source_commit_evidence": "full-module-trial/trial-static.json contains identical SHA-256 and size",
+  "static_checks": {
+    "aapt2": {
+      "status": "PASS",
+      "resource_entries": 41275,
+      "warnings": 0
+    },
+    "apktool": {
+      "version": "2.12.1",
+      "status": "PASS",
+      "exit": 0,
+      "scope": "manifest and resources (no smali decode)"
+    },
+    "jadx": {
+      "version": "1.5.3",
+      "status": "PASS",
+      "scope": "24 integration bridge classes in classes7.dex; not full guest decompilation",
+      "internal_menu": true,
+      "application_lifecycle_calls_present": true
+    },
+    "androguard": {
+      "version": "4.1.3",
+      "status": "PASS",
+      "package": "com.kyobo.ebook.common.b2c",
+      "activities": 210,
+      "services": 84,
+      "receivers": 68,
+      "providers": 28,
+      "signature_blocks_present": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "scope": "structure; signature cryptography not independently verified"
+    },
+    "diffoscope": {
+      "version": "259",
+      "status": "PASS",
+      "identical": [
+        "millie/base.apk",
+        "millie/config.arm64_v8a.apk",
+        "willa/base.apk"
+      ]
+    }
+  },
+  "baseline_dex": {
+    "unchanged": [
+      "classes.dex",
+      "classes2.dex",
+      "classes3.dex",
+      "classes4.dex",
+      "classes5.dex",
+      "classes6.dex"
+    ],
+    "changed": [
+      "classes7.dex"
+    ]
+  },
+  "millie_splits": {
+    "present": [
+      "base.apk",
+      "config.arm64_v8a.apk",
+      "config.en.apk",
+      "config.mdpi.apk"
+    ],
+    "new_phone_splits_missing": [
+      "split_config.ko(1).apk",
+      "split_config.xxhdpi.apk"
+    ]
+  },
+  "device": {
+    "status": "BLOCKED_NOT_TESTED",
+    "reason": "adb, emulator and /dev/kvm unavailable in current environment; exact APK not among inspected GitHub artifact listing",
+    "script": "full-module-trial/device_four_trial.py",
+    "script_commit": "21cfd65ad7dc3dd93bf34d3f8b74bb1834ab0896",
+    "attempt_error": "[Errno 2] No such file or directory: 'adb'"
+  },
+  "verdict": "STATIC_ONLY; not validated for installation or activity launch, no UI redesign claim"
+}
