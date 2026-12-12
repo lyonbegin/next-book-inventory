@@ -1,0 +1,41 @@
+{
+  "exact_trial": {
+    "apk": "Kyobo_Four_Trial_ARM64.apk",
+    "sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+    "install_evidence_commit": "c8288c367e9a4ca66e7a098581363b67888fa476",
+    "api": 36,
+    "abi": [
+      "x86_64",
+      "arm64-v8a"
+    ],
+    "acceleration": "off",
+    "upload_bytes": 503515312,
+    "upload_seconds": 43.21,
+    "install_exit": 255,
+    "system_anr_entries": 8,
+    "package_manager_result": "no stdout or stderr",
+    "verdict": "INCONCLUSIVE; system-wide emulator instability"
+  },
+  "reference": {
+    "run_id": 48665945990,
+    "job_id": 149578991697,
+    "source_commit": "f4f1c6e891b3e918d9d1788ae3937e1ab718d0c1",
+    "api": 36,
+    "arch": "x86_64",
+    "target": "google_apis",
+    "profile": "pixel_6",
+    "runner": "ubuntu-24.04",
+    "kvm": true,
+    "boot_timeout_seconds": 600,
+    "install_success": true,
+    "store_main_resumed_log": false,
+    "ebook_main_resumed_log": false
+  },
+  "next_test": {
+    "reuse": "reference KVM environment; no recompile or changes to exact candidate before install",
+    "sha256_gate": true,
+    "artifact_search": "175 existing artifacts inspected; no exact four-reader candidate artifact identified",
+    "status": "NOT_RUN",
+    "blocker": "exact candidate available in current local workspace only; no ADB or KVM locally; repository public; no supported private binary upload route"
+  }
+}
