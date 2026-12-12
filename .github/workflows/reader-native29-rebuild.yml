@@ -2,7 +2,7 @@ name: Native Android 10 ARM64 four-module compile and actual guest UI test
 on:
   push:
     branches: [fix/four-reader-native29-context-20261212]
-    paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**']
+    paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json']
   workflow_dispatch:
     inputs:
       existing_artifact_id:
@@ -24,8 +24,31 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Select build or existing APK test-only mode
+        id: run-mode
+        env:
+          REQUEST_CHANGED: ${{ contains(github.event.head_commit.modified, '.github/reader-retest-request.json') || contains(github.event.head_commit.added, '.github/reader-retest-request.json') }}
+          INPUT_ARTIFACT_ID: ${{ inputs.existing_artifact_id }}
+          INPUT_SHA: ${{ inputs.existing_sha256 }}
+        run: |
+          set -euo pipefail
+          artifact="$INPUT_ARTIFACT_ID"
+          sha="$INPUT_SHA"
+          if [[ "$REQUEST_CHANGED" == true ]]; then
+            artifact="$(jq -er '.artifact_id | tostring' .github/reader-retest-request.json)"
+            sha="$(jq -er '.sha256' .github/reader-retest-request.json)"
+          fi
+          if [[ -n "$artifact" ]]; then
+            [[ "$artifact" =~ ^[0-9]+$ ]]
+            [[ "$sha" =~ ^[a-fA-F0-9]{64}$ ]]
+            echo REUSE_EXISTING_APK_TEST_ONLY
+          else
+            echo BUILD_CHANGED_SOURCE
+          fi
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
-        if: ${{ inputs.existing_artifact_id == '' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
         with:
           distribution: temurin
           java-version: '17'
@@ -47,14 +70,14 @@ jobs:
           ls -l /dev/*binder* /dev/ashmem 2>/dev/null || true
           if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then echo BINDER_KERNEL_UNAVAILABLE; exit 1; fi
       - name: Restore cached Android 29 SDK archives
-        if: ${{ inputs.existing_artifact_id == '' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
         id: sdk-cache
         uses: actions/cache/restore@v4
         with:
           path: .runner-cache/sdk
           key: android29-buildtools35-linux-verified-v1
       - name: Set up Android 29 SDK and x86 build-tool execution on ARM runner
-        if: ${{ inputs.existing_artifact_id == '' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
           if ! command -v qemu-x86_64 >/dev/null || ! test -e /usr/x86_64-linux-gnu/lib/ld-linux-x86-64.so.2; then
@@ -109,20 +132,20 @@ jobs:
           echo "SDK_JAR=$sdk" >> "$GITHUB_ENV"
           echo "BUILD_TOOLS=$bt" >> "$GITHUB_ENV"
       - name: Save verified SDK cache immediately
-        if: ${{ inputs.existing_artifact_id == '' && steps.sdk-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' && steps.sdk-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: .runner-cache/sdk
           key: android29-buildtools35-linux-verified-v1
       - name: Restore exact known Kyobo baseline artifact
-        if: ${{ inputs.existing_artifact_id == '' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16498056736/zip" > work/host.zip
           unzip -j work/host.zip 'Kyobo_Integrated_Floating_Switch.apk' -d input
           echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
       - name: Download public original versions and verify exact supplied binary hashes
-        if: ${{ inputs.existing_artifact_id == '' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
           curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o work/millie-original.xapk
@@ -152,7 +175,7 @@ jobs:
           print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
           PY
       - name: Compile newly coded integration against API 29 and sign
-        if: ${{ inputs.existing_artifact_id == '' }}
+        if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
           git rev-parse HEAD
@@ -162,10 +185,10 @@ jobs:
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
       - name: Restore existing APK without recompilation
-        if: ${{ inputs.existing_artifact_id != '' }}
+        if: ${{ steps.run-mode.outputs.artifact != '' }}
         env:
-          ARTIFACT_ID: ${{ inputs.existing_artifact_id }}
-          EXPECTED_SHA: ${{ inputs.existing_sha256 }}
+          ARTIFACT_ID: ${{ steps.run-mode.outputs.artifact }}
+          EXPECTED_SHA: ${{ steps.run-mode.outputs.sha }}
         run: |
           set -euo pipefail
           [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
@@ -263,6 +286,7 @@ jobs:
               if len(fields)>4 and (fields[2] in pids or (any(p in line for p in pids) and re.search(r'(?:am_proc_died|am_kill|am_crash|Zygote|DEBUG|tombston|Fatal signal|ProcessRecord|libc:)',line))):
                   print(line[:1000])
           PY
+          timeout 20s adb -s 127.0.0.1:5555 uninstall com.kyobo.ebook.common.b2c || true
           docker ps -a
           docker rm -f reader-redroid || true
           rm -rf input work
