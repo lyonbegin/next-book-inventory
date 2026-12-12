@@ -28,6 +28,7 @@ jobs:
           curl --fail --retry 2 -L https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar -o bundle/apktool.jar
           curl --fail --retry 2 -L https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip -o bundle/jadx.zip
           python -m pip wheel --wheel-dir bundle/wheels 'diffoscope==259'
+          python -m pip download --no-deps --dest bundle/wheels 'androguard==4.1.3'
           bundle/aapt2 version
           java -jar bundle/apktool.jar --version
           sha256sum bundle/aapt2 bundle/apktool.jar bundle/jadx.zip bundle/wheels/* > bundle/SHA256SUMS
