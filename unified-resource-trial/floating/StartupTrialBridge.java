@@ -61,6 +61,7 @@ public final class StartupTrialBridge {
         if(complete)return;
         complete=true;
         Log.i(TAG,"EBOOK_ONCREATE_RETURN");
+        FourStartupGate.begin(ebook);
         ebook.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             public void onActivityCreated(Activity a,Bundle b){Log.i(TAG,"ACTIVITY_CREATED "+a.getClass().getName());}
             public void onActivityStarted(Activity a){}
