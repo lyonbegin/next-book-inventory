@@ -219,34 +219,55 @@ def main():
         wait_route("")
         snapshot("initial")
         results["initial_main"]=settle_main()
-        for i,(label,prefix) in enumerate(list(ROUTES.items())+list(reversed(list(ROUTES.items())))):
-            row={"label":label,"pass":False}
+        # Focus exclusively on the reported instant exit after the guest-menu click.
+        # A host-main launch is setup, not a host functional test.
+        for i,label in enumerate(("밀리의 서재","윌라")):
+            row={"label":label,"pass":False,"samples":[]}
             results["routes"].append(row)
             try:
-                tap("화면 전환")
-                tap(label)
-                pkg,activity=settle_main(label)
-                row.update({"package":pkg,"activity":activity})
-                snapshot("route-"+str(i))
-                row["subpage"]=exercise_subpage(label,prefix,i)
-                row["pass"]=row["subpage"].get("changed",False) and row["subpage"].get("returned",False)
-            except Exception as exc:
-                row["error"]=str(exc)
-                try:
+                if i:
+                    # Recover independently; a Millie death must not skip Willa.
                     adb("shell","am","force-stop",PACKAGE)
                     adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
                     settle_main()
-                except Exception as recovery:
-                    row["recovery_error"]=str(recovery)
-                    break
-        after_exits=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
-        (args.out/"exit-info-after.txt").write_text(after_exits,encoding="utf-8")
-        # ApplicationExitInfo timestamps and process identities identify new exits.
-        results["new_exit_records"]=sorted(exit_records(after_exits)-exit_records(before_exits))
-        results["pass"]=(len(results["routes"])==2*len(ROUTES)
-                         and all(x["pass"] for x in results["routes"])
-                         and not results["standalone_packages_before"]
-                         and not results["new_exit_records"])
+                baseline=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+                adb("logcat","-c",check=False)
+                before=adb("shell","pidof",PACKAGE,check=False).decode().strip()
+                row["pid_before"]=before
+                tap("화면 전환")
+                tap(label)
+                click_time=time.monotonic()
+                reached=False
+                dead=False
+                for sample in range(24):
+                    phase=foreground()
+                    pid=adb("shell","pidof",PACKAGE,check=False).decode().strip()
+                    point={"seconds":round(time.monotonic()-click_time,2),"package":phase[0],"activity":phase[1],"pid":pid}
+                    row["samples"].append(point)
+                    print("GUEST_SAMPLE",label,json.dumps(point,ensure_ascii=False),flush=True)
+                    if not pid or pid!=before:
+                        dead=True
+                        break
+                    if phase==(PACKAGE,MAIN[label]):
+                        reached=True
+                    time.sleep(1)
+                snapshot("guest-"+str(i))
+                after=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+                (args.out/("guest-"+str(i)+"-exit-info.txt")).write_text(after,encoding="utf-8")
+                row["new_exit_records"]=sorted(exit_records(after)-exit_records(baseline))
+                row["pid_changed"]=dead
+                row["target_reached"]=reached
+                row["pass"]=bool(reached and not dead and not row["new_exit_records"] and foreground()==(PACKAGE,MAIN[label]))
+                row["final_activity"]=foreground()
+                guestlog=adb("logcat","-d","-s","ReaderGuest:I","DUAL_INIT_TRIAL:I","AndroidRuntime:E",check=False).decode(errors="replace")
+                (args.out/("guest-"+str(i)+"-log.txt")).write_text(guestlog,encoding="utf-8")
+                print("GUEST_RUNTIME",label,"\n".join(line for line in guestlog.splitlines()
+                    if any(k in line for k in ("ReaderGuest","FLOAT_","FATAL EXCEPTION","Caused by:","Process: com.kyobo.ebook")))[-10000:],flush=True)
+            except Exception as exc:
+                row["error"]=str(exc)
+                snapshot("guest-error-"+str(i))
+        results["pass"]=(len(results["routes"])==2 and all(x["pass"] for x in results["routes"])
+                         and not results["standalone_packages_before"])
     except Exception as exc:
         results["error"]=str(exc)
     finally:
