@@ -413,11 +413,34 @@ if __name__ == "__main__":
                     component=control("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER",pkg).splitlines()
                     print("ORIGINAL_RESOLVE",component)
                     target=next((x for x in component if x.startswith(pkg+"/")),pkg+"/.kotlin.ui.intro.IntroActivity")
-                    start=control("shell","am","start","-W","-n",target)
+                    # Repeat the exact two UI clicks, now that PackageManager owns the four stock APKs.
+                    host = control("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",PACKAGE)
+                    launcher=next(x.strip() for x in host.splitlines() if x.strip().startswith(PACKAGE+"/"))
+                    print("CONTROL_HOST",control("shell","am","start","-W","-n",launcher))
+                    def click_stock(label):
+                        for _ in range(12):
+                            control("shell","uiautomator","dump","/sdcard/stock_ui.xml")
+                            try:
+                                ui=ET.fromstring(control("shell","cat","/sdcard/stock_ui.xml"))
+                            except ET.ParseError:
+                                continue
+                            for node in ui.iter("node"):
+                                if label not in (node.get("text"),node.get("content-desc")):continue
+                                try:x,y=bounds_center(node.get("bounds",""))
+                                except ValueError:continue
+                                control("shell","input","tap",x,y)
+                                print("STOCK_UI_CLICK",label,x,y,flush=True)
+                                return True
+                            time.sleep(1)
+                        return False
+                    tapped=click_stock("화면 전환") and click_stock("밀리의 서재")
+                    time.sleep(4)
+                    start="floating stock request" if tapped and control("shell","pidof",pkg) else "Error: stock not active"
+                    print("STOCK_MENU_RESULT",start,flush=True)
                     if "Error" in start or "Exception" in start:
                         print("ORIGINAL_FIRST_ATTEMPT",start)
                         print("ORIGINAL_COMPONENTS",[x.strip() for x in control("shell","dumpsys","package",pkg).splitlines() if "Activity" in x or "enabled=" in x][:12])
-                        start=control("shell","monkey","-p",pkg,"1")
+                        start=control("shell","am","start","-W","-n",target)
                     print("ORIGINAL_START",start,flush=True)
                     for wait in (2,10):
                         time.sleep(wait)

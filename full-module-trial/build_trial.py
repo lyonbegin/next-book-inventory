@@ -93,7 +93,10 @@ with zipfile.ZipFile(a.millie) as z:
         with zipfile.ZipFile(dst) as part:
             if 'classes.dex' in part.namelist():modules['millie'].insert(0,('base.apk',dst))
             else:modules['millie'].append((dst.name,dst))
-rebuild(w,modules,bt)
+# Diagnostic only. Leave the publisher's Millie base and all split archives byte-identical.
+# Resource mappings in the host are unchanged. This is an attachment test only.
+rebuild(w,{'willa':modules['willa']},bt)
+assert len(modules['millie'])==4
 sig=re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
 with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as out:
     for e in host.infolist():
@@ -129,6 +132,10 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
     for owner,parts in modules.items():
         for name,path in parts:
             with z.open('assets/modules/'+owner+'/'+name) as f:assert hashlib.file_digest(f,'sha256').hexdigest()==digest(path)
+    with zipfile.ZipFile(a.millie) as original:
+        for name,path in modules['millie']:
+            assert original.read(name)==z.read("assets/modules/millie/"+name)
+            print("EMBEDDED_EXACT_STOCK",name,digest(path),flush=True)
     import io
     with zipfile.ZipFile(io.BytesIO(z.read('assets/modules/millie/base.apk'))) as packed:
         first=hashlib.sha256(packed.read('classes.dex')).hexdigest()

@@ -1,7 +1,7 @@
-name: Trace foreground reader module lifecycle on Android 10 ARM64
+name: Compare exact Millie splits embedded vs Android install from the floating menu
 on:
   push:
-    branches: [diagnose/reader-millie-attach-20261213]
+    branches: [diagnose/millie-stock-comparison-20261213]
     paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json', '.github/workflows/reader-native29-rebuild.yml']
   workflow_dispatch:
     inputs:
@@ -307,7 +307,7 @@ jobs:
               if m:pids.add(m.group(1))
           print('MILLIE_DIED_PIDS',sorted(pids))
           # Compare the same events across host, guests and stock control, omitting unrelated logcat.
-          marks=('Uninitialized ActivityThread','StartupTrialBridge.attachModule(StartupTrialBridge.java',
+          marks=('STOCK_INSTALLED_CONTROL','MILLIE_FOREGROUND_INTRO','Uninitialized ActivityThread','StartupTrialBridge.attachModule(StartupTrialBridge.java',
                  'STORE_ATTACH_BEGIN','STORE_ATTACH_RETURN','STORE_ONCREATE_RETURN','EBOOK_ONCREATE_RETURN',
                  'GUEST_ORIGINAL_ATTACH_BEGIN','GUEST_ORIGINAL_ATTACH_RETURN','GUEST_ORIGINAL_ONCREATE_RETURN',
                  'GUEST_APPLICATION_READY','STORE_MODULE_CONTEXT millie','AG_Loader:', 'exited cleanly (1)',

@@ -72,6 +72,12 @@ final class FloatingSwitchMenu {
             if(target.equals(a.getClass().getName()))return;
             Intent i=new Intent().setClassName(a.getPackageName(),target);
             if(GuestRuntime.MILLIE.equals(target)){
+                // Test B uses the separately installed unmodified original on this disposable device.
+                String stock="kr.co.millie.millieshelf";
+                if(a.getPackageManager().getLaunchIntentForPackage(stock)!=null){
+                    i.setClassName(stock,target);
+                    Log.i(TAG,"STOCK_INSTALLED_CONTROL "+stock);
+                }
                 i=Intent.makeMainActivity(i.getComponent());
                 Log.i(TAG,"MILLIE_FOREGROUND_INTRO "+i.getComponent().flattenToShortString());
             }else i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
