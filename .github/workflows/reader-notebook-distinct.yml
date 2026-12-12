@@ -1,0 +1,144 @@
+name: Notebook distinct native visual shell diagnostic
+on:
+  push:
+    branches: [test/notebook-library-originals-20261213]
+    paths: ['.github/workflows/reader-notebook-distinct.yml','notebook-distinct/**']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download exact original Notebook split archive
+        run: |
+          set -eu
+          mkdir -p input evidence
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o input/notebook.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  input/notebook.zip' | sha256sum -c
+      - name: Replace only visual assets and sign splits
+        run: |
+          set -euo pipefail
+          command -v magick || command -v convert || (sudo apt-get update -qq && sudo apt-get install -y imagemagick)
+          python -u notebook-resource-probe/patch_resources.py
+          mkdir -p work/tools work/helper work/java
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o work/tools/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/tools/smali.jar
+          printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  work/tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  work/tools/smali.jar' | sha256sum -c -
+          unzip -p work/unsigned/base.apk classes2.dex > work/classes2.dex
+          java -Xmx3g -jar work/tools/baksmali.jar disassemble --api 29 -j 4 -o work/smali work/classes2.dex
+          python notebook-distinct/patch_activity.py work/smali
+          mv work/smali/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali work/MainActivityDev.smali
+          java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/classes2-visual.dex work/smali
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          javac --release 8 -cp "$sdk" -d work/java notebook-distinct/NotebookVisualShell.java
+          jar cf work/helper.jar -C work/java .
+          "$bt/d8" --lib "$sdk" --min-api 29 --output work/helper work/helper.jar
+          java -Xmx1g -jar work/tools/baksmali.jar disassemble --api 29 -o work/helper-smali work/helper/classes.dex
+          mkdir -p work/helper-smali/com/google/android/apps/labs/language/tailwind
+          cp work/MainActivityDev.smali work/helper-smali/com/google/android/apps/labs/language/tailwind/
+          java -Xmx1g -jar work/tools/smali.jar assemble --api 29 -o work/helper/classes.dex work/helper-smali
+          python notebook-distinct/repack_visual.py
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || sdkmanager 'build-tools;35.0.0'
+          mkdir -p work/aligned work/signed
+          keytool -genkeypair -keystore work/test.jks -storepass android -keypass android -alias test -dname 'CN=Notebook visual diagnostic' -keyalg RSA -keysize 2048 -validity 3650
+          for p in work/unsigned/*.apk; do
+            name="$(basename "$p")"
+            "$bt/zipalign" -P 16 -f 4 "$p" "work/aligned/$name"
+            "$bt/apksigner" sign --ks work/test.jks --ks-pass pass:android --key-pass pass:android --out "work/signed/$name" "work/aligned/$name"
+            "$bt/apksigner" verify --verbose --print-certs "work/signed/$name" > "evidence/$name.signature.txt"
+          done
+          python - <<'PY'
+          import zipfile,re,json
+          from pathlib import Path
+          def sig(n):return n=='stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
+          for p in Path('work/signed').glob('*.apk'):
+              with zipfile.ZipFile(p) as a,zipfile.ZipFile(Path('work/unsigned')/p.name) as b:
+                  aa={n for n in a.namelist() if not sig(n)}
+                  bb={n for n in b.namelist() if not sig(n)}
+                  print('SIGNED_META_DELTA',p.name,sorted(set(a.namelist()) ^ set(b.namelist())),flush=True)
+                  assert aa==bb,(p.name,sorted(aa-bb),sorted(bb-aa))
+                  changed=[n for n in aa if a.read(n)!=b.read(n)]
+                  assert not changed,(p.name,changed)
+          print("AFTER_SIGN_PAYLOAD_IDENTICAL")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notebook-distinct-diagnostic-splits
+          path: work/signed/*.apk
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-distinct-build-evidence
+          path: evidence/
+  device:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: notebook-distinct-diagnostic-splits
+          path: work/signed
+      - name: Restore verified Android 10 ARM64 image
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+          fail-on-cache-miss: true
+      - name: Prepare existing Android runtime and original input
+        run: |
+          set -euo pipefail
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          sudo modprobe ashmem_linux || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          grep -q binder /proc/filesystems || test -e /dev/binder
+          docker load -i .runner-cache/redroid-image.tar
+          echo VERIFIED_RUNTIME_CACHE_RESTORED
+          test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
+          mkdir -p work/original evidence
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o work/original.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  work/original.zip' | sha256sum -c
+          unzip -q work/original.zip -d work/original
+      - name: Boot once and compare original and resource-only split APKs
+        run: |
+          set -euo pipefail
+          docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 90); do
+            timeout 10s adb connect 127.0.0.1:5555 || true
+            if [[ "$(timeout 10s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          export ANDROID_SERIAL=127.0.0.1:5555
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
+          adb shell getprop ro.product.cpu.abilist | grep arm64-v8a
+          python -u notebook-resource-probe/test_resource_apk.py
+          grep -q 'ATTACH_OK' evidence/resource-only-logcat.txt
+          grep -q 'FILTER_APPLIED' evidence/resource-only-logcat.txt
+          echo VISUAL_SHELL_AND_FILTER_VERIFIED
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-distinct-device-evidence
+          path: evidence/
+      - name: Stop disposable runtime
+        if: always()
+        run: docker rm -f reader-redroid || true
