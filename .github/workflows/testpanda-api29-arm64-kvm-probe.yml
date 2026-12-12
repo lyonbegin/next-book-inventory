@@ -1,0 +1,98 @@
+name: Android SDK 29 and ARM64 KVM probe
+on:
+  push:
+    branches: [test/testpanda-api29-arm64-kvm-probe-20261212]
+    paths: ['.github/workflows/testpanda-api29-arm64-kvm-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify KVM acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          ls -l /dev/kvm | tee evidence/kvm.txt
+          test -r /dev/kvm && test -w /dev/kvm
+          grep -m1 -E 'vmx|svm' /proc/cpuinfo > evidence/cpu.txt
+          "$ANDROID_HOME/emulator/emulator" -accel-check | tee evidence/accel.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile API 29 ARM64-only JNI environment probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-29' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          J="$ANDROID_HOME/platforms/android-29/android.jar"
+          B="$ANDROID_HOME/build-tools/35.0.0"
+          N="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          grep -x 'AndroidVersion.ApiLevel=29' "$ANDROID_HOME/platforms/android-29/source.properties" | tee evidence/compile-sdk.txt
+          mkdir -p probe/classes probe/dex probe/lib/arm64-v8a
+          cat >probe/AndroidManifest.xml <<'MANIFEST'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.armprobe"><uses-sdk android:minSdkVersion="29" android:targetSdkVersion="29"/><application android:label="ARM64 environment probe"><activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>
+          MANIFEST
+          cat >probe/Main.java <<'JAVA'
+          package org.example.armprobe;
+          public final class Main extends android.app.Activity {
+            static { System.loadLibrary("nativeprobe"); }
+            static native int nativeCheck();
+            @Override public void onCreate(android.os.Bundle b) {
+              super.onCreate(b);
+              int v=nativeCheck(); if(v!=29) throw new IllegalStateException("Unexpected native probe value");
+              android.widget.TextView t=new android.widget.TextView(this);
+              t.setText("ARM64 JNI PASS, API 29 build"); setContentView(t);
+              android.util.Log.i("ARM64_PROBE","ARM64_JNI_PASS value="+v);
+            }
+          }
+          JAVA
+          cat >probe/native.c <<'C'
+          #include <jni.h>
+          JNIEXPORT jint JNICALL Java_org_example_armprobe_Main_nativeCheck(JNIEnv *env, jclass cls) { (void)env; (void)cls; return 29; }
+          C
+          "$N/aarch64-linux-android29-clang" -shared -fPIC -O2 -o probe/lib/arm64-v8a/libnativeprobe.so probe/native.c
+          file probe/lib/arm64-v8a/libnativeprobe.so | tee evidence/native-elf.txt
+          javac -source 8 -target 8 -bootclasspath "$J" -d probe/classes probe/Main.java
+          "$B/d8" --lib "$J" --min-api 29 --output probe/dex probe/classes/org/example/armprobe/Main.class
+          "$B/aapt2" link -I "$J" --manifest probe/AndroidManifest.xml -o probe/unsigned.apk
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('probe/unsigned.apk','a') as z:
+              z.write('probe/dex/classes.dex','classes.dex',compress_type=zipfile.ZIP_STORED)
+              z.write('probe/lib/arm64-v8a/libnativeprobe.so','lib/arm64-v8a/libnativeprobe.so',compress_type=zipfile.ZIP_STORED)
+          PY
+          "$B/zipalign" -P 16 -f 4 probe/unsigned.apk probe/aligned.apk
+          keytool -genkeypair -keystore probe/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Disposable probe' -keyalg RSA -keysize 2048 -validity 30
+          "$B/apksigner" sign --ks probe/debug.jks --ks-pass pass:android --out probe.apk probe/aligned.apk
+          "$B/apksigner" verify --verbose probe.apk | tee evidence/signature.txt
+          "$B/aapt2" dump badging probe.apk | tee evidence/badging.txt
+      - name: Android 11 x86_64 ARM64 native bridge on KVM
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim -accel on
+          script: bash diagnostics/kvm-api29-probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api29-arm64-kvm-evidence
+          path: evidence/
+      - name: Remove test inputs
+        if: always()
+        run: rm -rf probe probe.apk
