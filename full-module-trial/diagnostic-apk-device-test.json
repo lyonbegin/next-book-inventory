@@ -1,0 +1,41 @@
+{
+  "artifact": "Kyobo_Four_Trial_ARM64_Diagnostic.apk",
+  "sha256": "5e0a1fb72a1d8f64b8f7b58560235c8863d72803857a3c6a1c029bed045cc992",
+  "bytes": 503515312,
+  "source_commit": "4f9b5df55f90e7d9f7fe6032f414a068394f0808",
+  "base_sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "payload_comparison": {
+    "entries": 13314,
+    "changed": [
+      "classes7.dex"
+    ],
+    "added_removed": 0
+  },
+  "signing": {
+    "v2": true,
+    "v3": true,
+    "same_certificate": true
+  },
+  "device": {
+    "existing_avd": "Check",
+    "new_avd": false,
+    "writable_existing_disk": true,
+    "boot_ms": 288095,
+    "abis": [
+      "x86_64",
+      "arm64-v8a"
+    ],
+    "package_manager_readiness_seconds": [
+      14,
+      7,
+      12,
+      3
+    ],
+    "install_exit": 124,
+    "timeout_seconds": 600,
+    "system_anr_count": 43,
+    "app_launch": "NOT_RUN",
+    "millie_exit_retest": "NOT_RUN"
+  },
+  "verdict": "Modified APK built and signed; actual install timed out in existing software emulator; device-runtime fix remains unverified"
+}
