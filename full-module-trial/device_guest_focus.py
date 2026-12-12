@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Read-only UI smoke test of an already-built, user-supplied trial APK."""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "com.kyobo.ebook.common.b2c"
+ROUTES = {
+    "교보문고": "testmungo.mok.android.",
+    "교보eBook": "com.kyobo.ebook.",
+    "밀리의 서재": "kr.co.millie.",
+    "윌라": "kr.co.influential.",
+}
+
+def bounds_center(value):
+    points = list(map(int, re.findall(r"-?\d+", value)))
+    if len(points) != 4 or points[2] <= points[0] or points[3] <= points[1]:
+        raise ValueError("invalid UI bounds")
+    return ((points[0]+points[2])//2, (points[1]+points[3])//2)
+
+def exit_records(raw):
+    records=[]
+    for block in re.split(r"ApplicationExitInfo #\d+:", raw)[1:]:
+        stamp=re.search(r"(?m)^\s*timestamp=.*?pid=\d+.*$",block)
+        reason=re.search(r"(?m)^\s*process=.*?reason=.*$",block)
+        if stamp and reason:
+            records.append(stamp.group(0).strip()+" | "+reason.group(0).strip())
+    return set(records)
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--apk", type=Path, required=True)
+    p.add_argument("--adb", default="adb")
+    p.add_argument("--serial")
+    p.add_argument("--expected-sha256", required=True)
+    p.add_argument("--install-timeout", type=int, default=600)
+    p.add_argument("--out", type=Path, default=Path("four-trial-evidence"))
+    p.add_argument("--timeout", type=int, default=45)
+    args = p.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    base = [args.adb] + (["-s", args.serial] if args.serial else [])
+    results = {"apk": args.apk.name, "routes": [], "pass": False}
+    with args.apk.open("rb") as f:
+        results["sha256"] = hashlib.file_digest(f, "sha256").hexdigest()
+    if results["sha256"] != args.expected_sha256.lower():
+        raise SystemExit("Incorrect candidate SHA-256")
+    def adb(*argv, check=True, timeout=120):
+        proc = subprocess.run(base+list(argv), capture_output=True, timeout=timeout)
+        if check and proc.returncode:
+            raise RuntimeError(proc.stderr.decode(errors="replace") or proc.stdout.decode(errors="replace"))
+        return proc.stdout
+    def tap(label):
+        deadline = time.monotonic()+args.timeout
+        while time.monotonic()<deadline:
+            try:
+                adb("shell","uiautomator","dump","/sdcard/four_trial_ui.xml",timeout=15)
+                root = ET.fromstring(adb("shell","cat","/sdcard/four_trial_ui.xml"))
+                for node in root.iter("node"):
+                    if label in (node.get("text"), node.get("content-desc")):
+                        x,y = bounds_center(node.get("bounds",""))
+                        adb("shell","input","tap",str(x),str(y))
+                        return
+            except (RuntimeError, ValueError, ET.ParseError, subprocess.TimeoutExpired):
+                pass
+            time.sleep(1)
+        raise RuntimeError("UI element not available: "+label)
+    def foreground():
+        raw = adb("shell","dumpsys","activity","activities").decode(errors="replace")
+        for line in raw.splitlines():
+            if "mResumedActivity" in line or "topResumedActivity" in line:
+                match = re.search(r"([\w.]+)/([\w.$]+)", line)
+                if match:
+                    pkg, activity = match.groups()
+                    if activity.startswith("."):
+                        activity = pkg+activity
+                    return pkg, activity
+        return "", ""
+    def wait_route(prefix):
+        deadline = time.monotonic()+args.timeout
+        last = ("","")
+        while time.monotonic()<deadline:
+            last = foreground()
+            if last[0]==PACKAGE and last[1].startswith(prefix):
+                time.sleep(3)
+                if foreground()==last:
+                    return last
+            time.sleep(1)
+        raise RuntimeError("route did not stabilize: "+repr(last))
+    def ui_state():
+        adb("shell","uiautomator","dump","/sdcard/four_trial_ui.xml",timeout=25)
+        raw=adb("shell","cat","/sdcard/four_trial_ui.xml").decode(errors="replace")
+        root=ET.fromstring(raw)
+        labels={v for node in root.iter("node") for v in (node.get("text"),node.get("content-desc")) if v}
+        return labels,raw
+    MAIN = {
+        "교보문고": "testmungo.mok.android.ui.activity.main.MainActivity",
+        "교보eBook": "com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity",
+        "밀리의 서재": "kr.co.millie.millieshelf.kotlin.ui.MainTabActivity",
+        "윌라": "kr.co.influential.youngkangapp.scene.activity.MainActivity",
+    }
+    def settle_main(label=None):
+        # Match previous successful host test's ordinary first-run UI confirmations.
+        # Never click login, purchases, terms agreement, or security settings.
+        allowed={"계속하기","계속","확인","다음","시작하기","건너뛰기","시작",
+                 "Continue","OK","Next","Skip","Get started","닫기","나중에","Not now"}
+        deadline=time.monotonic()+150
+        last=("", "")
+        overlay_confirmed=False
+        while time.monotonic()<deadline:
+            last=foreground()
+            try:
+                _,raw=ui_state()
+                root=ET.fromstring(raw)
+                nodes=list(root.iter("node"))
+                visible=[(n.get("text"),n.get("content-desc"),n.get("resource-id")) for n in nodes
+                         if n.get("clickable")=="true" and (n.get("text") or n.get("content-desc") or n.get("resource-id"))]
+                print("FIRST_RUN",last,[(t if t in allowed or r in ("android:id/button1","android:id/button2") else "",c if c in allowed else "",r) for t,c,r in visible][:30],flush=True)
+                (args.out/"last-onboarding.xml").write_text(raw,encoding="utf-8")
+                # Follow the baseline's normal Android UI on this isolated emulator.
+                # Only touch the test package's own permission prompt/settings entry.
+                perm=next((n for n in nodes if n.get("resource-id","").endswith((":id/permission_allow_button",":id/permission_allow_foreground_only_button"))),None)
+                if perm is not None:
+                    x,y=bounds_center(perm.get("bounds",""))
+                    adb("shell","input","tap",str(x),str(y))
+                    time.sleep(3)
+                    continue
+                if last[0]=="com.android.settings":
+                    print("SETTINGS_UI_LABELS",[(n.get("text") or n.get("content-desc"),n.get("checked")) for n in nodes if (n.get("text") or n.get("content-desc")) in ("교보eBook","Allow display over other apps","Display over other apps","Allowed","Not allowed","Navigate up")],flush=True)
+                    app_entry=next((n for n in nodes if n.get("text")=="교보eBook"),None)
+                    switches=[n for n in nodes if n.get("checkable")=="true" or n.get("class","").endswith("Switch")]
+                    if app_entry is not None and switches:
+                        switch=switches[0]
+                        if switch.get("checked")=="true":
+                            overlay_confirmed=True
+                            adb("shell","input","keyevent","4")
+                        else:
+                            x,y=bounds_center(switch.get("bounds",""))
+                            adb("shell","input","tap",str(x),str(y))
+                            print("TEST_APP_OVERLAY_PERMISSION_UI_TAP",flush=True)
+                    elif overlay_confirmed:
+                        adb("shell","input","keyevent","4")
+                    elif app_entry is not None:
+                        x,y=bounds_center(app_entry.get("bounds",""))
+                        adb("shell","input","tap",str(x),str(y))
+                    time.sleep(3)
+                    continue
+                target=MAIN.get(label) if label else None
+                if last[0]==PACKAGE and ((target and last[1]==target) or (not target and last[1] in MAIN.values())):
+                    if any("화면 전환" in (n.get("text"),n.get("content-desc")) for n in nodes):
+                        return last
+                activity=last[1].lower()
+                ordinary=last[0]==PACKAGE and any(k in activity for k in ("permission","intro","splash","onboarding","guide","welcome"))
+                if ordinary:
+                    for n in nodes:
+                        if (n.get("text") or n.get("content-desc") or "").strip() in allowed:
+                            x,y=bounds_center(n.get("bounds",""))
+                            adb("shell","input","tap",str(x),str(y))
+                            time.sleep(3)
+                            break
+                elif last[0] in ("com.google.android.permissioncontroller","com.android.permissioncontroller"):
+                    for n in nodes:
+                        if n.get("resource-id","").endswith((":id/permission_allow_button",":id/permission_allow_foreground_only_button")):
+                            x,y=bounds_center(n.get("bounds",""))
+                            adb("shell","input","tap",str(x),str(y))
+                            time.sleep(2)
+                            break
+            except (RuntimeError,ValueError,ET.ParseError,subprocess.TimeoutExpired) as exc:
+                print("FIRST_RUN_UI_UNAVAILABLE",type(exc).__name__,flush=True)
+            time.sleep(2)
+        raise RuntimeError("main/menu not reached: "+repr(last))
+    def exercise_subpage(label,prefix,index):
+        labels,raw=ui_state()
+        main_activity=foreground()
+        (args.out/("route-"+str(index)+"-before.xml")).write_text(raw,encoding="utf-8")
+        candidates=("검색","서재","내 서재","나의 서재","오디오북","카테고리","분야","추천","마이","MY","홈","둘러보기")
+        for candidate in candidates:
+            if candidate not in labels: continue
+            tap(candidate)
+            time.sleep(5)
+            after,raw_after=ui_state()
+            (args.out/("route-"+str(index)+"-subpage.xml")).write_text(raw_after,encoding="utf-8")
+            if after==labels and foreground()[1].startswith(prefix):
+                continue
+            pkg,activity=wait_route(prefix)
+            snapshot("route-"+str(index)+"-subpage")
+            adb("shell","input","keyevent","4")
+            returned_activity=wait_route(prefix)
+            returned_labels,returned_raw=ui_state()
+            (args.out/("route-"+str(index)+"-returned.xml")).write_text(returned_raw,encoding="utf-8")
+            snapshot("route-"+str(index)+"-returned")
+            # Reopening the module via the floating menu is not a successful Back.
+            returned=(returned_activity==main_activity and returned_labels==labels)
+            return {"label":candidate,"changed":True,"activity":activity,"returned":returned}
+        return {"changed":False,"reason":"no visibly changed non-transactional navigation page"}
+    def snapshot(name):
+        (args.out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+        (args.out/(name+".activity.txt")).write_bytes(adb("shell","dumpsys","activity","activities"))
+    try:
+        results["device"] = adb("shell","getprop","ro.product.model").decode().strip()
+        results["abi"] = adb("shell","getprop","ro.product.cpu.abilist").decode().strip()
+        results["standalone_packages_before"] = [p for p in adb("shell","pm","list","packages").decode().splitlines() if p in ("package:testmungo.store","package:kr.co.millie.millieshelf","package:kr.co.influential.youngkangapp")]
+        results["install"] = adb("install","-r","--no-incremental",str(args.apk),timeout=args.install_timeout).decode(errors="replace")
+        if not any(line.strip()=="Success" for line in results["install"].splitlines()):
+            raise RuntimeError(results["install"])
+        paths=adb("shell","pm","path",PACKAGE).decode().splitlines()
+        if len(paths)!=1 or not paths[0].startswith("package:"):
+            raise RuntimeError("Unexpected installed package paths: "+repr(paths))
+        results["installed_sha256"]=adb("shell","sha256sum",paths[0][8:]).decode().split()[0]
+        if results["installed_sha256"]!=results["sha256"]:
+            raise RuntimeError("Installed candidate differs from input APK")
+        before_exits=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+        (args.out/"exit-info-before.txt").write_text(before_exits,encoding="utf-8")
+        adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
+        wait_route("")
+        snapshot("initial")
+        results["initial_main"]=settle_main()
+        # Focus exclusively on the reported instant exit after the guest-menu click.
+        # A host-main launch is setup, not a host functional test.
+        for i,label in enumerate(("밀리의 서재","윌라")):
+            row={"label":label,"pass":False,"samples":[]}
+            results["routes"].append(row)
+            try:
+                if i:
+                    # Recover independently; a Millie death must not skip Willa.
+                    adb("shell","am","force-stop",PACKAGE)
+                    adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
+                    settle_main()
+                baseline=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+                adb("logcat","-c",check=False)
+                before=adb("shell","pidof",PACKAGE,check=False).decode().strip()
+                row["pid_before"]=before
+                guest_process=PACKAGE+(":millie" if label=="밀리의 서재" else ":willa")
+                row["guest_process"]=guest_process
+                tap("화면 전환")
+                tap(label)
+                click_time=time.monotonic()
+                reached=False
+                dead=False
+                guest_seen=False
+                for sample in range(24):
+                    phase=foreground()
+                    pid=adb("shell","pidof",PACKAGE,check=False).decode().strip()
+                    guest_pid=adb("shell","pidof",guest_process,check=False).decode().strip()
+                    point={"seconds":round(time.monotonic()-click_time,2),"package":phase[0],"activity":phase[1],"host_pid":pid,"guest_pid":guest_pid}
+                    row["samples"].append(point)
+                    print("GUEST_SAMPLE",label,json.dumps(point,ensure_ascii=False),flush=True)
+                    if not pid or pid!=before or (guest_seen and not guest_pid):
+                        dead=True
+                        break
+                    if guest_pid:
+                        guest_seen=True
+                    if phase==(PACKAGE,MAIN[label]):
+                        reached=True
+                    time.sleep(1)
+                snapshot("guest-"+str(i))
+                after=adb("shell","dumpsys","activity","exit-info",PACKAGE).decode(errors="replace")
+                (args.out/("guest-"+str(i)+"-exit-info.txt")).write_text(after,encoding="utf-8")
+                row["new_exit_records"]=sorted(exit_records(after)-exit_records(baseline))
+                row["pid_changed"]=dead
+                row["guest_pid_seen"]=guest_seen
+                row["target_reached"]=reached
+                row["pass"]=bool(reached and not dead and not row["new_exit_records"] and foreground()==(PACKAGE,MAIN[label]))
+                row["final_activity"]=foreground()
+                guestlog=adb("logcat","-d","-s","ReaderGuest:I","DUAL_INIT_TRIAL:I","AndroidRuntime:E",check=False).decode(errors="replace")
+                (args.out/("guest-"+str(i)+"-log.txt")).write_text(guestlog,encoding="utf-8")
+                print("GUEST_RUNTIME",label,"\n".join(line for line in guestlog.splitlines()
+                    if any(k in line for k in ("ReaderGuest","FLOAT_","FATAL EXCEPTION","Caused by:","Process: com.kyobo.ebook")))[-10000:],flush=True)
+            except Exception as exc:
+                row["error"]=str(exc)
+                snapshot("guest-error-"+str(i))
+        results["pass"]=(len(results["routes"])==2 and all(x["pass"] for x in results["routes"])
+                         and not results["standalone_packages_before"])
+    except Exception as exc:
+        results["error"]=str(exc)
+    finally:
+        try:
+            (args.out/"logcat.txt").write_bytes(adb("logcat","-d","-v","threadtime",check=False))
+        except Exception:
+            pass
+        (args.out/"result.json").write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding="utf-8")
+        try:
+            crash=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
+            print("CRASH_SUMMARY", "\n".join(line for line in crash.splitlines()
+                if re.search(r"FATAL EXCEPTION|Process: com\.kyobo\.ebook|Caused by:|Resources\$NotFoundException|ClassNotFoundException|UnsatisfiedLinkError",line))[-6000:],flush=True)
+            tagged=adb("logcat","-d","-s","DUAL_INIT_TRIAL:I",check=False).decode(errors="replace")
+            print("MENU_LOG", "\n".join(line for line in tagged.splitlines() if "FLOAT_" in line)[-5000:],flush=True)
+        except Exception:
+            pass
+        print(json.dumps(results,ensure_ascii=False,indent=2))
+    return 0 if results["pass"] else 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())
