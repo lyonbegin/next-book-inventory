@@ -19,7 +19,8 @@ public final class GuestRuntime {
     static final String MAIN_W="kr.co.influential.youngkangapp.scene.activity.MainActivity";
     private static String owner;
     private static Application app;
-    private static ModuleLoader loader;
+    private static ClassLoader loader;
+    static boolean frameworkApplication(){return "millie".equals(owner);}
     private static ModuleFiles files;
     private static final List<File> apks=new ArrayList<>();
     static boolean active(){return owner!=null;}
@@ -113,7 +114,7 @@ public final class GuestRuntime {
                     GuestTrace.end(id,"ModuleFiles.loadInstalled",files);
                 }catch(Exception|Error e){GuestTrace.fail(id,"ModuleFiles.loadInstalled",e);throw e;}
                 loader=files.loader;
-                Log.i("ReaderGuest","MILLIE_STORE_LOADER_READY parts="+apks.size());
+                Log.i("ReaderGuest","MILLIE_PLATFORM_LOADER_READY parts="+apks.size());
                 return loader;
             }
             if(paths.isEmpty()||libs.isEmpty())throw new IOException("Missing module code or libraries");
@@ -129,27 +130,21 @@ public final class GuestRuntime {
     private static ModuleContext moduleContext;
     static ClassLoader guestLoader(){if(loader==null)throw new IllegalStateException("Guest classloader not ready");return loader;}
     static synchronized ModuleContext newContext(Context base){
+        if(frameworkApplication())throw new IllegalStateException("No nested Millie context");
         if(moduleContext==null){
             ModuleResources resources=GuestTrace.call("GuestPool.create","owner="+owner+" base="+GuestTrace.type(base),()->GuestPool.create(base,files));
             moduleContext=GuestTrace.call("ModuleContext.new","owner="+owner+" theme=0x"+Integer.toHexString(resources.defaultThemeId),
                 ()->new ModuleContext(base,files,resources,resources.defaultThemeId));
-            if("millie".equals(owner))moduleContext.observe(new ModuleContext.Observer(){
-                public long begin(String fn,String input){
-                    long id=GuestTrace.begin(fn,input);
-                    if(fn.equals("Instrumentation.newApplication"))GuestTrace.sample(id);
-                    return id;
-                }
-                public void end(long id,String fn,Object value){GuestTrace.end(id,fn,value);}
-                public void fail(long id,String fn,Throwable error){GuestTrace.fail(id,fn,error);}
-                public <T> T call(String fn,String in,java.util.function.Supplier<T> action){
-                    return GuestTrace.call(fn,in,action);
-                }
-            });
             Log.i("ReaderGuest","STORE_MODULE_CONTEXT "+owner+" "+moduleContext.getClass().getName());
         }
         return moduleContext;
     }
     static void prepareResources(){
+        if(frameworkApplication()){
+            if(app==null||app.getBaseContext()==null)throw new IllegalStateException("Missing Android application context");
+            Log.i("ReaderGuest","MILLIE_ANDROID_ATTACHED base="+app.getBaseContext().getClass().getName());
+            return;
+        }
         if(app==null||moduleContext==null||app.getResources()!=moduleContext.getResources())
             throw new IllegalStateException("Guest application resource context not ready");
         Log.i("ReaderGuest","GUEST_PROVIDER_CONTEXT_READY "+owner);
@@ -157,8 +152,9 @@ public final class GuestRuntime {
     private static void checkActivityContext(Activity activity){
         // Android attaches Activity contexts itself. Do not silently let a
         // mismatched host resource namespace masquerade as the guest UI.
-        if(moduleContext==null)throw new IllegalStateException("Missing guest context");
-        Resources expected=moduleContext.getResources(), actual=activity.getResources();
+        Context context=frameworkApplication()?app:moduleContext;
+        if(context==null)throw new IllegalStateException("Missing application context");
+        Resources expected=context.getResources(), actual=activity.getResources();
         String resourcePackage=activity.getPackageName();
         String probe=GuestPool.probe(owner);
         int expectedId=GuestPool.id(owner);

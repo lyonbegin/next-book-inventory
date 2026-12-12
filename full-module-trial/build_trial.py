@@ -129,6 +129,12 @@ with zipfile.ZipFile(a.output) as z,zipfile.ZipFile(a.host) as host:
     for owner,parts in modules.items():
         for name,path in parts:
             with z.open('assets/modules/'+owner+'/'+name) as f:assert hashlib.file_digest(f,'sha256').hexdigest()==digest(path)
+    import io
+    with zipfile.ZipFile(io.BytesIO(z.read('assets/modules/millie/base.apk'))) as packed:
+        first=hashlib.sha256(packed.read('classes.dex')).hexdigest()
+        if first!='dd2634b6d3cb3ec59c9d03182fe47f518b284ae77cd7fc5e49bf89c24be397aa':
+            raise ValueError('Millie startup DEX differs from verified 5.47.3.0 original')
+        print('SIGNED_MILLIE_STARTUP_DEX_MATCH',first,flush=True)
     for location,want in native_manifest.items():
         assert hashlib.sha256(z.read(location)).hexdigest()==want,location
     print("MILLIE_SIGNED_NATIVE_VERIFIED",len(native_manifest),flush=True)

@@ -68,7 +68,12 @@ def rebuild(work,modules):
                     run('java','-Xmx3g','-jar',work/'baksmali.jar','disassemble','--api','29','-j','4','-o',code,dex)
                     report=work/owner/(n+'.json')
                     run(sys.executable,ROOT/'store-id-trial/remap.py','smali',code,mapping,report)
-                    count+=json.loads(report.read_text()).get('tokens',0)
+                    tokens=json.loads(report.read_text()).get('tokens',0)
+                    count+=tokens
+                    if owner=='millie' and not tokens:
+                        out.write(dex,n,compress_type=entry.compress_type)
+                        print('MILLIE_DEX_ORIGINAL',n,flush=True)
+                        continue
                     run('java','-Xmx3g','-jar',work/'smali.jar','assemble','--api','29','-j','4','-o',d/'pool.dex',code)
                     out.write(d/'pool.dex',n,compress_type=zipfile.ZIP_DEFLATED)
         assert count>0,owner

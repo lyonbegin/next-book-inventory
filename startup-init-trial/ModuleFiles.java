@@ -14,13 +14,13 @@ public final class ModuleFiles {
     public final String owner;
     public final List<File> apks;
     public final File nativeDirectory;
-    public final ModuleLoader loader;
-    private ModuleFiles(String owner, List<File> apks, File nativeDirectory, ModuleLoader loader) {
+    public final ClassLoader loader;
+    private ModuleFiles(String owner, List<File> apks, File nativeDirectory, ClassLoader loader) {
         this.owner=owner;this.apks=Collections.unmodifiableList(apks);
         this.nativeDirectory=nativeDirectory;this.loader=loader;
     }
     // The secondary process already verified its split hashes and staged native libraries.
-    static ModuleFiles stagedGuest(String owner,List<File> parts,File nativeDir,ModuleLoader loader){
+    static ModuleFiles stagedGuest(String owner,List<File> parts,File nativeDir,ClassLoader loader){
         if(!("millie".equals(owner)||"willa".equals(owner))||parts.isEmpty()||loader==null)
             throw new IllegalArgumentException("Invalid guest module");
         return new ModuleFiles(owner,new ArrayList<>(parts),nativeDir,loader);
@@ -124,6 +124,10 @@ public final class ModuleFiles {
         android.util.Log.i("ReaderGuest","INSTALLED_NATIVE_PATH "+owner+" "+installedNativePath);
         android.util.Log.i("DUAL_INIT_TRIAL","EBOOK_NATIVE_PATH "+installedNativePath+" abi="+abi);
         StringBuilder path=new StringBuilder();for(File part:parts){if(path.length()>0)path.append(File.pathSeparator);path.append(part.getAbsolutePath());}
+        if("millie".equals(owner)){
+            ClassLoader platform=new dalvik.system.PathClassLoader(path.toString(),installedNativePath,Object.class.getClassLoader());
+            return new ModuleFiles(owner,parts,nativeDir,platform);
+        }
         File cache=mkdir(new File(cacheRoot,"modules/"+owner));
         return new ModuleFiles(owner,parts,nativeDir,new ModuleLoader(path.toString(),cache.getAbsolutePath(),installedNativePath));
     }
