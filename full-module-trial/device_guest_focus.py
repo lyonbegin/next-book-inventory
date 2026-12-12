@@ -416,7 +416,9 @@ if __name__ == "__main__":
                     # Repeat the exact two UI clicks, now that PackageManager owns the four stock APKs.
                     host = control("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",PACKAGE)
                     launcher=next(x.strip() for x in host.splitlines() if x.strip().startswith(PACKAGE+"/"))
-                    print("CONTROL_HOST",control("shell","am","start","-W","-n",launcher))
+                    # Restore the disposable host to its own launcher instead of bringing the stale guest task forward.
+                    control("shell","am","force-stop",PACKAGE)
+                    print("CONTROL_HOST",control("shell","am","start","-W","-f","0x10008000","-n",launcher))
                     def click_stock(label):
                         for _ in range(12):
                             control("shell","uiautomator","dump","/sdcard/stock_ui.xml")
@@ -433,6 +435,7 @@ if __name__ == "__main__":
                                 return True
                             time.sleep(1)
                         return False
+                    time.sleep(4)
                     tapped=click_stock("화면 전환") and click_stock("밀리의 서재")
                     time.sleep(4)
                     start="floating stock request" if tapped and control("shell","pidof",pkg) else "Error: stock not active"
