@@ -24,8 +24,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          test -x "$ANDROID_HOME/emulator/emulator" || sdkmanager "emulator"
-          "$ANDROID_HOME/emulator/emulator" -accel-check
+          echo KVM_DEVICE_READY
       - name: Audit repository source and existing runner input assets
         run: |
           set -euo pipefail
@@ -101,7 +100,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-boot-timeout: 480
-          script: python -u full-module-trial/device_roundtrip_strict.py --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 600 --out evidence/device
+          script: $ANDROID_HOME/emulator/emulator -accel-check && python -u full-module-trial/device_roundtrip_strict.py --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 600 --out evidence/device
       - name: Report runtime verdict and remove temporary binaries
         if: always()
         run: |
