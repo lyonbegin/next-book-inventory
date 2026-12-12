@@ -1,0 +1,52 @@
+name: Direct Notebook diagnostic only - standard emulator
+on:
+  push:
+    branches: [test/kyobo-notebook-isolated-runtime-20261213]
+    paths: ['.github/workflows/kyobo-notebook-direct-standard.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Download exact direct-test APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p package
+          gh api repos/${{ github.repository }}/actions/artifacts/16637363626/zip > package/apk.zip
+          unzip -o package/apk.zip -d package
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test direct probe without host UI
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            mkdir -p evidence
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb install --no-incremental package/Direct_Notebook_Diagnostic_TEST_ONLY.apk | tee evidence/install.txt
+            test -z "$(adb shell pm path com.google.android.apps.labs.language.tailwind)"
+            adb logcat -c
+            adb shell am start -W -n com.kyobo.ebook.common.b2c/kr.reader.unified.NotebookProbeActivity | tee evidence/launch.txt
+            for i in $(seq 1 30); do timeout 10s adb logcat -d -v threadtime > evidence/continuous-log.txt || true; grep -Eq 'ISOLATION_PROBE_PASS|PROBE_FAIL|FATAL EXCEPTION' evidence/continuous-log.txt && break; sleep 2; done
+            grep -E 'NOTEBOOK_INTEGRATION|FATAL EXCEPTION' evidence/continuous-log.txt || true
+            timeout 15s adb shell dumpsys activity activities > evidence/activity.txt || true
+            timeout 15s adb exec-out screencap -p > evidence/screen.png || true
+            timeout 15s adb logcat -d -b crash > evidence/crash.txt || true
+            grep -q ISOLATION_PROBE_PASS evidence/continuous-log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-standard-device-evidence
+          path: evidence/
