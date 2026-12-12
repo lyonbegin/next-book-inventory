@@ -82,8 +82,13 @@ jobs:
           set -euo pipefail
           sdk="$ANDROID_HOME/platforms/android-29/android.jar"
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          test -f "$sdk" || sdkmanager 'platforms;android-29'
-          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          if ! test -f "$sdk" || ! test -x "$bt/d8"; then
+            sdkmanager_bin="$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+            test -x "$sdkmanager_bin"
+            "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" 'platforms;android-29' 'build-tools;35.0.0'
+          fi
+          test -f "$sdk" && test -x "$bt/d8"
+          echo ANDROID29_SDK_READY
           javac -version
           python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$bt" --sdk "$sdk" --min-api 29 --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
           "$bt/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
