@@ -3,7 +3,6 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
 import android.content.res.*;
-import android.content.res.loader.*;
 import android.os.*;
 import android.util.Log;
 import dalvik.system.DelegateLastClassLoader;
@@ -146,19 +145,40 @@ public final class GuestRuntime {
             Log.e("ReaderGuest","WILLA_FIREBASE_INIT_FAILED "+e.getClass().getSimpleName());
         }
     }
+    /** Public Android 11 resource extension, accessed only on supported versions.
+     * Keep the common bridge compilable using API 29; never substitute host
+     * resources for original guest IDs on Android 10. */
     private static final class Overlay {
-        static ResourcesLoader overlay;
+        static Object overlay;
+        static Class<?> loaderType,providerType;
         static final Set<Resources> seen=Collections.newSetFromMap(new WeakHashMap<Resources,Boolean>());
         static synchronized void apply(Resources resources){
             if(seen.contains(resources))return;
-            if(overlay==null){
-                overlay=new ResourcesLoader();
-                for(File f:apks)try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY)){
-                    overlay.addProvider(ResourcesProvider.loadFromApk(fd));
-                }catch(IOException e){throw new IllegalStateException(e);}
+            if(Build.VERSION.SDK_INT<30){
+                Log.e("ReaderGuest","ANDROID29_GUEST_RESOURCE_CONTEXT_UNAVAILABLE owner="+owner);
+                throw new IllegalStateException("API 29 guest resource context is not implemented; refusing mismatched host resource IDs");
             }
-            resources.addLoaders(overlay);
-            seen.add(resources);
+            try {
+                if(overlay==null){
+                    loaderType=Class.forName("android.content.res.loader.ResourcesLoader");
+                    providerType=Class.forName("android.content.res.loader.ResourcesProvider");
+                    Object candidate=loaderType.getConstructor().newInstance();
+                    java.lang.reflect.Method load=providerType.getMethod("loadFromApk",ParcelFileDescriptor.class);
+                    java.lang.reflect.Method add=loaderType.getMethod("addProvider",providerType);
+                    for(File f:apks)try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY)){
+                        Object provider=load.invoke(null,fd);
+                        add.invoke(candidate,provider);
+                    }
+                    overlay=candidate;
+                }
+                Object array=java.lang.reflect.Array.newInstance(loaderType,1);
+                java.lang.reflect.Array.set(array,0,overlay);
+                Resources.class.getMethod("addLoaders",array.getClass()).invoke(resources,array);
+                seen.add(resources);
+                Log.i("ReaderGuest","PUBLIC_API30_RESOURCE_LOADER_ATTACHED owner="+owner);
+            }catch(ReflectiveOperationException|IOException e){
+                throw new IllegalStateException("Supported public resource loader failed for "+owner,e);
+            }
         }
     }
     static void bind(Application a){
