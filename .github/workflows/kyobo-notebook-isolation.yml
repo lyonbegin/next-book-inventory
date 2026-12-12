@@ -1,0 +1,116 @@
+name: Kyobo Notebook isolated internal integration diagnostic
+on:
+  push:
+    branches: [test/kyobo-notebook-isolated-runtime-20261213]
+    paths: ['.github/workflows/kyobo-notebook-isolation.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Obtain exact prior successful host and transformed module
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input/notebook output evidence work/{src,classes,dex,pool}
+          gh api repos/${{ github.repository }}/actions/artifacts/16498056736/zip > input/baseline.zip
+          unzip -j input/baseline.zip '*.apk' -d input
+          gh api repos/${{ github.repository }}/actions/artifacts/16634155591/zip > input/notebook.zip
+          echo '1504d14ad5ca666eef61d291f8d97d6cc6ce8bd7f4f6fdacc1f8b340193b9f40  input/notebook.zip' | sha256sum -c
+          unzip -j input/notebook.zip '*.apk' -d input/notebook
+          test "$(find input/notebook -name '*.apk' | wc -l)" = 3
+      - name: Compile bridge plus isolated internal probe and preserve host payload
+        run: |
+          set -euo pipefail
+          src=input/Kyobo_Integrated_Floating_Switch.apk
+          export PYTHONPATH=activity-all-trial
+          unzip -p "$src" assets/modules/store/base.apk > work/store.apk
+          unzip -p work/store.apk AndroidManifest.xml > work/pool/store-manifest.xml
+          echo '{"probe_id":"0x7f13507f"}' > work/pool/pool-report.json
+          cp startup-init-trial/{ModuleLoader.java,ModuleFiles.java,ModuleContext.java} work/src/
+          cp ebook-host-trial/ModuleActivityFactory.java work/src/
+          cp unified-resource-trial/src/ModuleResources.java work/src/
+          cp unified-resource-trial/floating/{StartupTrialBridge.java,FloatingSwitchMenu.java} work/src/
+          cp notebook-integration/NotebookProbeActivity.java work/src/
+          python notebook-integration/rewrite_bridge.py
+          python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
+          python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          javac --release 8 -cp "$sdk" -d work/classes work/src/*.java
+          jar cf work/bridge.jar -C work/classes .
+          "$bt/d8" --lib "$sdk" --min-api 24 --output work/dex work/bridge.jar
+          python notebook-integration/patch_host.py "$src" input/notebook work/unsigned.apk work/dex/classes.dex evidence/payload-verify.json
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Notebook isolation diagnostic' -keyalg RSA -keysize 2048 -validity 3650
+          dst=output/Kyobo_Notebook_Isolation_Trial.apk
+          "$bt/apksigner" sign --ks work/debug.jks --ks-pass pass:android --key-pass pass:android --out "$dst" work/aligned.apk
+          "$bt/apksigner" verify --verbose "$dst" > evidence/signature.txt
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$dst" > evidence/manifest.txt
+          test "$(grep -c 'android.intent.category.LAUNCHER' evidence/manifest.txt)" = 1
+          grep -q 'notebookprobe' evidence/manifest.txt
+          sha256sum "$dst" | tee evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-notebook-isolation-apk
+          path: output/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-notebook-isolation-build-evidence
+          path: evidence/
+  device:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-notebook-isolation-apk
+          path: output
+      - uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+          fail-on-cache-miss: true
+      - name: Verify on existing native ARM64 Android 10 runtime
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          sudo modprobe ashmem_linux || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          docker load -i .runner-cache/redroid-image.tar
+          docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 90); do
+            timeout 10s adb connect 127.0.0.1:5555 || true
+            if [[ "$(timeout 10s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          export ANDROID_SERIAL=127.0.0.1:5555
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
+          adb shell getprop ro.product.cpu.abilist | grep arm64-v8a
+          python -u notebook-integration/device_test.py output/Kyobo_Notebook_Isolation_Trial.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-notebook-isolation-device-evidence
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
