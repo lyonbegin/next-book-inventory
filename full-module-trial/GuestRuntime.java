@@ -5,7 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.res.*;
 import android.os.*;
 import android.util.Log;
-import dalvik.system.DelegateLastClassLoader;
+
 import java.io.*;
 import java.util.*;
 import java.util.zip.*;
@@ -19,7 +19,8 @@ public final class GuestRuntime {
     static final String MAIN_W="kr.co.influential.youngkangapp.scene.activity.MainActivity";
     private static String owner;
     private static Application app;
-    private static ClassLoader loader;
+    private static ModuleLoader loader;
+    private static ModuleFiles files;
     private static final List<File> apks=new ArrayList<>();
     static boolean active(){return owner!=null;}
     static boolean guestEntry(String n){return MILLIE.equals(n)||WILLA.equals(n);}
@@ -91,7 +92,7 @@ public final class GuestRuntime {
                         :SharedParts.stage(host,root+r[0],dir,r[0],r[1]);
                 try(ZipFile z=new ZipFile(part)){
                     if(z.getEntry("classes.dex")!=null)paths.add(part.getAbsolutePath());
-                    if(z.getEntry("resources.arsc")!=null)apks.add(part);
+                    apks.add(part);
                     File lib=new File(dir,"lib");
                     Enumeration<? extends ZipEntry> entries=z.entries();
                     while(entries.hasMoreElements()){
@@ -105,19 +106,23 @@ public final class GuestRuntime {
             }
             if(paths.isEmpty()||libs.isEmpty())throw new IOException("Missing module code or libraries");
             // Use the Android standard delegate-last loader rather than an anonymous
-            // PathClassLoader subclass. Guest classes retain priority; our bridge
-            // remains available from the parent if a component needs it.
-            loader=new DelegateLastClassLoader(String.join(":",paths),String.join(":",libs),
-                    GuestRuntime.class.getClassLoader());
+            File cache=new File(info.dataDir,"code_cache/modules/"+owner);
+            if(!cache.mkdirs()&&!cache.isDirectory())throw new IOException("Missing module cache");
+            loader=new ModuleLoader(String.join(":",paths),cache.getAbsolutePath(),String.join(":",libs));
+            files=ModuleFiles.stagedGuest(owner,apks,new File(libs.get(0)),loader);
             Log.i("ReaderGuest",owner+" classloader "+loader.getClass().getName());
-            Log.i("ReaderGuest",owner+" staged "+apks.size()+" tables");
+            Log.i("ReaderGuest",owner+" staged "+apks.size()+" parts");
             return loader;
         }catch(Exception e){throw new IllegalStateException("Cannot stage "+owner,e);}
     }
-    private static GuestResourceContext moduleContext;
+    private static ModuleContext moduleContext;
     static ClassLoader guestLoader(){if(loader==null)throw new IllegalStateException("Guest classloader not ready");return loader;}
-    static synchronized GuestResourceContext newContext(Context base)throws android.content.pm.PackageManager.NameNotFoundException{
-        if(moduleContext==null)moduleContext=new GuestResourceContext(base,owner,apks,guestLoader());
+    static synchronized ModuleContext newContext(Context base){
+        if(moduleContext==null){
+            ModuleResources resources=GuestPool.create(base,files);
+            moduleContext=new ModuleContext(base,files,resources,resources.defaultThemeId);
+            Log.i("ReaderGuest","STORE_MODULE_CONTEXT "+owner+" "+moduleContext.getClass().getName());
+        }
         return moduleContext;
     }
     static void prepareResources(){
@@ -130,13 +135,15 @@ public final class GuestRuntime {
         // mismatched host resource namespace masquerade as the guest UI.
         if(moduleContext==null)throw new IllegalStateException("Missing guest context");
         Resources expected=moduleContext.getResources(), actual=activity.getResources();
-        String resourcePackage="millie".equals(owner)?"kr.co.millie.millieshelf":"kr.co.influential.youngkangapp";
-        String probe="millie".equals(owner)?"app_name":"google_app_id";
-        int expectedId=expected.getIdentifier(probe,"string",resourcePackage);
+        String resourcePackage=activity.getPackageName();
+        String probe=GuestPool.probe(owner);
+        int expectedId=GuestPool.id(owner);
+        if(expected.getIdentifier(probe,"string",resourcePackage)!=expectedId)
+            throw new IllegalStateException("Invalid unified module probe");
         int actualId=actual.getIdentifier(probe,"string",resourcePackage);
         if(expectedId==0||actualId!=expectedId){
             Log.e("ReaderGuest","GUEST_ACTIVITY_RESOURCE_MISMATCH "+owner+" expected="+Integer.toHexString(expectedId)+" actual="+Integer.toHexString(actualId));
-            throw new IllegalStateException("Guest activity resource namespace does not match its original table");
+            throw new IllegalStateException("Guest activity resource namespace does not match its unified table");
         }
         Log.i("ReaderGuest","GUEST_ACTIVITY_RESOURCE_CONTEXT_VERIFIED "+owner);
     }

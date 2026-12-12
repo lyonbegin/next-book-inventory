@@ -7,10 +7,10 @@ import android.content.res.Resources;
 import android.content.res.AssetManager;
 import android.util.Log;
 
-/** Android-managed process entry. Original initialization is called with isolated resources.
+/** Android-managed process entry. Original initialization is called with the Store module context and unified resources.
  * No package identity, entitlement, or application self-check is overridden. */
 public final class GuestBootstrapApplication extends Application {
-    private GuestResourceContext module;
+    private ModuleContext module;
     private Application original;
     @Override protected void attachBaseContext(Context base){
         long outer=GuestTrace.begin("GuestBootstrap.attachBaseContext","base="+GuestTrace.type(base));
@@ -45,7 +45,10 @@ public final class GuestBootstrapApplication extends Application {
                 GuestTrace.fail(createCall,"Instrumentation.newApplication",e);
                 throw e;
             }
-            module.bind(original);
+            module.bindApplication(original);
+            if(module.getApplicationContext()!=original||original.getBaseContext()!=module)
+                throw new IllegalStateException("Module application binding mismatch");
+            Log.i("ReaderGuest","STORE_MODULE_BOUND "+name);
             Log.i("ReaderGuest","GUEST_ORIGINAL_ATTACH_RETURN "+GuestRuntime.applicationName());
             GuestTrace.end(outer,"GuestBootstrap.attachBaseContext",this);
         }catch(Exception|LinkageError e){
@@ -58,9 +61,11 @@ public final class GuestBootstrapApplication extends Application {
         super.onCreate();
         if(original==null)throw new IllegalStateException("Guest original not attached");
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_BEGIN "+GuestRuntime.applicationName());
-        GuestTrace.call("GuestApplication.onCreate","class="+GuestTrace.type(original),()->{original.onCreate();return null;});
+        GuestTrace.call("GuestApplication.onCreate","class="+GuestTrace.type(original),()->{new Instrumentation().callApplicationOnCreate(original);return null;});
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_RETURN "+GuestRuntime.applicationName());
     }
+    @Override public Context getApplicationContext(){return original==null?super.getApplicationContext():original;}
+    @Override public android.content.pm.ApplicationInfo getApplicationInfo(){return module==null?super.getApplicationInfo():module.getApplicationInfo();}
     @Override public Resources getResources(){return module==null?super.getResources():module.getResources();}
     @Override public AssetManager getAssets(){return module==null?super.getAssets():module.getAssets();}
     @Override public ClassLoader getClassLoader(){return module==null?super.getClassLoader():module.getClassLoader();}

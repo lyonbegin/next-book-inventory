@@ -19,6 +19,12 @@ public final class ModuleFiles {
         this.owner=owner;this.apks=Collections.unmodifiableList(apks);
         this.nativeDirectory=nativeDirectory;this.loader=loader;
     }
+    // The secondary process already verified its split hashes and staged native libraries.
+    static ModuleFiles stagedGuest(String owner,List<File> parts,File nativeDir,ModuleLoader loader){
+        if(!("millie".equals(owner)||"willa".equals(owner))||parts.isEmpty()||loader==null)
+            throw new IllegalArgumentException("Invalid guest module");
+        return new ModuleFiles(owner,new ArrayList<>(parts),nativeDir,loader);
+    }
     private static String digest(File file) throws Exception {
         MessageDigest md=MessageDigest.getInstance("SHA-256");
         try(InputStream in=new FileInputStream(file)) {

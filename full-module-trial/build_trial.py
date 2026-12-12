@@ -69,6 +69,8 @@ with zipfile.ZipFile(a.host) as host:
 os.environ['PYTHONPATH']=str(ROOT/'activity-all-trial')
 run(sys.executable,ROOT/'ebook-host-trial/generate_registry.py',store,w/'src',w/'registry.json')
 run(sys.executable,ROOT/'unified-resource-trial/src/generate_pool_metadata.py',w/'store',w/'src')
+from guest_pool import bindings,rebuild
+bindings(w)
 sources=[ROOT/'startup-init-trial'/(n+'.java') for n in ['ModuleLoader','ModuleFiles','ModuleContext']]
 sources+=[ROOT/'unified-resource-trial/src/ModuleResources.java',ROOT/'unified-resource-trial/floating/StartupTrialBridge.java']
 sources+=list((w/'src').glob('*.java'))+[ROOT/'full-module-trial'/(n+'.java') for n in ['ModuleActivityFactory','GuestRuntime','SharedParts','FloatingSwitchMenu','GuestStartupService','FourStartupGate','GuestResourceContext','GuestBootstrapApplication']]
@@ -91,6 +93,7 @@ with zipfile.ZipFile(a.millie) as z:
         with zipfile.ZipFile(dst) as part:
             if 'classes.dex' in part.namelist():modules['millie'].insert(0,('base.apk',dst))
             else:modules['millie'].append((dst.name,dst))
+rebuild(w,modules)
 sig=re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
 with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as out:
     for e in host.infolist():
