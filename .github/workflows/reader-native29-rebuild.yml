@@ -2,6 +2,17 @@ name: Native Android 10 ARM64 four-module compile and actual guest UI test
 on:
   push:
     branches: [fix/four-reader-native29-context-20261212]
+    paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**']
+  workflow_dispatch:
+    inputs:
+      existing_artifact_id:
+        description: 'Existing APK artifact ID (leave blank to build)'
+        required: false
+        type: string
+      existing_sha256:
+        description: 'Required SHA-256 for existing APK'
+        required: false
+        type: string
 permissions:
   contents: read
   actions: read
@@ -14,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
+        if: ${{ inputs.existing_artifact_id == '' }}
         with:
           distribution: temurin
           java-version: '17'
@@ -34,28 +46,47 @@ jobs:
           grep -E 'binder|ashmem' /proc/filesystems || true
           ls -l /dev/*binder* /dev/ashmem 2>/dev/null || true
           if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then echo BINDER_KERNEL_UNAVAILABLE; exit 1; fi
+      - name: Restore cached Android 29 SDK archives
+        if: ${{ inputs.existing_artifact_id == '' }}
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/sdk
+          key: android29-buildtools35-linux-verified-v1
       - name: Set up Android 29 SDK and x86 build-tool execution on ARM runner
+        if: ${{ inputs.existing_artifact_id == '' }}
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y qemu-user libc6-amd64-cross libstdc++6-amd64-cross libgcc-s1-amd64-cross
-          mkdir -p input evidence work/sdk
+          if ! command -v qemu-x86_64 >/dev/null || ! test -e /usr/x86_64-linux-gnu/lib/ld-linux-x86-64.so.2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y qemu-user libc6-amd64-cross libstdc++6-amd64-cross libgcc-s1-amd64-cross
+          fi
+          mkdir -p input evidence work/sdk .runner-cache/sdk
           python - <<'PY'
           import hashlib, urllib.request, xml.etree.ElementTree as ET, zipfile
           from pathlib import Path
           base='https://dl.google.com/android/repository/'
-          root=ET.fromstring(urllib.request.urlopen(base+'repository2-1.xml',timeout=60).read())
+          root=None
           for package, target in [('platforms;android-29','platform'),('build-tools;35.0.0','build-tools')]:
+              temp=Path('.runner-cache/sdk')/(target+'.zip')
+              manifest=temp.with_suffix('.sha256')
+              if temp.exists() and manifest.exists():
+                  with temp.open('rb') as f: actual=hashlib.file_digest(f,'sha256').hexdigest()
+                  if actual==manifest.read_text().strip():
+                      print('SDK_CACHE_REUSED',package,flush=True)
+                      with zipfile.ZipFile(temp) as z:z.extractall(Path('work/sdk')/target)
+                      continue
+              if root is None: root=ET.fromstring(urllib.request.urlopen(base+'repository2-1.xml',timeout=60).read())
               pkg=next(p for p in root.iter() if p.tag.split('}')[-1]=='remotePackage' and p.get('path')==package)
               archives=[a for a in pkg.iter() if a.tag.split('}')[-1]=='archive' and a.findtext('host-os') in (None,'linux')]
               archive=next(a for a in archives if a.find('complete') is not None)
               complete=archive.find('complete')
               filename=complete.findtext('url')
               checksum=complete.find('checksum')
-              temp=Path('work/sdk')/(target+'.zip')
               urllib.request.urlretrieve(base+filename,temp)
               algo=checksum.get('type','sha1').replace('-','').lower()
               with temp.open('rb') as f: assert hashlib.file_digest(f,algo).hexdigest()==checksum.text.strip()
+              with temp.open('rb') as f: manifest.write_text(hashlib.file_digest(f,'sha256').hexdigest()+'\n')
               print('SDK_PACKAGE_VERIFIED',package,filename,flush=True)
               with zipfile.ZipFile(temp) as z:z.extractall(Path('work/sdk')/target)
           PY
@@ -77,13 +108,21 @@ jobs:
           "$bt/d8" --version
           echo "SDK_JAR=$sdk" >> "$GITHUB_ENV"
           echo "BUILD_TOOLS=$bt" >> "$GITHUB_ENV"
+      - name: Save verified SDK cache immediately
+        if: ${{ inputs.existing_artifact_id == '' && steps.sdk-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runner-cache/sdk
+          key: android29-buildtools35-linux-verified-v1
       - name: Restore exact known Kyobo baseline artifact
+        if: ${{ inputs.existing_artifact_id == '' }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16498056736/zip" > work/host.zip
           unzip -j work/host.zip 'Kyobo_Integrated_Floating_Switch.apk' -d input
           echo '184c0b5dbc07747098c7a24d0156518dd78bb2249eec2b0dff011644e6c96221  input/Kyobo_Integrated_Floating_Switch.apk' | sha256sum -c -
       - name: Download public original versions and verify exact supplied binary hashes
+        if: ${{ inputs.existing_artifact_id == '' }}
         run: |
           set -euo pipefail
           curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o work/millie-original.xapk
@@ -113,6 +152,7 @@ jobs:
           print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
           PY
       - name: Compile newly coded integration against API 29 and sign
+        if: ${{ inputs.existing_artifact_id == '' }}
         run: |
           set -euo pipefail
           git rev-parse HEAD
@@ -121,12 +161,64 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
           sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
           echo FOUR_MODULE_BUILD_PASS
+      - name: Restore existing APK without recompilation
+        if: ${{ inputs.existing_artifact_id != '' }}
+        env:
+          ARTIFACT_ID: ${{ inputs.existing_artifact_id }}
+          EXPECTED_SHA: ${{ inputs.existing_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[a-fA-F0-9]{64}$ ]]
+          mkdir -p work input evidence
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > work/existing.zip
+          python - <<'PY'
+          import hashlib, os, shutil, zipfile
+          from pathlib import Path
+          expected=os.environ['EXPECTED_SHA'].lower()
+          dest=Path('work/Kyobo_Four_Trial_ARM64.apk')
+          with zipfile.ZipFile('work/existing.zip') as z:
+              for entry in z.infolist():
+                  if not entry.filename.endswith('.apk'):continue
+                  with z.open(entry) as src:
+                      if hashlib.file_digest(src,'sha256').hexdigest()!=expected:continue
+                  with z.open(entry) as src,dest.open('wb') as out:shutil.copyfileobj(src,out)
+                  break
+          if not dest.exists():raise SystemExit('No APK with supplied SHA256')
+          print('EXISTING_APK_REUSED_NO_COMPILE',expected)
+          PY
+      - name: Restore cached Android 10 ARM64 system image
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+      - name: Load existing image or download once
+        run: |
+          set -euo pipefail
+          mkdir -p .runner-cache
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          if test -s .runner-cache/redroid-image.tar; then
+            docker load -i .runner-cache/redroid-image.tar
+            echo REDROID_IMAGE_CACHE_REUSED
+          else
+            docker pull "$image"
+            docker tag "$image" redroid/redroid:10.0.0-250907
+            docker save -o .runner-cache/redroid-image.tar redroid/redroid:10.0.0-250907
+            echo REDROID_IMAGE_DOWNLOADED_ONCE
+          fi
+          test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
+      - name: Save Android system image cache immediately
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
       - name: Start Android 10 ARM64 runtime and verify ABI
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          docker pull redroid/redroid:10.0.0-250907
-          docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}} {{index .RepoDigests 0}}'
+          docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}} {{.Id}}'
           docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
           for i in $(seq 1 90); do
             timeout 10s adb connect 127.0.0.1:5555 || true
