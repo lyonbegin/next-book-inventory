@@ -48,14 +48,16 @@ final class FloatingSwitchMenu {
     }
     private static void launch(Activity a,String cls, View choices) {
         choices.setVisibility(View.GONE);
-        if(cls.equals(a.getClass().getName())||GuestRuntime.current(cls))return;
+        if(cls.equals(a.getClass().getName()))return;
         if(GuestRuntime.guestEntry(cls)&&android.os.Build.VERSION.SDK_INT<30){
             Toast.makeText(a,"밀리·윌라 전환은 Android 11 이상에서 지원됩니다.",Toast.LENGTH_LONG).show();return;
         }
         Log.i(TAG,"FLOAT_MENU_CLICK "+cls);
         // Real explicit Android launch request; do not replace this with a mock Activity.
         try {
-            Intent i=new Intent().setClassName(a.getPackageName(),GuestRuntime.destination(a,cls));
+            String target=GuestRuntime.destination(a,cls);
+            if(target.equals(a.getClass().getName()))return;
+            Intent i=new Intent().setClassName(a.getPackageName(),target);
             i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
             Log.i(TAG,"FLOAT_START_ACTIVITY_BEGIN "+i.getComponent().flattenToShortString());
             a.startActivity(i);
@@ -66,3 +68,4 @@ final class FloatingSwitchMenu {
         }
     }
 }
+

@@ -2,6 +2,8 @@ package kr.reader.unified;
 import java.io.*;
 import java.util.zip.*;
 import java.security.MessageDigest;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 
 /** Assemble a signed module from private bytes and ordinary resource files in the host. */
 final class SharedParts {
@@ -41,21 +43,33 @@ final class SharedParts {
         }
         if(!new java.math.BigInteger(1,d.digest()).equals(new java.math.BigInteger(expected,16)))throw new IOException("Wrong digest "+file.getName());
     }
-    static File stage(ZipFile host,String prefix,File dir,String leaf,String hash)throws Exception{
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Module directory");
+    interface PartWriter { void write(OutputStream out) throws Exception; }
+    private static boolean valid(File file,long length,String hash) {
+        if(!file.isFile()||(length>=0&&file.length()!=length))return false;
+        try {check(file,hash);return true;}
+        catch(Exception e){return false;}
+    }
+    static File stageVerified(File dir,String leaf,long length,String hash,PartWriter writer)throws Exception{
+        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Module directory");
         File target=new File(dir,leaf);
-        if(!target.exists()){
-            File temp=File.createTempFile("shared-",".tmp",dir);
-            try {
-                try(FileOutputStream stream=new FileOutputStream(temp)){
-                    if(!temp.setReadOnly())throw new IOException("Read-only code required");
-                    write(host,prefix,stream);
-                    stream.getFD().sync();
-                }
-                check(temp,hash);
-                if(!temp.renameTo(target))throw new IOException("Cannot publish verified part");
-            }finally{temp.delete();}
-        }else check(target,hash);
-        return target;
+        if(valid(target,length,hash)){
+            if(!target.setReadOnly())throw new IOException("Read-only code required");
+            return target;
+        }
+        File temp=File.createTempFile("shared-",".tmp",dir);
+        try {
+            try(FileOutputStream stream=new FileOutputStream(temp)){
+                if(!temp.setReadOnly())throw new IOException("Read-only code required");
+                writer.write(stream);
+                stream.getFD().sync();
+            }
+            if(!valid(temp,length,hash))throw new IOException("Invalid staged part "+leaf);
+            // Replace only the module's own cache, after verifying the complete new payload.
+            Files.move(temp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            return target;
+        }finally{temp.delete();}
+    }
+    static File stage(ZipFile host,String prefix,File dir,String leaf,String hash)throws Exception{
+        return stageVerified(dir,leaf,-1,hash,out->write(host,prefix,out));
     }
 }

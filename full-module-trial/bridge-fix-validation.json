@@ -1,0 +1,27 @@
+{
+  "scope": "integration bridge only; not a device-crash diagnosis",
+  "baseline": "61f0d7042e019d90871a2fe8ba1050fb89063065",
+  "known_trial": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "known_trial_preserved_existing_files": true,
+  "root_permission_html_present": true,
+  "fixes": [
+    "verify and atomically repair module-owned invalid cache instead of permanently rejecting it",
+    "avoid duplicate resource list on staging retry",
+    "resolve destination before comparing current Activity; allow re-selection of a guest module from subpages"
+  ],
+  "tests": {
+    "jvm": [
+      "initial stage",
+      "valid cache reuse",
+      "corrupt cache repair",
+      "invalid replacement rejection"
+    ],
+    "jvm_pass": true,
+    "android_ecj_pass": true,
+    "d8_pass": true,
+    "dex_bytes": 50368
+  },
+  "apk_rebuild": false,
+  "device_runtime": "NOT_RUN",
+  "reported_first_launch_crash": "actual exception unavailable; not asserted fixed"
+}

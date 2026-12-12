@@ -31,7 +31,8 @@ public final class GuestRuntime {
         ActivityManager am=(ActivityManager)a.getSystemService(Context.ACTIVITY_SERVICE);
         for(ActivityManager.AppTask task:am.getAppTasks()){
             ActivityManager.RecentTaskInfo info=task.getTaskInfo();
-            if(info.topActivity!=null&&main.equals(info.topActivity.getClassName()))return main;
+            if((info.topActivity!=null&&main.equals(info.topActivity.getClassName()))
+                ||(info.baseActivity!=null&&main.equals(info.baseActivity.getClassName())))return main;
         }
         return n;
     }
@@ -41,38 +42,27 @@ public final class GuestRuntime {
         return n.startsWith(prefix)?n.substring(prefix.length()):n;
     }
     private static File stage(ZipFile archive,ZipEntry entry,File dir,String leaf,String hash)throws Exception{
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Module directory");
-        File out=new File(dir,leaf);
-        MessageDigest md=MessageDigest.getInstance("SHA-256");
+        if(entry==null)throw new IOException("Missing part "+leaf);
         byte[] buf=new byte[131072];
-        if(!out.exists()){
-            File tmp=File.createTempFile("part-",".tmp",dir);
-            try {
-                try(InputStream in=archive.getInputStream(entry); FileOutputStream stream=new FileOutputStream(tmp)){
-                    if(!tmp.setReadOnly())throw new IOException("Read-only code required");
-                    int n;while((n=in.read(buf))!=-1)stream.write(buf,0,n);
-                    stream.getFD().sync();
-                }
-                if(!tmp.renameTo(out))throw new IOException("Staging failed");
-            }finally{tmp.delete();}
-        }
-        if(out.length()!=entry.getSize())throw new IOException("Part length "+leaf);
         if(hash==null){
-            try(InputStream in=archive.getInputStream(entry)){int n;while((n=in.read(buf))!=-1)md.update(buf,0,n);}
+            MessageDigest md=MessageDigest.getInstance("SHA-256");
+            try(InputStream in=archive.getInputStream(entry)){
+                int n;while((n=in.read(buf))!=-1)md.update(buf,0,n);
+            }
             hash=String.format(Locale.ROOT,"%064x",new java.math.BigInteger(1,md.digest()));
         }
-        {
-            try(InputStream in=new FileInputStream(out)){int n;while((n=in.read(buf))!=-1)md.update(buf,0,n);}
-            if(!String.format(Locale.ROOT,"%064x",new java.math.BigInteger(1,md.digest())).equals(hash))
-                throw new IOException("Part digest "+leaf);
-        }
-        return out;
+        return SharedParts.stageVerified(dir,leaf,entry.getSize(),hash,stream->{
+            try(InputStream in=archive.getInputStream(entry)){
+                int n;while((n=in.read(buf))!=-1)stream.write(buf,0,n);
+            }
+        });
     }
     static synchronized ClassLoader open(ApplicationInfo info){
         String name=Application.getProcessName();
         if(!(info.packageName+":millie").equals(name)&&!(info.packageName+":willa").equals(name))return null;
         if(loader!=null)return loader;
         owner=name.substring(name.lastIndexOf(':')+1);
+        apks.clear();
         String root="assets/modules/"+owner+"/";
         try(ZipFile host=new ZipFile(info.sourceDir);
             BufferedReader reader=new BufferedReader(new InputStreamReader(host.getInputStream(host.getEntry(root+"parts.tsv")),"UTF-8"))){
@@ -147,3 +137,4 @@ public final class GuestRuntime {
         static void set(String name){android.webkit.WebView.setDataDirectorySuffix("reader_"+name);}
     }
 }
+
