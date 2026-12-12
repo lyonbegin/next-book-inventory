@@ -17,6 +17,16 @@ public final class StartupTrialBridge {
     private static String hostPackage;
     private StartupTrialBridge() {}
 
+    static Application attachModule(ClassLoader loader,String name,ModuleContext context)
+            throws InstantiationException,IllegalAccessException,ClassNotFoundException {
+        Application application=new Instrumentation().newApplication(loader,name,context);
+        context.bindApplication(application);
+        return application;
+    }
+    static void createModule(Application application){
+        new Instrumentation().callApplicationOnCreate(application);
+    }
+
     public static synchronized void beforeEbookAttach(Application ebook,Context base) {
         if(files!=null)return;
         String stage="stage";
@@ -32,8 +42,7 @@ public final class StartupTrialBridge {
             ModuleContext context=new ModuleContext(base,files,resources,resources.defaultThemeId);
             stage="store-attachBaseContext";
             Log.i(TAG,"STORE_ATTACH_BEGIN");
-            store=new Instrumentation().newApplication(files.loader,"testmungo.mok.android.common.MainApplication",context);
-            context.bindApplication(store);
+            store=attachModule(files.loader,"testmungo.mok.android.common.MainApplication",context);
             Log.i(TAG,"STORE_ATTACH_RETURN");
             Log.i(TAG,"EBOOK_ATTACH_BEGIN");
         } catch(Exception|LinkageError e) {
@@ -48,7 +57,7 @@ public final class StartupTrialBridge {
         try {
             Log.i(TAG,"EBOOK_ATTACH_RETURN");
             Log.i(TAG,"STORE_ONCREATE_BEGIN");
-            new Instrumentation().callApplicationOnCreate(store);
+            createModule(store);
             Log.i(TAG,"STORE_ONCREATE_RETURN");
             Log.i(TAG,"EBOOK_ONCREATE_BEGIN");
         } catch(Exception|LinkageError e) {

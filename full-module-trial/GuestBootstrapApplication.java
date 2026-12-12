@@ -1,7 +1,6 @@
 package kr.reader.unified;
 
 import android.app.Application;
-import android.app.Instrumentation;
 import android.content.Context;
 import android.content.res.Resources;
 import android.content.res.AssetManager;
@@ -34,18 +33,14 @@ public final class GuestBootstrapApplication extends Application {
                 GuestTrace.fail(resolve,"GuestApplication.resolve",e);
                 throw e;
             }
-            // Android already created the outer Application via ModuleActivityFactory.
-            // Attach the nested Application to its module Context without creating
-            // an unbound Instrumentation or requesting another factory lookup.
-            long createCall=GuestTrace.begin("Instrumentation.newApplication","overload=Class class="+type.getName()+" loader="+GuestTrace.type(type.getClassLoader())+" context="+GuestTrace.type(module));
+            long createCall=GuestTrace.begin("Instrumentation.newApplication","overload=ClassLoader class="+type.getName()+" loader="+GuestTrace.type(type.getClassLoader())+" context="+GuestTrace.type(module));
             try {
-                original=Instrumentation.newApplication(type,module);
+                original=StartupTrialBridge.attachModule(loader,name,module);
                 GuestTrace.end(createCall,"Instrumentation.newApplication",original);
             } catch(Exception|LinkageError e){
                 GuestTrace.fail(createCall,"Instrumentation.newApplication",e);
                 throw e;
             }
-            module.bindApplication(original);
             if(module.getApplicationContext()!=original||original.getBaseContext()!=module)
                 throw new IllegalStateException("Module application binding mismatch");
             Log.i("ReaderGuest","STORE_MODULE_BOUND "+name);
@@ -61,7 +56,7 @@ public final class GuestBootstrapApplication extends Application {
         super.onCreate();
         if(original==null)throw new IllegalStateException("Guest original not attached");
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_BEGIN "+GuestRuntime.applicationName());
-        GuestTrace.call("GuestApplication.onCreate","class="+GuestTrace.type(original),()->{new Instrumentation().callApplicationOnCreate(original);return null;});
+        GuestTrace.call("GuestApplication.onCreate","class="+GuestTrace.type(original),()->{StartupTrialBridge.createModule(original);return null;});
         Log.i("ReaderGuest","GUEST_ORIGINAL_ONCREATE_RETURN "+GuestRuntime.applicationName());
     }
     @Override public Context getApplicationContext(){return original==null?super.getApplicationContext():original;}
