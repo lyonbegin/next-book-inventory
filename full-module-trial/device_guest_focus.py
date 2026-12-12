@@ -359,8 +359,9 @@ if __name__ == "__main__":
             and "127.0.0.1:5555" in sys.argv and Path("work/build/parts").is_dir()):
         pkg="kr.co.millie.millieshelf"
         def control(*args):
-            return subprocess.run(["adb","-s","127.0.0.1:5555",*map(str,args)],capture_output=True,
-                                  timeout=70,text=True,errors="replace").stdout.strip()
+            proc=subprocess.run(["adb","-s","127.0.0.1:5555",*map(str,args)],capture_output=True,
+                                  timeout=70,text=True,errors="replace")
+            return (proc.stdout+proc.stderr).strip()
         try:
             parts=sorted(Path("work/build/parts").glob("*.apk"))
             if len(parts)!=4 or control("shell","pm","path",pkg):raise ValueError("Unexpected baseline")
@@ -368,14 +369,23 @@ if __name__ == "__main__":
             print("ORIGINAL_INSTALL",install,flush=True)
             if "Success" in install:
                 try:
-                    start=control("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",pkg)
+                    print("ORIGINAL_PATH",control("shell","pm","path",pkg))
+                    time.sleep(3)
+                    component=control("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER",pkg).splitlines()
+                    print("ORIGINAL_RESOLVE",component)
+                    target=next((x for x in component if x.startswith(pkg+"/")),pkg+"/.kotlin.ui.intro.IntroActivity")
+                    start=control("shell","am","start","-W","-n",target)
+                    if "Error" in start or "Exception" in start:
+                        print("ORIGINAL_FIRST_ATTEMPT",start)
+                        print("ORIGINAL_COMPONENTS",[x.strip() for x in control("shell","dumpsys","package",pkg).splitlines() if "Activity" in x or "enabled=" in x][:12])
+                        start=control("shell","monkey","-p",pkg,"1")
                     print("ORIGINAL_START",start,flush=True)
                     for wait in (2,10):
                         time.sleep(wait)
                         pid=control("shell","pidof",pkg)
                         print("ORIGINAL_PID",pid,"FOCUS",[x.strip() for x in control("shell","dumpsys","activity","activities").splitlines() if "mResumedActivity" in x][:1],flush=True)
                     for line in control("logcat","-d","-v","threadtime").splitlines():
-                        if "AG_Loader" in line or (pkg in line and any(k in line for k in ("am_proc_died","am_crash","Displayed","Start proc","has died"))):
+                        if ("AG_Loader" in line or "exited cleanly" in line) or (pkg in line and any(k in line for k in ("am_proc_died","am_crash","Displayed","Start proc","has died"))):
                             print("CONTROL_LOG",line[:260])
                 finally:print("CONTROL_CLEANUP",control("uninstall",pkg))
         except Exception as exc:print("CONTROL_ERROR",type(exc).__name__)
