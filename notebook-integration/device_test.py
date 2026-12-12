@@ -47,7 +47,9 @@ try:
  print(adb("install","--no-incremental",sys.argv[1],timeout=120).decode(),flush=True)
  assert not adb("shell","pm","path","com.google.android.apps.labs.language.tailwind",check=False).strip(),"external Notebook must not be installed"
  print("NO_EXTERNAL_NOTEBOOK_PACKAGE",flush=True)
- adb("shell","monkey","-p",pkg,"-c","android.intent.category.LAUNCHER","1",timeout=30)
+ launch=adb("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",pkg+"/"+store,timeout=30).decode(errors="replace")
+ print("LAUNCH",launch,flush=True)
+ assert "Error:" not in launch,launch
  wait(store,"store");choose("교보eBook");wait(ebook,"ebook");choose("교보문고");wait(store,"store-return")
  print("PAIR_MENU_ROUNDTRIP_PASS",flush=True)
  hostpid=adb("shell","pidof",pkg).strip();assert hostpid
