@@ -84,7 +84,7 @@ jobs:
         with:
           path: .runner-cache/redroid-image.tar
           key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
-          fail-on-cache-miss: true
+          fail-on-cache-miss: false
       - name: Verify on existing native ARM64 Android 10 runtime
         run: |
           set -euo pipefail
@@ -96,7 +96,13 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
             sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
           fi
-          docker load -i .runner-cache/redroid-image.tar
+          if test -s .runner-cache/redroid-image.tar; then
+            docker load -i .runner-cache/redroid-image.tar
+          else
+            docker pull --platform linux/arm64 redroid/redroid:10.0.0-250907
+          fi
+          test "$(docker image inspect redroid/redroid:10.0.0-250907 --format '{{.Architecture}}')" = arm64
+          docker image inspect redroid/redroid:10.0.0-250907 > evidence/runtime-image.json
           docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
           for i in $(seq 1 90); do
             timeout 10s adb connect 127.0.0.1:5555 || true
