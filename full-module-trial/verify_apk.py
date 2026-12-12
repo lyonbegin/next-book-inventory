@@ -52,12 +52,13 @@ def verify(apk, bt):
         paths = {s for s in table.global_pool.names if s.startswith('res/')}
         if paths - names:
             raise ValueError(sorted(paths - names)[:10])
-        icon = 'ks_millie_exo_icon_fastforward'
-        expected = {'ks_millie_exo_' + stem + '_fastforward' for stem in
-                    ['legacy_controls', 'notification', 'styled_controls_simple']}
-        target, = [k for k, v in table.entries.items() if v == icon]
+        target, = [k for k, v in table.entries.items() if v == 'ks_welaaa_google_app_id']
+        if any(v.startswith('ks_millie_') for v in table.entries.values()):
+            raise ValueError('Unexpected excluded resource')
+        output = subprocess.check_output([bt / 'aapt2', 'dump', 'resources', apk], text=True)
+        assert 'resource '+hex(target)+' string/ks_welaaa_google_app_id' in output
         counts = Counter()
-        unresolved, aliases, vectors = set(), set(), set()
+        unresolved = set()
 
         def audit(refs, kind, source):
             for ref in refs:
@@ -71,22 +72,6 @@ def verify(apk, bt):
                 rid = 0x7f000000 | kind << 16 | index
                 name = table.entries[rid]
                 audit(table_refs(raw), 'local_table_references', hex(rid))
-                pos = U16(raw, 0)
-                if name in expected:
-                    if U16(raw, 2) & 1 or raw[pos + 3] != 1 or U32(raw, pos + 4) != target:
-                        raise ValueError(('Wrong icon alias', name))
-                    aliases.add(name)
-                if rid == target:
-                    if raw[pos + 3] != 3:
-                        raise ValueError('Missing icon file')
-                    vectors.add(table.global_pool.names[U32(raw, pos + 4)])
-        if aliases != expected or not vectors:
-            raise ValueError('Missing fast-forward resources')
-        for path in vectors:
-            result = subprocess.run([bt / 'aapt2', 'dump', 'xmltree', '--file', path, apk],
-                                    capture_output=True, check=True)
-            if result.stderr or b'E: vector' not in result.stdout:
-                raise ValueError(('Invalid vector', path))
         for path in sorted(paths | {'AndroidManifest.xml'}):
             raw = z.read(path)
             if raw[:2] == b'\x03\x00' and len(raw) >= 8 and U32(raw, 4) == len(raw):
@@ -96,7 +81,7 @@ def verify(apk, bt):
             raise ValueError(('Unresolved local IDs', len(unresolved), sorted(unresolved)[:10]))
         return dict(scope='Signed APK, outer resources and manifest only', sha256=sha,
                     resource_ids=len(table.entries), paths=len(paths), unresolved_local_ids=0,
-                    target=hex(target), aliases=sorted(aliases), vectors=sorted(vectors), **counts)
+                    target=hex(target), **counts)
 
 
 if __name__ == '__main__':

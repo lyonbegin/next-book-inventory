@@ -14,7 +14,7 @@ import java.lang.ref.WeakReference;
 
 /** Owns the pre-menu readiness barrier. Never treats a process launch as ready. */
 final class FourStartupGate {
-    private static final String TAG="FourStartup";
+    private static final String TAG="ReaderStartup";
     private static final long TIMEOUT_MS=45000;
     private static final Handler main=new Handler(Looper.getMainLooper());
     private static final String[] owners={"willa"};
@@ -37,12 +37,6 @@ final class FourStartupGate {
         main.post(()->start(0));
     }
     static boolean allowMenu(Activity activity){
-        if(GuestRuntime.current(GuestRuntime.MILLIE)){
-            Application app=activity.getApplication();
-            return Application.getProcessName().endsWith(":millie")
-                && app instanceof GuestBootstrapApplication
-                && ((GuestBootstrapApplication)app).readyForMenu();
-        }
         if(GuestRuntime.active())return GuestStartupService.readyHere();
         foreground=new WeakReference<>(activity);
         return menuReady();
@@ -57,7 +51,7 @@ final class FourStartupGate {
     }
     private static void start(int index){
         if(index>=owners.length){
-            Log.i(TAG,"STARTUP_VERDICT store=READY ebook=READY millie=ON_DEMAND willa="+state[0]);
+            Log.i(TAG,"STARTUP_VERDICT store=READY ebook=READY willa="+state[0]);
             if(menuReady())Log.i(TAG,"HOST_MENU_READY");
             else Log.e(TAG,"MENU_BLOCKED_INITIALIZATION_INCOMPLETE");
             refresh();

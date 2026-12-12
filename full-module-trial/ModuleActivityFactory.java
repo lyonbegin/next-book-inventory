@@ -17,11 +17,6 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public ClassLoader instantiateClassLoader(ClassLoader cl,ApplicationInfo info){
         ClassLoader guest=GuestRuntime.open(info);
-        if(GuestRuntime.current(GuestRuntime.MILLIE)){
-            ClassLoader selected=original(guest).instantiateClassLoader(guest,info);
-            Log.i("ReaderGuest","MILLIE_FACTORY "+original(guest).getClass().getName()+" loader="+selected.getClass().getName());
-            return selected;
-        }
         return guest!=null?guest:original(cl).instantiateClassLoader(cl,info);
     }
     @Override public Application instantiateApplication(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{

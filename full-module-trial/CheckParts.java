@@ -4,7 +4,7 @@ import java.util.zip.*;
 public final class CheckParts {
     public static void main(String[] args)throws Exception {
         try(ZipFile z=new ZipFile(args[0])){
-            for(String owner:new String[]{"millie","willa"}){
+            for(String owner:new String[]{"willa"}){
                 String base="assets/modules/"+owner+"/";
                 try(BufferedReader list=new BufferedReader(new InputStreamReader(z.getInputStream(z.getEntry(base+"parts.tsv")),"UTF-8"))){
                     String line;

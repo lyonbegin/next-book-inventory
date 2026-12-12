@@ -21,7 +21,7 @@ public final class ModuleFiles {
     }
     // The secondary process already verified its split hashes and staged native libraries.
     static ModuleFiles stagedGuest(String owner,List<File> parts,File nativeDir,ClassLoader loader){
-        if(!("millie".equals(owner)||"willa".equals(owner))||parts.isEmpty()||loader==null)
+        if(!"willa".equals(owner)||parts.isEmpty()||loader==null)
             throw new IllegalArgumentException("Invalid guest module");
         return new ModuleFiles(owner,new ArrayList<>(parts),nativeDir,loader);
     }
@@ -46,7 +46,7 @@ public final class ModuleFiles {
         return dir;
     }
     public static ModuleFiles stage(Context host,String owner) throws Exception {
-        if(!Arrays.asList("store","ebook","millie","willa").contains(owner))throw new IllegalArgumentException("Unknown module");
+        if(!Arrays.asList("store","ebook","willa").contains(owner))throw new IllegalArgumentException("Unknown module");
         String process=host.getPackageName();
         if(!process.equals(Application.getProcessName()))throw new IllegalStateException("Expected host main process "+process);
         File root=mkdir(new File(host.getFilesDir(),"modules/"+owner));
@@ -78,7 +78,6 @@ public final class ModuleFiles {
     }
     static ModuleFiles loadInstalled(android.content.pm.ApplicationInfo info,String owner,
                                      List<File> parts,File cacheRoot)throws Exception{
-        boolean privateOverlay=false;
         Set<String> available=new HashSet<>();
         for(File part:parts)try(ZipFile zip=new ZipFile(part)) {
             Enumeration<? extends ZipEntry> entries=zip.entries();
@@ -93,7 +92,7 @@ public final class ModuleFiles {
         if(!available.isEmpty()&&abi==null)throw new IOException("No process-compatible native ABI: "+available);
         // Additional modules must never silently bind a same-name native library
         // from another owner. This gate preserves the working store/ebook path.
-        if(abi!=null&&(owner.equals("millie")||owner.equals("willa"))) {
+        if(abi!=null&&owner.equals("willa")) {
             try(ZipFile installed=new ZipFile(info.sourceDir)) {
                 for(File part:parts)try(ZipFile moduleZip=new ZipFile(part)) {
                     Enumeration<? extends ZipEntry> es=moduleZip.entries();
@@ -102,10 +101,6 @@ public final class ModuleFiles {
                         String name=entry.getName();
                         if(!name.startsWith("lib/"+abi+"/")||!name.endsWith(".so"))continue;
                         ZipEntry existing=installed.getEntry(name);
-                        if("millie".equals(owner)){
-                            ZipEntry overlay=installed.getEntry("assets/modules/millie/native/"+name);
-                            if(overlay!=null){existing=overlay;privateOverlay=true;}
-                        }
                         if(existing==null)throw new IOException("Missing installed native dependency "+owner+" "+name);
                         try(InputStream want=moduleZip.getInputStream(entry);InputStream got=installed.getInputStream(existing)) {
                             if(!java.util.Arrays.equals(digestStream(want),digestStream(got)))
@@ -120,14 +115,9 @@ public final class ModuleFiles {
         File nativeDir=new File(info.nativeLibraryDir);
         String installedNativePath=nativeDir.getAbsolutePath();
         if(abi!=null) installedNativePath+=File.pathSeparator+info.sourceDir+"!/lib/"+abi;
-        if(privateOverlay)installedNativePath=info.sourceDir+"!/assets/modules/millie/native/lib/"+abi+File.pathSeparator+installedNativePath;
         android.util.Log.i("ReaderGuest","INSTALLED_NATIVE_PATH "+owner+" "+installedNativePath);
         android.util.Log.i("DUAL_INIT_TRIAL","EBOOK_NATIVE_PATH "+installedNativePath+" abi="+abi);
         StringBuilder path=new StringBuilder();for(File part:parts){if(path.length()>0)path.append(File.pathSeparator);path.append(part.getAbsolutePath());}
-        if("millie".equals(owner)){
-            ClassLoader platform=new dalvik.system.PathClassLoader(path.toString(),installedNativePath,Object.class.getClassLoader());
-            return new ModuleFiles(owner,parts,nativeDir,platform);
-        }
         File cache=mkdir(new File(cacheRoot,"modules/"+owner));
         return new ModuleFiles(owner,parts,nativeDir,new ModuleLoader(path.toString(),cache.getAbsolutePath(),installedNativePath));
     }

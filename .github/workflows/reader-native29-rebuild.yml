@@ -1,7 +1,7 @@
-name: Reader ARM64 module context build and floating entry test
+name: Kyobo eBook + Store + Willa ARM64 build and floating menu test
 on:
   push:
-    branches: [fix/reader-millie-modulecontext-arm64-20261212]
+    branches: [feat/kyobo-willa-only-20261213]
     paths: ['full-module-trial/**', 'unified-resource-trial/**', 'startup-init-trial/**', 'ebook-host-trial/**', 'activity-all-trial/**', '.github/reader-retest-request.json', '.github/workflows/reader-native29-rebuild.yml']
   workflow_dispatch:
     inputs:
@@ -148,42 +148,18 @@ jobs:
         if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
-          curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/XAPK/kr.co.millie.millieshelf?version=latest' -o work/millie-original.xapk
-          curl -fL --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/APK/kr.co.influential.youngkangapp?versionCode=893' -o input/willa.apk
+          curl -fL --retry 3 --connect-timeout 30 --max-time 300 'https://d.apkpure.net/b/APK/kr.co.influential.youngkangapp?versionCode=893' -o input/willa.apk
           echo 'b3e852ec3e4ca9ed6ab7dc8ade41574e40b428675a106a624b99f3b68a486b87  input/willa.apk' | sha256sum -c -
-          python - <<'PY'
-          import zipfile,hashlib
-          expected={
-            '08150703bbe978c938f3c267fcdaca94b969db609e2e92fdc2fffa2f20f2b3c9':'base.apk',
-            'e2cdcc3612d8d4bbca47a4cd2e305335262319b627fe290d0fe13936d44765e6':'config.arm64_v8a.apk',
-            'b8425c7956269f0dca8e591d83332779d65624b2f9052cf8cbb1b7aa7e54edf3':'config.en.apk',
-            '9b3dd43ad7be90b28bc5b2e942d07b7bb3803b1e78ef566a9254752b50fa3bac':'config.mdpi.apk'
-          }
-          found=set()
-          with zipfile.ZipFile('work/millie-original.xapk') as src,zipfile.ZipFile('input/millie.xapk','w',zipfile.ZIP_DEFLATED) as out:
-              for name in src.namelist():
-                  if not name.endswith('.apk'):continue
-                  data=src.read(name)
-                  digest=hashlib.sha256(data).hexdigest()
-                  if digest in expected:
-                      dest=expected[digest]
-                      out.writestr(dest,data)
-                      found.add(dest)
-                      print('EXACT_MILLIE_INPUT_VERIFIED',dest)
-          missing=set(expected.values())-found
-          if missing:raise SystemExit('Original split hashes did not match: '+str(sorted(missing)))
-          print('ALL_EXACT_GUEST_INPUTS_VERIFIED')
-          PY
       - name: Compile newly coded integration against API 29 and sign
         if: ${{ steps.run-mode.outputs.artifact == '' }}
         run: |
           set -euo pipefail
           git rev-parse HEAD
           javac -version
-          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --millie input/millie.xapk --willa input/willa.apk --bt "$BUILD_TOOLS" --sdk "$SDK_JAR" --min-api 29 --work work/build --output work/Kyobo_Four_Trial_ARM64.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Four_Trial_ARM64.apk
-          sha256sum work/Kyobo_Four_Trial_ARM64.apk | tee evidence/rebuilt-sha256.txt
-          echo FOUR_MODULE_BUILD_PASS
+          python -u full-module-trial/build_trial.py --host input/Kyobo_Integrated_Floating_Switch.apk --willa input/willa.apk --bt "$BUILD_TOOLS" --sdk "$SDK_JAR" --min-api 29 --work work/build --output work/Kyobo_Willa_ARM64.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose work/Kyobo_Willa_ARM64.apk
+          sha256sum work/Kyobo_Willa_ARM64.apk | tee evidence/rebuilt-sha256.txt
+          echo THREE_MODULE_BUILD_PASS
       - name: Restore existing APK without recompilation
         if: ${{ steps.run-mode.outputs.artifact != '' }}
         env:
@@ -199,7 +175,7 @@ jobs:
           import hashlib, os, shutil, zipfile
           from pathlib import Path
           expected=os.environ['EXPECTED_SHA'].lower()
-          dest=Path('work/Kyobo_Four_Trial_ARM64.apk')
+          dest=Path('work/Kyobo_Willa_ARM64.apk')
           with zipfile.ZipFile('work/existing.zip') as z:
               for entry in z.infolist():
                   if not entry.filename.endswith('.apk'):continue
@@ -216,33 +192,33 @@ jobs:
           set -euo pipefail
           cat > work/receiver.crt <<'CERT'
           -----BEGIN CERTIFICATE-----
-          MIIEHzCCAoegAwIBAgIUS25moYDQsDYEf06Ga4Vik2i8ndgwDQYJKoZIhvcNAQEL
-          BQAwHzEdMBsGA1UEAwwUUmVhZGVyIEJ1aWxkIFJlY2VpcHQwHhcNMjYxMjEyMTQ1
-          MjEwWhcNMjYxMjE3MTQ1MjEwWjAfMR0wGwYDVQQDDBRSZWFkZXIgQnVpbGQgUmVj
-          ZWlwdDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBAJ8OAPZ4QjAWgNEJ
-          vJuTP57yBflxlcZuGVhIUpjCLgQNPLJSFk4aJ9GabkTR09paRMaUO959G/M8wdis
-          v+42TgbO4aroDPgwt5ge7eLfKKPZVV4OyIzzGWG3Fs8iZ/kgN8VXpVUY5aIlRRm4
-          +nbwEWk11/qrOxBPrfoDQtjcNjCeR8tocCuuXOproR0HYxoojBXs8cQt7s7OEjZa
-          gIPUnip3iaNnUTxjJO6nSfrDrx6iiHe3yrR53ckx9+k3VAJc5Llfv6/NadxnNcaY
-          tkqz8PTl9oSNZynrdfURwTKWMv6698PY6TmANpjjz8DrBaA7/Sb7fhNrzPv4yfxN
-          sYvopAeL5Chs6BX/biHgin61DLMIZ4xWLHfGDeP9h7pOXvhpcPLjc865R1ZUwNSD
-          WdbsCWH53hrncF29lR6ydTqHn6WtxH53rLTUgXghvzGjowimFk57PigoaHFHLd3/
-          OVjiQ0yU9Clb2JyABt14ztquRa8h/AOXVl27ZhyM8FxyDx3UuwIDAQABo1MwUTAd
-          BgNVHQ4EFgQUAmYp6F3BWNi1Ra77BI5O31/DMWAwHwYDVR0jBBgwFoAUAmYp6F3B
-          WNi1Ra77BI5O31/DMWAwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOC
-          AYEAKAmJVN/kk6rZPwYLZ4jstfMQ2V8Q51sF+PF6sVj8JVy1HyCx9VWt+x1UWaBS
-          J/H8710qVPgxTl89b2UtgIoQEwgBDmjOS8E32DGBQc/7L3oJABr//WVgnZ9/C1o6
-          /ZMi2IcbE5b6O5enrF8Q5/SRo7RbqVWbdFmZZ9FCK20ZkGDunnPf71U5kpYkOmRF
-          hSCdj8VX4FVPYpxnyzEn/P6UisNySmcr2nQO8mQNjIozuJvQTBzhnA+LZbvMod4l
-          9nQnryIpjOpzH5HFzZ0cL/DI+fY3q6gWn9BN+pJ5snc48+UcvAl/fXpWGB4+WM+2
-          DFSd+R5QD1YoU3oUMZpCWVzh9jsW+zaxIo2YAcTOjNb6ZEulqSP416TCiDsM8cZO
-          KjMUY0k3uATbMjSEbmUKg1WDiWRz2oElVDrP6H5ZgZD4z03kL7/7CoDhjOeoKoHS
-          Lcky8ngk9jWP9KB3YL5W0ARkc0S5RjREPKXR1BUqINmuoig3Nq1xxkDfx5gjtIDk
-          WjAJ
+          MIIEHzCCAoegAwIBAgIUbL9f61z+JmgJ96eWsRrf6e+jHCcwDQYJKoZIhvcNAQEL
+          BQAwHzEdMBsGA1UEAwwUUmVhZGVyIEJ1aWxkIFJlY2VpcHQwHhcNMjYxMjEyMTU1
+          MzIyWhcNMjYxMjE3MTU1MzIyWjAfMR0wGwYDVQQDDBRSZWFkZXIgQnVpbGQgUmVj
+          ZWlwdDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBAMj3SX/jEFfYo07v
+          NZcY1S131mXNPbxICiL1g+GYz0ORfc0Txh4smy1/J2PGKI5W8UTXIYDbjy3LfuSa
+          kueJ8B+d65sre5bxwKx2Z8yG9ihG9giOpAIBqZ4XZD8m9H6jwFfBVQz+tDWlWGHT
+          zMdKkRjwyG0gcV8oQXSEf89CTVxPO6BQPoVwe44lOge3egYi58crEdo3zwrsFUI+
+          CTufiuTkHpteJdgqZUsepaQpcrWirG7/ZtrHkd0KawbeKrcDs+0B2dwjysQPlpMS
+          M0PvmrkwzRFSGuFtV2SeBgq4t8SBDgm6Lbvhe+D5ZmFF6UDuGTIJWoTHmNgDF3MJ
+          h8qfofNY6uDJnzKpVlf/albjjrEDL+fMz3lCr/e9ynzQ+EeGvVzffqy+glHFPIvf
+          tIcb3/q7cd8fTF3BOHbPkBySYfR5chXWlBc8fQfuYeIxDw87l1rr+tyNnBcTchy6
+          2JKGgQXQZqiXmnkft9ZVrs0C7rbs+qeFpQZqtVRcTFYgvgJiewIDAQABo1MwUTAd
+          BgNVHQ4EFgQUG7hbLyD53ENiTmdIcQnN1RdLbxUwHwYDVR0jBBgwFoAUG7hbLyD5
+          3ENiTmdIcQnN1RdLbxUwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOC
+          AYEArVOQobCKwWoAGR9WPXY68beTQYARtBVMP5oZfc4CEC9h0FDDy29CAlFjXDqZ
+          AHJR+8Ve7TJK6vSpeKlNyjAO66ptYUCGr+OxlKOKuin7f0JLkLL5I+ltE3NSBHpu
+          9lpZGXHqAkfIZlGp3cm4MIRR0ZsUKSnJdPSRYWnulQdi6OSpFKpCJogUdFtAf9Is
+          w0JxXpjivvSu5fgP/PIQ7bmIrfD6Kbzx76OYCVany3xXp7fftxhjMyoIZzNCcudr
+          ywyZ8CKu6DkFQYD3ZI4RS21T5O1xNbw37jDZJel/eQe8+QygpkHAW+unyxrM6Yqm
+          ejBSsroidjWBN8i33xoqKJ9PdyWZhR4eEke1ChpLOVgA0ihJHGbB1FW1KjZR+dOJ
+          6t9ka6lrOs2dtX2EWjum4hZIAh8+wmVjuECt2quWoGU3WF0TtMsVBVjfKTiCKWOl
+          8/0VTMRYOjemVNi1z2CeylATI7Y7qd/nCgLcyJTN4LMBQcvLOjEVPLehgefW9iFr
+          9pMs
           -----END CERTIFICATE-----
           CERT
           mkdir -p work/delivery
-          openssl cms -encrypt -binary -aes-256-cbc -stream -outform DER -in work/Kyobo_Four_Trial_ARM64.apk work/receiver.crt | split -d -b 47M - work/delivery/part-
+          openssl cms -encrypt -binary -aes-256-cbc -stream -outform DER -in work/Kyobo_Willa_ARM64.apk work/receiver.crt | split -d -b 47M - work/delivery/part-
           sha256sum work/delivery/part-*
       - uses: actions/upload-artifact@v4
         if: ${{ steps.run-mode.outputs.artifact == '' && hashFiles('work/delivery/part-00') != '' }}
@@ -431,51 +407,16 @@ jobs:
           sleep 1
           kill -0 "$log_pid"
           echo CONTINUOUS_LOG_CAPTURE_STARTED
-          timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Four_Trial_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Four_Trial_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
+          timeout --signal=TERM --kill-after=15s 420s python -u full-module-trial/device_guest_focus.py --serial 127.0.0.1:5555 --apk work/Kyobo_Willa_ARM64.apk --expected-sha256 "$(sha256sum work/Kyobo_Willa_ARM64.apk | cut -d ' ' -f 1)" --install-timeout 180 --out evidence/device
       - name: Report runtime verdict and remove temporary test files
         if: always()
         run: |
           if test -f evidence/device/result.json; then jq '{api,abi,sha256,installed_sha256,install,startup,startup_exit_records,initial_main,pass,routes,error}' evidence/device/result.json; fi
           timeout 20s adb -s 127.0.0.1:5555 shell pm path com.kyobo.ebook.common.b2c || true
-          timeout 20s adb -s 127.0.0.1:5555 logcat -d -s ReaderGuest:I FourStartup:I AndroidRuntime:E | tail -180 || true
+          timeout 20s adb -s 127.0.0.1:5555 logcat -d -s ReaderGuest:I ReaderStartup:I AndroidRuntime:E | tail -180 || true
           timeout 20s adb -s 127.0.0.1:5555 shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
           timeout 20s adb -s 127.0.0.1:5555 logcat -d -b all -v threadtime > evidence/android-all.log || true
-          python - <<'PY'
-          import re
-          from pathlib import Path
-          stream=Path('evidence/android-stream.log')
-          log=stream if stream.exists() and stream.stat().st_size else Path('evidence/android-all.log')
-          print('TRACE_LOG_SOURCE',log.name,log.stat().st_size)
-          lines=log.read_text(errors='replace').splitlines()
-          pids=set()
-          for line in lines:
-              m=re.search(r'am_proc_died: \[\d+,(\d+),com\.kyobo\.ebook\.common\.b2c:millie,',line)
-              if m:pids.add(m.group(1))
-          print('MILLIE_DIED_PIDS',sorted(pids))
-          pending={}
-          counts={}
-          for line in lines:
-              if 'INIT_TRACE seq=' not in line:continue
-              f=line.split()
-              if len(f)<4:continue
-              pid=f[2]
-              match=re.search(r'INIT_TRACE seq=(\d+)(?: tid=\d+)? (ENTER|EXIT|THROW) (\S+)',line)
-              if not match:continue
-              seq,phase,fn=match.groups()
-              key=(pid,seq)
-              counts[(pid,phase)]=counts.get((pid,phase),0)+1
-              if phase=='ENTER':pending[key]=fn
-              else:pending.pop(key,None)
-          print('INIT_TRACE_COUNTS',sorted(counts.items()))
-          print('INIT_TRACE_UNRETURNED',sorted((pid,seq,fn) for (pid,seq),fn in pending.items() if pid in pids))
-          for line in lines:
-              if 'INIT_TRACE seq=' in line and len(line.split())>2 and line.split()[2] in pids:
-                  print('MILLIE_BOUNDARY',line[:1000])
-          for line in lines:
-              fields=line.split()
-              if len(fields)>4 and (fields[2] in pids or (any(p in line for p in pids) and re.search(r'(?:am_proc_died|am_kill|am_crash|Zygote|DEBUG|tombston|Fatal signal|ProcessRecord|libc:)',line))):
-                  print(line[:1000])
-          PY
+          grep -E 'am_(crash|anr|proc_died)|FATAL EXCEPTION|Caused by:|Fatal signal|:willa.*(killed|died)|Displayed com.kyobo.ebook' evidence/android-stream.log | tail -80 || true
           timeout 20s adb -s 127.0.0.1:5555 uninstall com.kyobo.ebook.common.b2c || true
           docker ps -a
           docker rm -f reader-redroid || true

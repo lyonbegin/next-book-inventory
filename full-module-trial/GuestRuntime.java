@@ -13,9 +13,6 @@ import java.security.MessageDigest;
 
 /** The module's Application and native linker run only in its own private process. */
 public final class GuestRuntime {
-    static final String MILLIE="kr.co.millie.millieshelf.kotlin.ui.intro.IntroActivity";
-    static final String WILLA="kr.co.influential.youngkangapp.scene.activity.splash.SplashActivity";
-    static final String MAIN_M="kr.co.millie.millieshelf.kotlin.ui.MainTabActivity";
     static final String MAIN_W="kr.co.influential.youngkangapp.scene.activity.MainActivity";
     private static String owner;
     private static Application app;
@@ -23,35 +20,7 @@ public final class GuestRuntime {
     private static ModuleFiles files;
     private static final List<File> apks=new ArrayList<>();
     static boolean active(){return owner!=null;}
-    static boolean guestEntry(String n){return MILLIE.equals(n)||WILLA.equals(n);}
-    static boolean current(String n){return MILLIE.equals(n)&&"millie".equals(owner)||WILLA.equals(n)&&"willa".equals(owner);}
-    static String destination(Activity a,String n){
-        if(!guestEntry(n))return n;
-        String main=MILLIE.equals(n)?MAIN_M:MAIN_W;
-        ActivityManager am=(ActivityManager)a.getSystemService(Context.ACTIVITY_SERVICE);
-        // A stale recent task is not evidence that the guest Application exists.
-        // Only use warm navigation when its own process is actually running.
-        String process=a.getPackageName()+(MILLIE.equals(n)?":millie":":willa");
-        boolean running=false;
-        List<ActivityManager.RunningAppProcessInfo> processes=am.getRunningAppProcesses();
-        if(processes!=null)for(ActivityManager.RunningAppProcessInfo p:processes){
-            if(process.equals(p.processName)&&p.pid>0){running=true;break;}
-        }
-        if(!running){
-            Log.i("ReaderGuest","COLD_ENTRY "+process+" "+n);
-            return n;
-        }
-        for(ActivityManager.AppTask task:am.getAppTasks()){
-            ActivityManager.RecentTaskInfo info=task.getTaskInfo();
-            if((info.topActivity!=null&&main.equals(info.topActivity.getClassName()))
-                ||(info.baseActivity!=null&&main.equals(info.baseActivity.getClassName()))){
-                Log.i("ReaderGuest","WARM_ENTRY "+process+" "+main);
-                return main;
-            }
-        }
-        return n;
-    }
-    static String applicationName(){return "millie".equals(owner)?"android.support.v4.soft.ApplicationMain":"kr.co.influential.youngkangapp.WelaaaApplication";}
+    static String applicationName(){return "kr.co.influential.youngkangapp.WelaaaApplication";}
     static String resolve(String n){
         String prefix="kr.reader.unified.alias."+owner+".";
         return n.startsWith(prefix)?n.substring(prefix.length()):n;
@@ -74,10 +43,9 @@ public final class GuestRuntime {
     }
     static synchronized ClassLoader open(ApplicationInfo info){
         String name=Application.getProcessName();
-        boolean phoenix=(info.packageName+":phoenix").equals(name);
-        if(!phoenix&&!(info.packageName+":millie").equals(name)&&!(info.packageName+":willa").equals(name))return null;
+        if(!(info.packageName+":willa").equals(name))return null;
         if(loader!=null)return loader;
-        owner=phoenix?"millie":name.substring(name.lastIndexOf(':')+1);
+        owner="willa";
         apks.clear();
         String root="assets/modules/"+owner+"/";
         try(ZipFile host=new ZipFile(info.sourceDir);
@@ -94,7 +62,6 @@ public final class GuestRuntime {
                 try(ZipFile z=new ZipFile(part)){
                     if(z.getEntry("classes.dex")!=null)paths.add(part.getAbsolutePath());
                     apks.add(part);
-                    if("millie".equals(owner))continue;
                     File lib=new File(dir,"lib");
                     Enumeration<? extends ZipEntry> entries=z.entries();
                     while(entries.hasMoreElements()){
@@ -105,17 +72,6 @@ public final class GuestRuntime {
                     }
                     if(lib.isDirectory())libs.add(lib.getAbsolutePath());
                 }
-            }
-            if("millie".equals(owner)){
-                if(paths.isEmpty())throw new IOException("Missing Millie code");
-                long id=GuestTrace.begin("ModuleFiles.loadInstalled","owner="+owner+" parts="+apks.size()+" "+GuestTrace.applicationInfo(info));
-                try{
-                    files=ModuleFiles.loadInstalled(info,owner,apks,new File(info.dataDir,"code_cache"));
-                    GuestTrace.end(id,"ModuleFiles.loadInstalled",files);
-                }catch(Exception|Error e){GuestTrace.fail(id,"ModuleFiles.loadInstalled",e);throw e;}
-                loader=files.loader;
-                Log.i("ReaderGuest","MILLIE_PLATFORM_LOADER_READY parts="+apks.size());
-                return loader;
             }
             if(paths.isEmpty()||libs.isEmpty())throw new IOException("Missing module code or libraries");
             File cache=new File(info.dataDir,"code_cache/modules/"+owner);
@@ -166,7 +122,7 @@ public final class GuestRuntime {
         if(callbacksInstalled)return;
         callbacksInstalled=true;
         app=a;
-        WebViewDir.set(Application.getProcessName().endsWith(":phoenix")?"millie_phoenix":owner);
+        WebViewDir.set(owner);
         a.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
             public void onActivityPreCreated(Activity a,Bundle b){checkActivityContext(a);}
             public void onActivityCreated(Activity a,Bundle b){}

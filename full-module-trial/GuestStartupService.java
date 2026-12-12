@@ -15,14 +15,14 @@ public abstract class GuestStartupService extends Service {
     @Override public IBinder onBind(Intent intent){
         String expected=getPackageName()+":"+owner();
         if(!expected.equals(android.app.Application.getProcessName())){
-            Log.e("FourStartup","GUEST_WRONG_PROCESS "+owner());
+            Log.e("ReaderStartup","GUEST_WRONG_PROCESS "+owner());
             return null;
         }
         // This callback is invoked by Android only after Application.onCreate returns.
         Binder binder=new Binder();
         binder.attachInterface(null,descriptor(owner()));
         readyHere=true;
-        Log.i("FourStartup","GUEST_APPLICATION_READY "+owner()+" pid="+android.os.Process.myPid());
+        Log.i("ReaderStartup","GUEST_APPLICATION_READY "+owner()+" pid="+android.os.Process.myPid());
         return binder;
     }
     @Override public void onDestroy(){
