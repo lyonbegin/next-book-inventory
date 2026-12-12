@@ -19,8 +19,24 @@ public final class StartupTrialBridge {
 
     static Application attachModule(ClassLoader loader,String name,ModuleContext context)
             throws InstantiationException,IllegalAccessException,ClassNotFoundException {
-        Application application=new Instrumentation().newApplication(loader,name,context);
-        context.bindApplication(application);
+        ModuleContext.Observer observer=context.observer();
+        Instrumentation inst=observer==null?new Instrumentation():
+            observer.call("Instrumentation.new","args=()",Instrumentation::new);
+        String fn="Instrumentation.newApplication";
+        long id=observer==null?0:observer.begin(fn,"loader="+loader.getClass().getName()
+            +" class="+name+" context="+context.getClass().getName());
+        final Application application;
+        try{
+            application=inst.newApplication(loader,name,context);
+        }catch(InstantiationException|IllegalAccessException|ClassNotFoundException|RuntimeException|Error e){
+            if(observer!=null)observer.fail(id,fn,e);
+            throw e;
+        }
+        if(observer!=null)observer.end(id,fn,application);
+        if(observer==null)context.bindApplication(application);
+        else observer.call("ModuleContext.bindApplication","app="+application.getClass().getName(),()->{
+            context.bindApplication(application);return null;
+        });
         return application;
     }
     static void createModule(Application application){

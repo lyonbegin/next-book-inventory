@@ -13,14 +13,10 @@ public final class GuestBootstrapApplication extends Application {
     private Application original;
     @Override protected void attachBaseContext(Context base){
         long outer=GuestTrace.begin("GuestBootstrap.attachBaseContext","base="+GuestTrace.type(base));
-        super.attachBaseContext(base);
+        GuestTrace.call("Application.attachBaseContext","base="+GuestTrace.type(base),()->{super.attachBaseContext(base);return null;});
         try {
-            long contextCall=GuestTrace.begin("GuestRuntime.newContext","base="+GuestTrace.type(base));
-            module=GuestRuntime.newContext(base);
-            GuestTrace.end(contextCall,"GuestRuntime.newContext",module);
-            long bindCall=GuestTrace.begin("GuestRuntime.bind","app="+GuestTrace.type(this));
-            GuestRuntime.bind(this);
-            GuestTrace.end(bindCall,"GuestRuntime.bind",this);
+            module=GuestTrace.call("GuestRuntime.newContext","base="+GuestTrace.type(base),()->GuestRuntime.newContext(base));
+            GuestTrace.call("GuestRuntime.bind","app="+GuestTrace.type(this),()->{GuestRuntime.bind(this);return null;});
             Log.i("ReaderGuest","GUEST_ORIGINAL_ATTACH_BEGIN "+GuestRuntime.applicationName());
             ClassLoader loader=GuestRuntime.guestLoader();
             String name=GuestRuntime.applicationName();
@@ -33,12 +29,12 @@ public final class GuestBootstrapApplication extends Application {
                 GuestTrace.fail(resolve,"GuestApplication.resolve",e);
                 throw e;
             }
-            long createCall=GuestTrace.begin("Instrumentation.newApplication","overload=ClassLoader class="+type.getName()+" loader="+GuestTrace.type(type.getClassLoader())+" context="+GuestTrace.type(module));
+            long createCall=GuestTrace.begin("StartupTrialBridge.attachModule","overload=ClassLoader class="+type.getName()+" loader="+GuestTrace.type(type.getClassLoader())+" context="+GuestTrace.type(module));
             try {
                 original=StartupTrialBridge.attachModule(loader,name,module);
-                GuestTrace.end(createCall,"Instrumentation.newApplication",original);
+                GuestTrace.end(createCall,"StartupTrialBridge.attachModule",original);
             } catch(Exception|LinkageError e){
-                GuestTrace.fail(createCall,"Instrumentation.newApplication",e);
+                GuestTrace.fail(createCall,"StartupTrialBridge.attachModule",e);
                 throw e;
             }
             if(module.getApplicationContext()!=original||original.getBaseContext()!=module)

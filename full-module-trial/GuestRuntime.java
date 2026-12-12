@@ -107,7 +107,11 @@ public final class GuestRuntime {
             }
             if("millie".equals(owner)){
                 if(paths.isEmpty())throw new IOException("Missing Millie code");
-                files=ModuleFiles.loadInstalled(info,owner,apks,new File(info.dataDir,"code_cache"));
+                long id=GuestTrace.begin("ModuleFiles.loadInstalled","owner="+owner+" parts="+apks.size()+" "+GuestTrace.applicationInfo(info));
+                try{
+                    files=ModuleFiles.loadInstalled(info,owner,apks,new File(info.dataDir,"code_cache"));
+                    GuestTrace.end(id,"ModuleFiles.loadInstalled",files);
+                }catch(Exception|Error e){GuestTrace.fail(id,"ModuleFiles.loadInstalled",e);throw e;}
                 loader=files.loader;
                 Log.i("ReaderGuest","MILLIE_STORE_LOADER_READY parts="+apks.size());
                 return loader;
@@ -126,8 +130,21 @@ public final class GuestRuntime {
     static ClassLoader guestLoader(){if(loader==null)throw new IllegalStateException("Guest classloader not ready");return loader;}
     static synchronized ModuleContext newContext(Context base){
         if(moduleContext==null){
-            ModuleResources resources=GuestPool.create(base,files);
-            moduleContext=new ModuleContext(base,files,resources,resources.defaultThemeId);
+            ModuleResources resources=GuestTrace.call("GuestPool.create","owner="+owner+" base="+GuestTrace.type(base),()->GuestPool.create(base,files));
+            moduleContext=GuestTrace.call("ModuleContext.new","owner="+owner+" theme=0x"+Integer.toHexString(resources.defaultThemeId),
+                ()->new ModuleContext(base,files,resources,resources.defaultThemeId));
+            if("millie".equals(owner))moduleContext.observe(new ModuleContext.Observer(){
+                public long begin(String fn,String input){
+                    long id=GuestTrace.begin(fn,input);
+                    if(fn.equals("Instrumentation.newApplication"))GuestTrace.sample(id);
+                    return id;
+                }
+                public void end(long id,String fn,Object value){GuestTrace.end(id,fn,value);}
+                public void fail(long id,String fn,Throwable error){GuestTrace.fail(id,fn,error);}
+                public <T> T call(String fn,String in,java.util.function.Supplier<T> action){
+                    return GuestTrace.call(fn,in,action);
+                }
+            });
             Log.i("ReaderGuest","STORE_MODULE_CONTEXT "+owner+" "+moduleContext.getClass().getName());
         }
         return moduleContext;
