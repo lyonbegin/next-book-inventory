@@ -1,0 +1,54 @@
+name: Verify original reader APKs on stock Google Play Android 15
+on:
+  push:
+    branches: [test/notebook-library-originals-20261213]
+    paths: ['.github/workflows/reader-new-inputs-stock.yml', 'full-module-trial/test_new_originals_stock.py']
+permissions:
+  contents: read
+jobs:
+  stock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Download and verify exact user-provided APK archives
+        run: |
+          set -euo pipefail
+          mkdir -p input evidence
+          base=https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213
+          curl -fsSL --retry 3 --max-time 300 "$base/Kyobo_Digital_Library_20261213_015952.2.zip" -o input/library.zip
+          curl -fsSL --retry 3 --max-time 300 "$base/NotebookLM_20261213_020002.2.zip" -o input/notebook.zip
+          echo 'd4db754307ca3db46e1bb0219335a56251a3632c100b3ebf27c66e476ca0b686  input/library.zip' | sha256sum -c
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  input/notebook.zip' | sha256sum -c
+      - name: Stock Google Play image, no security or app modifications
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          emulator-boot-timeout: 480
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb shell getprop > evidence/device-properties.txt
+            adb shell id | tee evidence/adb-identity.txt
+            adb shell pm path com.google.android.gms | tee evidence/play-services.txt
+            adb shell pm path com.android.vending | tee evidence/play-store.txt
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/native-bridge.txt
+            if ! grep -q arm64-v8a evidence/abi.txt; then echo ARM64_NOT_SUPPORTED_BY_OFFICIAL_IMAGE | tee evidence/unsupported.txt; exit 1; fi
+            python -u full-module-trial/test_new_originals_stock.py
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notebook-library-stock-api35-evidence
+          path: evidence/
