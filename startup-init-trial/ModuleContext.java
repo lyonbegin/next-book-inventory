@@ -37,6 +37,25 @@ public final class ModuleContext extends ContextWrapper {
         if(app==null||application!=null)throw new IllegalStateException("Application already bound or null");
         application=app;
     }
+    // Record routing metadata only. Never log extras, data URIs or arbitrary payloads.
+    private static String routing(Intent intent){
+        if(intent==null)return "intent=null";
+        ComponentName component=intent.getComponent();
+        return "action="+intent.getAction()+" categories="+intent.getCategories()
+            +" flags=0x"+Integer.toHexString(intent.getFlags())
+            +" component="+(component==null?"implicit":component.flattenToShortString())
+            +" package="+intent.getPackage()+" hasData="+(intent.getData()!=null);
+    }
+    @Override public void startActivity(Intent intent){
+        if(observer==null){super.startActivity(intent);return;}
+        trace("startActivity",routing(intent),()->{super.startActivity(intent);return null;});
+    }
+    @Override public void startActivity(Intent intent,android.os.Bundle options){
+        if(observer==null){super.startActivity(intent,options);return;}
+        trace("startActivityWithOptions",routing(intent)+" options="+(options!=null),()->{
+            super.startActivity(intent,options);return null;
+        });
+    }
     @Override public String getPackageName(){return trace("getPackageName","args=()",super::getPackageName);}
     @Override public String getPackageCodePath(){return trace("getPackageCodePath","args=()",super::getPackageCodePath);}
     @Override public String getPackageResourcePath(){return trace("getPackageResourcePath","args=()",super::getPackageResourcePath);}
