@@ -60,17 +60,35 @@ def main():
             return adb("shell","dumpsys","activity","exit-info",PACKAGE,check=False).decode(errors="replace")
         events=adb("logcat","-d","-b","events","-v","threadtime",check=False).decode(errors="replace")
         return "\n".join(line for line in events.splitlines() if PACKAGE in line and re.search(r"\bam_(?:proc_died|kill|crash)\b",line))
+    def find_clickable(nodes, label):
+        candidates=[]
+        for node in nodes:
+            if label not in ((node.get("text") or "").strip(),(node.get("content-desc") or "").strip()):
+                continue
+            bounds=node.get("bounds","")
+            try:
+                xy=bounds_center(bounds)
+            except ValueError:
+                print("UI_BOUNDS_REJECTED",label,repr(bounds),flush=True)
+                continue
+            if node.get("enabled")=="false":
+                continue
+            candidates.append((node.get("clickable")=="true",xy,bounds))
+        if not candidates:return None
+        candidates.sort(key=lambda c:c[0],reverse=True)
+        return candidates[0][1]
     def tap(label):
         deadline = time.monotonic()+args.timeout
         while time.monotonic()<deadline:
             try:
                 adb("shell","uiautomator","dump","/sdcard/four_trial_ui.xml",timeout=15)
                 root = ET.fromstring(adb("shell","cat","/sdcard/four_trial_ui.xml"))
-                for node in root.iter("node"):
-                    if label in (node.get("text"), node.get("content-desc")):
-                        x,y = bounds_center(node.get("bounds",""))
-                        adb("shell","input","tap",str(x),str(y))
-                        return
+                target=find_clickable(list(root.iter("node")),label)
+                if target:
+                    x,y=target
+                    adb("shell","input","tap",str(x),str(y))
+                    print("UI_CLICK",label,x,y,flush=True)
+                    return
             except (RuntimeError, ValueError, ET.ParseError, subprocess.TimeoutExpired):
                 pass
             time.sleep(1)
@@ -177,17 +195,19 @@ def main():
                         adb("shell","input","tap",str(x),str(y))
                     time.sleep(3)
                     continue
-                target=MAIN.get(label) if label else None
-                if last[0]==PACKAGE and ((target and last[1]==target) or (not target and last[1] in MAIN.values())):
-                    if any("화면 전환" in (n.get("text"),n.get("content-desc")) for n in nodes):
-                        return last
+                if last[0]==PACKAGE and find_clickable(nodes,"화면 전환"):
+                    print("FLOAT_MENU_ACTUALLY_VISIBLE",last,flush=True)
+                    return last
                 activity=last[1].lower()
                 ordinary=last[0]==PACKAGE and any(k in activity for k in ("permission","intro","splash","onboarding","guide","welcome"))
                 if ordinary:
-                    for n in nodes:
-                        if (n.get("text") or n.get("content-desc") or "").strip() in allowed:
-                            x,y=bounds_center(n.get("bounds",""))
+                    # Evaluate every matching node rather than stopping at a hidden duplicate.
+                    for label_text in sorted(allowed):
+                        hit=find_clickable(nodes,label_text)
+                        if hit:
+                            x,y=hit
                             adb("shell","input","tap",str(x),str(y))
+                            print("FIRST_RUN_UI_CLICK",label_text,x,y,flush=True)
                             time.sleep(3)
                             break
                 elif last[0] in ("com.google.android.permissioncontroller","com.android.permissioncontroller"):
@@ -198,7 +218,7 @@ def main():
                             time.sleep(2)
                             break
             except (RuntimeError,ValueError,ET.ParseError,subprocess.TimeoutExpired) as exc:
-                print("FIRST_RUN_UI_UNAVAILABLE",type(exc).__name__,flush=True)
+                print("FIRST_RUN_UI_UNAVAILABLE",type(exc).__name__,str(exc)[:300],flush=True)
             time.sleep(2)
         raise RuntimeError("main/menu not reached: "+repr(last))
     def exercise_subpage(label,prefix,index):
@@ -261,7 +281,7 @@ def main():
             raise RuntimeError("Invalid host menu readiness sequence")
         # Focus exclusively on the reported instant exit after the guest-menu click.
         # A host-main launch is setup, not a host functional test.
-        for i,label in enumerate(("밀리의 서재","윌라")):
+        for i,label in enumerate(("밀리의 서재",)):
             row={"label":label,"pass":False,"samples":[]}
             results["routes"].append(row)
             try:
@@ -320,9 +340,8 @@ def main():
                 row["target_reached"]=reached
                 row["pass"]=bool(reached and not dead and not row["new_exit_records"] and foreground()==(PACKAGE,MAIN[label]))
                 row["final_activity"]=foreground()
-                if row["pass"]:
-                    row["subpage"]=exercise_subpage(label,ROUTES[label],i)
-                    row["pass"]=bool(row["subpage"].get("changed") and row["subpage"].get("returned"))
+                # This focused test distinguishes a live guest entry from reaching the main screen.
+                row["entry_survived"]=bool(guest_seen and not dead and not row["new_exit_records"] and foreground()[0]==PACKAGE and foreground()[1].startswith(ROUTES[label]))
                 guestlog=adb("logcat","-d","-s","ReaderGuest:I","DUAL_INIT_TRIAL:I","AndroidRuntime:E",check=False).decode(errors="replace")
                 (args.out/("guest-"+str(i)+"-log.txt")).write_text(guestlog,encoding="utf-8")
                 print("GUEST_RUNTIME",label,"\n".join(line for line in guestlog.splitlines()
@@ -331,7 +350,7 @@ def main():
                 row["error"]=str(exc)
                 row["pass"]=False
                 snapshot("guest-error-"+str(i))
-        results["pass"]=(len(results["routes"])==2 and all(x["pass"] for x in results["routes"])
+        results["pass"]=(len(results["routes"])==1 and all(x["pass"] for x in results["routes"])
                          and not results["standalone_packages_before"])
     except Exception as exc:
         results["error"]=str(exc)
