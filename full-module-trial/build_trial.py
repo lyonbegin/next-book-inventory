@@ -136,15 +136,7 @@ if signed_sdk!=[(16,a.min_api)]:
     raise ValueError(('Signed binary manifest minSdk mismatch',signed_sdk,a.min_api))
 if len(sdk_lines)!=1:
     raise ValueError(('Expected exactly one AAPT2 SDK attribute',sdk_lines))
-value=re.search(r'\(type 0x10\)\s*(0x[0-9a-fA-F]+|\d+)\s*
-audit=verify(a.output,bt)
-audit['min_sdk']=a.min_api
-assert audit['target']==check['new']
-(w/'signed-qa.json').write_text(json.dumps(audit,indent=2)+'\n')
-report.update(resources=check,sha256=audit['sha256'],size=a.output.stat().st_size,verification='static only; no runtime verdict')
-(w/'trial-report.json').write_text(json.dumps(report,indent=2)+'\n')
-print(report)
-,sdk_lines[0])
+value=re.search(r'\(type 0x10\)\s*(0x[0-9a-fA-F]+|\d+)\s*$',sdk_lines[0])
 if not value or int(value[1],0)!=a.min_api:
     raise ValueError(('AAPT2 minSdk mismatch',sdk_lines,a.min_api))
 audit=verify(a.output,bt)
