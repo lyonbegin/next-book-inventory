@@ -93,7 +93,7 @@ with zipfile.ZipFile(a.millie) as z:
         with zipfile.ZipFile(dst) as part:
             if 'classes.dex' in part.namelist():modules['millie'].insert(0,('base.apk',dst))
             else:modules['millie'].append((dst.name,dst))
-rebuild(w,modules)
+rebuild(w,modules,bt)
 sig=re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
 with zipfile.ZipFile(a.host) as host,zipfile.ZipFile(w/'unsigned.apk','w') as out:
     for e in host.infolist():
