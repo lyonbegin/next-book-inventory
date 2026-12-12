@@ -244,7 +244,15 @@ def main():
             raise RuntimeError("Installed candidate differs from input APK")
         before_exits=capture_exit_info()
         (args.out/"exit-info-before.txt").write_text(before_exits,encoding="utf-8")
-        adb("shell","monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
+        resolved=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",PACKAGE).decode(errors="replace")
+        components=[line.strip() for line in resolved.splitlines() if line.strip().startswith(PACKAGE+"/")]
+        if len(components)!=1:
+            raise RuntimeError("Launcher component resolution failed: "+resolved)
+        launch=adb("shell","am","start","-W","-n",components[0],timeout=120).decode(errors="replace")
+        results["launch"]=launch
+        print("EXPLICIT_LAUNCH",launch,flush=True)
+        if "Error:" in launch or "Status: ok" not in launch:
+            raise RuntimeError("Launcher start failed: "+launch)
         wait_route("")
         snapshot("initial")
         results["initial_main"]=settle_main()
