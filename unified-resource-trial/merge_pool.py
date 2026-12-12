@@ -46,16 +46,16 @@ class Pool:
  def add(self,s,raw=None):
   self.names.append(s);self.raw.append(raw if raw is not None else encode(s,self.utf8))
  def build(self):
-  # For unstyled strings between two styled pools use a real empty span.
-  # A NO_ENTRY offset is read as a negative index by Android's resource reader.
-  if 0xffffffff in self.style_offsets:
-   end=len(self.styles)
-   self.styles+=b'\xff'*12
-   self.style_offsets=[end if off==0xffffffff else off for off in self.style_offsets]
   n=len(self.raw);offsets=[];at=0
   for s in self.raw:offsets.append(at);at+=len(s)
-  data=pad(b''.join(self.raw));start=28+4*(n+len(self.style_offsets));styleoff=start+len(data) if self.style_offsets else 0
-  body=struct.pack('<'+'I'*(n+len(self.style_offsets)),*(offsets+self.style_offsets))+data+self.styles
+  # Empty spans must point at an actual END record; AAPT2 rejects 0xffffffff offsets.
+  style_offsets=list(self.style_offsets);styles=self.styles
+  if 0xffffffff in style_offsets:
+   empty=len(styles)
+   styles+=struct.pack('<III',0xffffffff,0xffffffff,0xffffffff)
+   style_offsets=[empty if o==0xffffffff else o for o in style_offsets]
+  data=pad(b''.join(self.raw));start=28+4*(n+len(style_offsets));styleoff=start+len(data) if style_offsets else 0
+  body=struct.pack('<'+'I'*(n+len(style_offsets)),*(offsets+style_offsets))+data+styles
   return struct.pack('<HHIIIIII',1,28,28+len(body),n,len(self.style_offsets),256 if self.utf8 else 0,start,styleoff)+body
 class Table:
  def __init__(self,b):
@@ -235,37 +235,15 @@ def resource_inventory(archives):
  if not tables:raise ValueError('no resource table')
  return combine_split_tables(tables),files
 
-def module_archives(stack, source, splits):
- """Open a base APK plus explicit splits, or a complete configuration XAPK."""
- import shutil,tempfile
- outer=stack.enter_context(zipfile.ZipFile(source))
- if Path(source).suffix.lower()!='.xapk':
-  return [outer]+[stack.enter_context(zipfile.ZipFile(p)) for p in splits]
- if splits:raise ValueError('Use an XAPK or a base APK with --split, not both')
- base=[];configs=[]
- for entry in sorted(outer.infolist(),key=lambda item:item.filename):
-  if not entry.filename.lower().endswith('.apk'):continue
-  # Do not extract paths supplied by an archive. ZIP members need seekable storage.
-  f=stack.enter_context(tempfile.TemporaryFile())
-  with outer.open(entry) as stream:shutil.copyfileobj(stream,f,1024*1024)
-  part=stack.enter_context(zipfile.ZipFile(f))
-  part.filename=entry.filename
-  if 'AndroidManifest.xml' not in part.namelist():raise ValueError(entry.filename)
-  (base if 'classes.dex' in part.namelist() else configs).append(part)
- if len(base)!=1 or 'resources.arsc' not in base[0].namelist():
-  raise ValueError('Expected one code-bearing base APK and configuration splits')
- return base+configs
-
-def plan(host,store,outdir,prefix='ks_store_',probe_name=None,splits=()):
+def plan(host,store,outdir,prefix='ks_store_',probe_name='callgate_usim_not_exist',splits=()):
  import re
  if not re.fullmatch(r'[a-z][a-z0-9_]*_',prefix):
   raise ValueError('Invalid resource namespace prefix')
  outdir=Path(outdir);outdir.mkdir(parents=True,exist_ok=True)
  from contextlib import ExitStack
  with ExitStack() as stack:
-  ez=stack.enter_context(zipfile.ZipFile(host))
-  archives=module_archives(stack,store,splits);sz=archives[0]
-  e=Table(ez.read('resources.arsc'));s,source_files=resource_inventory(archives)
+  ez=stack.enter_context(zipfile.ZipFile(host));sz=stack.enter_context(zipfile.ZipFile(store))
+  e=Table(ez.read('resources.arsc'));s,source_files=resource_inventory([sz]+[stack.enter_context(zipfile.ZipFile(p)) for p in splits])
   hnames={e.types.names[t-1]:t for t in e.spec};stype={t:s.types.names[t-1] for t in s.spec}
   for name in sorted(set(stype.values())-set(hnames)):
    # The host type pool can contain unused placeholder names; reuse the exact matching slot.
@@ -281,7 +259,7 @@ def plan(host,store,outdir,prefix='ks_store_',probe_name=None,splits=()):
   m={rid:0x7f000000|(hnames[stype[(rid>>16)&255]]<<16)|((rid&65535)+offsets[(rid>>16)&255]) for rid in s.entries}
   assert len(set(m.values()))==len(m) and not set(m.values())&e.entries.keys() and not set(m.values())&s.entries.keys()
   before=dict(e.entries);host_raw={(t,conf,i):v for (t,conf),(_,vals) in e.config.items() for i,v in vals.items()};host_globals=list(e.global_pool.names);host_styles=e.global_pool.styles;host_keys=list(e.keys.names)
-  paths={n:n.rpartition('/')[0]+'/'+prefix+n.rpartition('/')[2] for n in source_files}
+  paths={n:'res/'+n[4:].rsplit('/',1)[0]+'/'+prefix+n.rsplit('/',1)[-1] for n in source_files}
   assert len(set(paths.values()))==len(paths) and not set(paths.values())&set(ez.namelist())
   assert not s.keys.styles,'Styled resource key pool unsupported'
   gb=len(e.global_pool.names);kb=len(e.keys.names);counts=collections.Counter()
@@ -335,17 +313,15 @@ def plan(host,store,outdir,prefix='ks_store_',probe_name=None,splits=()):
     source_zip,source_name=source_files[src];b=source_zip.read(source_name)
     if b[:2]==b'\x03\x00' and U32(b,4)==len(b):b=xml_remap(b,m)
     z.writestr(dst,b)
-  if probe_name is None and prefix=='ks_store_':probe_name='callgate_usim_not_exist'
   probe=next(m[rid] for rid,n in s.entries.items() if n==probe_name) if probe_name else next(iter(m.values()))
   report={'host_package':verify.package,'host_entries':len(before),'host_config_values_byte_identical':len(host_raw),'store_entries':len(m),'merged_entries':len(verify.entries),'id_overlap':0,'store_old_ids_reused':0,'store_paths':len(paths),'probe_id':hex(probe),'type_mapping':{stype[t]:[t,hnames[stype[t]]] for t in stype},'rewrites':counts}
-  report['parts']=[{'name':Path(z.filename).name,'table':'resources.arsc' in z.namelist()} for z in archives]
   (outdir/'pool-report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':
  import sys
  p=argparse.ArgumentParser()
  p.add_argument('host');p.add_argument('module');p.add_argument('output')
  p.add_argument('--prefix',default='ks_store_')
- p.add_argument('--probe')
+ p.add_argument('--probe',default='callgate_usim_not_exist')
  p.add_argument('--split',action='append',default=[],help='Configuration split APK (repeat for each split)')
  a=p.parse_args()
- plan(a.host,a.module,a.output,a.prefix,a.probe,a.split)
+ plan(a.host,a.module,a.output,a.prefix,a.probe or None,a.split)
