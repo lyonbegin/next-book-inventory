@@ -1,0 +1,48 @@
+name: Notebook diagnostic - standard Android device
+on:
+  push:
+    branches: [test/kyobo-notebook-isolated-runtime-20261213]
+    paths: ['.github/workflows/kyobo-notebook-standard-device.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download previously built APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p package
+          gh api repos/${{ github.repository }}/actions/artifacts/16635283960/zip > package/apk.zip
+          unzip -o package/apk.zip -d package
+          find package -maxdepth 3 -type f
+          find package -name '*.apk' -print -quit > apk-path.txt
+          test -s apk-path.txt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Standard Android API 36 exercise
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            mkdir -p evidence
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb shell getprop ro.build.type | tee evidence/build-type.txt
+            python3 notebook-integration/device_test.py "$(cat apk-path.txt)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standard-android-device-evidence
+          path: evidence/
