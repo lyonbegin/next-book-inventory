@@ -1,0 +1,29 @@
+{
+  "apk": "Kyobo_Four_Lite_ARM64.apk",
+  "sha256": "f8fe7c3487fff7389a22ed078a723dcd649d7693981d998a774bf17d205ceb6f",
+  "bytes": 347728108,
+  "existing_avd": "Check",
+  "new_avd_created": false,
+  "boot_ms": 266762,
+  "package_manager_readiness_seconds": [
+    15,
+    5
+  ],
+  "push": {
+    "exit": 0,
+    "bytes": 347728108,
+    "seconds": 42.117
+  },
+  "install": {
+    "exit": 255,
+    "emulator_process_killed": true,
+    "system_anr_count": 12,
+    "package_installer_commit_seen": true,
+    "explicit_install_failed": false
+  },
+  "navigation": {
+    "status": "NOT_RUN",
+    "planned": "four module selections forward and reverse; non-transactional subpage entry and back"
+  },
+  "verdict": "installation not confirmed; no screen navigation tested"
+}
