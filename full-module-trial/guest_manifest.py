@@ -86,22 +86,8 @@ def merge(host,parts):
                 added.append(bytes(y))
         report[owner]=stats
     # Integration-owned private services report real Android startup completion.
-    # They are not exported and never replace an original entry activity.
     for owner,leaf in [('millie','Millie'),('willa','Willa')]:
-        name='kr.reader.unified.GuestStartupService
-    body=[]
-    for i,(t,x) in enumerate(hc):
-        if i==end:body.extend(added)
-        if t==1:x=make_pool(hd)
-        if t==0x180:x=struct.pack('<HHI',t,8,8+4*len(hm))+struct.pack('<'+'I'*len(hm),*hm)
-        body.append(x)
-    b=b''.join(body)
-    result=struct.pack('<HHI',3,8,len(b)+8)+b
-    nodes=parse(result)[-1]
-    assert sum(t==258 and k=='category' and a.get('name')=='android.intent.category.LAUNCHER' for _,t,k,a in nodes)==1
-    for owner,leaf in [('millie','Millie'),('willa','Willa')]:
-        name='kr.reader.unified.GuestStartupService
-+leaf
+        name='kr.reader.unified.GuestStartupService$'+leaf
         tag=intern('service')
         rows=[attr('name',name),attr('process',':'+owner),attr('exported',(18,0))]
         rows.sort(key=lambda r:hm[U32(r,4)] if U32(r,4)<len(hm) else 0)
@@ -121,29 +107,8 @@ def merge(host,parts):
     result=struct.pack('<HHI',3,8,len(b)+8)+b
     nodes=parse(result)[-1]
     assert sum(t==258 and k=='category' and a.get('name')=='android.intent.category.LAUNCHER' for _,t,k,a in nodes)==1
-    return result,report
-+leaf
+    for owner,leaf in [('millie','Millie'),('willa','Willa')]:
+        name='kr.reader.unified.GuestStartupService$'+leaf
         match=[a for _,_,k,a in direct(nodes) if k=='service' and a.get('name')==name]
         assert len(match)==1 and match[0].get('process')==':'+owner, name
-    return result,report
-+leaf
-        tag=intern('service')
-        rows=[attr('name',name),attr('process',':'+owner),attr('exported',(18,0))]
-        rows.sort(key=lambda r:hm[U32(r,4)] if U32(r,4)<len(hm) else 0)
-        start=struct.pack('<HHIIIIIHHHHHH',258,16,36+20*len(rows),0,NIL,NIL,tag,20,20,len(rows),0,0,0)
-        endtag=struct.pack('<HHIIIII',259,16,24,0,NIL,NIL,tag)
-        assert len(start)==36 and len(endtag)==24
-        added.extend([start+b''.join(rows),endtag])
-        report[owner]['startup_readiness_service']=name
-    end=next(p for p,t,k,_ in hn if t==259 and k=='application')
-    body=[]
-    for i,(t,x) in enumerate(hc):
-        if i==end:body.extend(added)
-        if t==1:x=make_pool(hd)
-        if t==0x180:x=struct.pack('<HHI',t,8,8+4*len(hm))+struct.pack('<'+'I'*len(hm),*hm)
-        body.append(x)
-    b=b''.join(body)
-    result=struct.pack('<HHI',3,8,len(b)+8)+b
-    nodes=parse(result)[-1]
-    assert sum(t==258 and k=='category' and a.get('name')=='android.intent.category.LAUNCHER' for _,t,k,a in nodes)==1
     return result,report
