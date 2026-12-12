@@ -1,4 +1,4 @@
-name: Native Android 10 redroid ARM64 alternative verification
+name: Independent Millie and Willa Android 10 native ARM64 startup
 on:
   push:
     branches: [fix/four-reader-startup-gate-20261212]
@@ -7,12 +7,12 @@ permissions:
   contents: read
 jobs:
   native-test:
-    name: Android 10 redroid on ${{ matrix.runner }}
+    name: Original ${{ matrix.app }} Android 10 ARM64
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+        app: [millie, willa]
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +35,7 @@ jobs:
           if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then echo BINDER_KERNEL_UNAVAILABLE; exit 1; fi
       - name: Download and confirm unchanged original APK bytes
         env:
-          APP: millie
+          APP: ${{ matrix.app }}
         run: |
           set -euo pipefail
           mkdir -p input work
@@ -87,7 +87,12 @@ jobs:
           echo REDROID_NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge)"
           adb shell 'ls -l /system/lib64/*translation* /system/lib64/*houdini* 2>/dev/null' || true
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
-          python -u full-module-trial/device_original_standalone.py --name millie --package kr.co.millie.millieshelf input/*.apk
+          adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
+          echo FRESH_PACKAGE_CHECK
+          adb shell pm path kr.co.millie.millieshelf || true
+          adb shell pm path kr.co.influential.youngkangapp || true
+          adb shell pm path com.kyobo.ebook.common.b2c || true
+          python -u full-module-trial/device_original_ui_follow.py --name ${{ matrix.app }} --package ${{ matrix.app == 'millie' && 'kr.co.millie.millieshelf' || 'kr.co.influential.youngkangapp' }} input/*.apk
       - name: Report runtime and stop temporary container
         if: always()
         run: |
