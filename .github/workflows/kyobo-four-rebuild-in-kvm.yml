@@ -2,7 +2,7 @@ name: Rebuild four-module trial directly on KVM runner
 on:
   push:
     branches: [feat/millie-welaaa-full-modules-20261212]
-    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py', 'full-module-trial/device_guest_focus.py']
+    paths: ['.github/workflows/kyobo-four-rebuild-in-kvm.yml', 'full-module-trial/device_roundtrip_strict.py', 'full-module-trial/device_guest_focus.py', 'full-module-trial/GuestRuntime.java', 'full-module-trial/FloatingSwitchMenu.java']
 permissions:
   contents: read
   actions: read
