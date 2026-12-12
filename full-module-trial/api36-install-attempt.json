@@ -1,0 +1,52 @@
+{
+  "apk": "Kyobo_Four_Trial_ARM64.apk",
+  "size": 503515312,
+  "sha256": "b0e97318b9e8d5e9ae6dd67f2066fbc931eda93153ed673216f97cbee8261d17",
+  "source_commit": "fab95a443d056f1d19be5dbec07a1f3fa31e95bd",
+  "signed_resource_audit": "signed-qa.json",
+  "device": {
+    "api": 36,
+    "image": "google_apis/x86_64",
+    "acceleration": "off",
+    "abis": [
+      "x86_64",
+      "arm64-v8a"
+    ],
+    "boot_completed": 1
+  },
+  "attempts": [
+    {
+      "command": "adb install --no-incremental Kyobo_Four_Trial_ARM64.apk",
+      "exit_code": 1,
+      "stderr": "adb: failed to install Kyobo_Four_Trial_ARM64.apk: ",
+      "emulator_errors": [
+        "ERROR        | detected a hanging thread 'QEMU2 CPU0 thread'. No response for 15996 ms",
+        "ERROR        | detected a hanging thread 'QEMU2 CPU1 thread'. No response for 16879 ms",
+        "ERROR        | detected a hanging thread 'QEMU2 CPU2 thread'. No response for 16935 ms",
+        "ERROR        | detected a hanging thread 'QEMU2 CPU3 thread'. No response for 16967 ms",
+        "ERROR        | detected a hanging thread 'QEMU2 CPU0 thread'. No response for 16684 ms"
+      ]
+    },
+    {
+      "push": "adb push -Z Kyobo_Four_Trial_ARM64.apk /data/local/tmp/trial.apk",
+      "push_result": "Kyobo_Four_Trial_ARM64.apk: 1 file pushed, 0 skipped. 11.1 MB/s (503515312 bytes in 43.210s)",
+      "command": "adb shell pm install -r /data/local/tmp/trial.apk",
+      "exit_code": 255,
+      "stdout": "",
+      "stderr": "",
+      "concurrent_system_anrs": [
+        "com.android.systemui",
+        "com.android.phone",
+        "com.google.android.permissioncontroller",
+        "com.google.android.gms.persistent",
+        "com.google.android.inputmethod.latin",
+        "com.android.phone",
+        "com.google.android.apps.wellbeing",
+        "com.google.android.providers.media.module"
+      ]
+    }
+  ],
+  "install_verdict": "UNCONFIRMED",
+  "app_launch": "NOT_RUN",
+  "four_way_navigation": "NOT_RUN"
+}
