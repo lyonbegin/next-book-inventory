@@ -1,0 +1,37 @@
+name: Millie five analysis tools bootstrap
+on:
+  push:
+    branches: [feat/millie-welaaa-full-modules-20261212]
+    paths: [.github/workflows/millie-five-tool-bootstrap.yml]
+  workflow_dispatch:
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare exact-version tool files
+        run: |
+          set -euxo pipefail
+          mkdir -p bundle/wheels
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          if [ ! -x "$SDK/build-tools/35.0.0/aapt2" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+          cp "$SDK/build-tools/35.0.0/aapt2" bundle/
+          curl --fail --retry 2 -L https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar -o bundle/apktool.jar
+          curl --fail --retry 2 -L https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip -o bundle/jadx.zip
+          python -m pip wheel --wheel-dir bundle/wheels 'diffoscope==259'
+          bundle/aapt2 version
+          java -jar bundle/apktool.jar --version
+          sha256sum bundle/aapt2 bundle/apktool.jar bundle/jadx.zip bundle/wheels/* > bundle/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: millie-five-tool-bundle
+          path: bundle/
