@@ -156,6 +156,21 @@ jobs:
           timeout 20s adb -s 127.0.0.1:5555 shell pm path com.kyobo.ebook.common.b2c || true
           timeout 20s adb -s 127.0.0.1:5555 logcat -d -s ReaderGuest:I FourStartup:I AndroidRuntime:E | tail -180 || true
           timeout 20s adb -s 127.0.0.1:5555 shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
+          timeout 20s adb -s 127.0.0.1:5555 logcat -d -b all -v threadtime > evidence/android-all.log || true
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          lines=Path('evidence/android-all.log').read_text(errors='replace').splitlines()
+          pids=set()
+          for line in lines:
+              m=re.search(r'am_proc_died: \[\d+,(\d+),com\.kyobo\.ebook\.common\.b2c:millie,',line)
+              if m:pids.add(m.group(1))
+          print('MILLIE_DIED_PIDS',sorted(pids))
+          for line in lines:
+              fields=line.split()
+              if len(fields)>4 and (fields[2] in pids or (any(p in line for p in pids) and re.search(r'(?:am_proc_died|am_kill|am_crash|Zygote|DEBUG|tombston|Fatal signal|ProcessRecord|libc:)',line))):
+                  print(line[:1000])
+          PY
           docker ps -a
           docker rm -f reader-redroid || true
           rm -rf input work
