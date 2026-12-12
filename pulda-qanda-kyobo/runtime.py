@@ -255,6 +255,13 @@ def java_sources(report,src,pool,probe):
  (src/'StorePoolMetadata.java').write_text('package kr.reader.unified; final class StorePoolMetadata {static final int THEME=0,ICON='+hex(icon)+',PROBE='+hex(probe[1])+';static final String LABEL='+json.dumps(label,ensure_ascii=True)+'; static android.os.Bundle metadata(){android.os.Bundle b=new android.os.Bundle();'+''.join(meta)+'return b;}}')
  bridge=(SOURCE/'unified-resource-trial/floating/StartupTrialBridge.java').read_text()
  bridge=bridge.replace('"store"','"pulda"').replace('callgate_usim_not_exist',probe[0]).replace('ks_store_','pq_pulda_').replace('substring(9)','substring(9)').replace('"testmungo.store"','"'+MODULE+'"')
+ # Flutter passes references such as @mipmap/ic_launcher. Strip the
+ # reference marker before splitting [package:]type/entry, only for Pulda.
+ local_decl='String local=name;'
+ if bridge.count(local_decl)!=1:
+  raise ValueError('Unexpected resource lookup template in StartupTrialBridge')
+ bridge=bridge.replace(local_decl,
+  'String local=(name.startsWith("@") && name.indexOf("/")>1) ? name.substring(1) : name;')
  # Qanda has a documented :phoenix process; retain original behavior there.
  bridge=bridge.replace('if(files!=null)return;','if(!base.getPackageName().equals(Application.getProcessName())||files!=null)return;')
  bridge=bridge.replace('if(complete)return;\n        requireStoreProviderLoader();','if(!ebook.getPackageName().equals(Application.getProcessName())||complete)return;\n        requireStoreProviderLoader();')
