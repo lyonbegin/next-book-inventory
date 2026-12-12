@@ -21,13 +21,9 @@ public final class ModuleActivityFactory extends AppComponentFactory {
     }
     @Override public Application instantiateApplication(ClassLoader cl,String n)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(!GuestRuntime.active())return original(cl).instantiateApplication(cl,n);
-        String applicationName=GuestRuntime.applicationName();
-        Log.i("ReaderGuest","APPLICATION_INSTANTIATE_BEGIN "+applicationName);
-        Application app=original(cl).instantiateApplication(cl,applicationName);
-        Log.i("ReaderGuest","APPLICATION_INSTANTIATE_RETURN "+applicationName);
-        GuestRuntime.bind(app);
-        Log.i("ReaderGuest","APPLICATION_BIND_RETURN "+applicationName);
-        return app;
+        Log.i("ReaderGuest","GUEST_BOOTSTRAP_APPLICATION "+GuestRuntime.applicationName());
+        return super.instantiateApplication(ModuleActivityFactory.class.getClassLoader(),
+            "kr.reader.unified.GuestBootstrapApplication");
     }
     @Override public Activity instantiateActivity(ClassLoader cl,String n,Intent i)throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(GuestRuntime.active())return original(cl).instantiateActivity(cl,GuestRuntime.resolve(n),i);
@@ -48,13 +44,8 @@ public final class ModuleActivityFactory extends AppComponentFactory {
         if(GuestRuntime.active()){
             GuestRuntime.prepareResources();
             String provider=GuestRuntime.resolve(n);
-            if("com.google.firebase.provider.FirebaseInitProvider".equals(provider)
-                &&Application.getProcessName().endsWith(":willa")){
-                // The default Firebase instance is process-local. Use only the
-                // SDK's documented initialization with its existing, matching
-                // resource configuration; never substitute a host project.
-                GuestRuntime.initializeWillaFirebase(cl);
-            }
+            // Let the original provider run its documented lifecycle with its
+            // own resource context. Never supply a substitute Firebase project.
             return original(cl).instantiateProvider(cl,provider);
         }
         return StoreComponentRegistry.provider(n)?super.instantiateProvider(StartupTrialBridge.requireStoreProviderLoader(),n):original(cl).instantiateProvider(cl,n);
