@@ -1,4 +1,4 @@
-name: Google Play environment original versus integrated login launch
+name: Notebook login ARM64 Native Bridge on Android 11 and Google Play
 on:
   push:
     branches: [fix/kyobo-notebook-only-rollback-20261213]
@@ -9,7 +9,15 @@ permissions:
 jobs:
   observe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 30
+            target: google_apis
+          - api: 35
+            target: google_apis_playstore
     steps:
       - name: Fetch exact prior APKs
         env:
@@ -32,17 +40,20 @@ jobs:
           E=pathlib.Path('evidence')
           def adb(*args,t=45):return subprocess.run(['adb',*map(str,args)],capture_output=True,timeout=t)
           def out(*a,t=45):return adb(*a,t=t).stdout.decode(errors='replace')
-          for label,files,pkg,cls in [('integrated',sorted(pathlib.Path('work/host').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev'),('rollback',sorted(pathlib.Path('work/rollback').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
-              result=adb('install-multiple' if len(files)>1 else 'install','--no-incremental',*files,t=180)
+          for label,files,pkg,cls in [('standalone',sorted(pathlib.Path('work/standalone').glob('*.apk')),'com.google.android.apps.labs.language.tailwind','.MainActivityDev'),('rollback',sorted(pathlib.Path('work/rollback').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
+              result=adb('install-multiple' if len(files)>1 else 'install','--no-incremental','--abi','arm64-v8a',*files,t=180)
               print('INSTALL',label,result.returncode,result.stdout.decode(),result.stderr.decode(),flush=True)
               (E/(label+'-install.txt')).write_bytes(result.stdout+result.stderr)
               if result.returncode:continue
               try:
+                  d=out('shell','dumpsys','package',pkg)
+                  (E/(label+'-package.txt')).write_text(d)
+                  print('PACKAGE_ABI',label,[x.strip() for x in d.splitlines() if 'primaryCpuAbi=' in x or 'secondaryCpuAbi=' in x],flush=True)
                   adb('logcat','-c')
                   launch=adb('shell','am','start','-W','-n',pkg+'/'+cls)
                   print('LAUNCH',label,launch.returncode,launch.stdout.decode(),launch.stderr.decode(),flush=True)
                   (E/(label+'-launch.txt')).write_bytes(launch.stdout+launch.stderr)
-                  time.sleep(12)
+                  time.sleep(20)
                   (E/(label+'-startup-log.txt')).write_text(out('logcat','-d','-v','threadtime'))
                   (E/(label+'-startup-activities.txt')).write_text(out('shell','dumpsys','activity','activities'))
                   (E/(label+'-before.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
@@ -69,22 +80,29 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
-      - name: Boot official Google Play system image and observe login
+      - name: Restore same system image configuration cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/system-images/android-${{ matrix.api }}/${{ matrix.target }}/x86_64
+          key: notebook-api${{ matrix.api }}-${{ matrix.target }}-x86_64-v1
+      - name: Boot Android with native ARM64 translation and observe login
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
-          target: google_apis_playstore
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/native-bridge.txt
+            adb shell getprop ro.build.version.sdk | tee evidence/sdk.txt
             adb shell pm path com.google.android.gms | tee evidence/gms.txt
-            adb shell pm path com.android.vending | tee evidence/playstore.txt
+            adb shell pm path com.android.vending | tee evidence/playstore.txt || true
             python -u work/observe.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: notebook-playstore-login-observation
+          name: notebook-native-bridge-api${{ matrix.api }}-observation
           path: evidence/
