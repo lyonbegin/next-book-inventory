@@ -16,8 +16,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p output
-          gh api repos/${{ github.repository }}/actions/artifacts/16656840169/zip > output.zip
-          echo 'bf436a7e4968cf3d7902ab38eb30135dfc85a71318fa37cf1df40b4257f11834  output.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/16656278017/zip > output.zip
+          echo '94abf5ed0af9ab9b460e034ec09f3c7666a135465b767ffa8c64a94e95fe0437  output.zip' | sha256sum -c
           unzip -j output.zip '*.apk' -d output
       - uses: actions/cache/restore@v4
         with:
@@ -78,6 +78,7 @@ jobs:
           timeout 15s adb exec-out screencap -p > evidence/screen.png || true
           timeout 15s adb logcat -d -b crash > evidence/crash.txt || true
           grep -q 'MODULE_GMS_MANIFEST host=12451000 module=264910000' evidence/continuous-log.txt
+          grep -q 'MODULE_ENTRY_THEME host=' evidence/continuous-log.txt
           grep -q 'NOTEBOOK_VISUAL: ATTACH_OK' evidence/continuous-log.txt
           grep -Eq 'topResumedActivity=.*MainActivityDev|mResumedActivity=.*MainActivityDev' evidence/activity.txt
           test ! -s evidence/crash.txt
@@ -88,7 +89,7 @@ jobs:
           set -u
           export ANDROID_SERIAL=127.0.0.1:5555
           test -f evidence/install.txt && grep -q Success evidence/install.txt || exit 0
-          for pair in 'ebook com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity' 'store testmungo.mok.android.ui.activity.intro.IntroActivity'; do
+          for pair in 'ebook com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity' 'store testmungo.mok.android.ui.activity.intro.IntroActivity'; do
             read -r label component <<< "$pair"
             adb shell am force-stop com.kyobo.ebook.common.b2c || true
             adb logcat -c || true
