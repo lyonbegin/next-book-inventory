@@ -65,5 +65,30 @@ elif mode=="manifest":
     s=s.replace('("exported",0x01010010,18,0),("process",0x01010011,3,":notebook")','("exported",0x01010010,18,0xffffffff),("process",0x01010011,3,":notebook"),("permission",0x01010006,3,"android.permission.DUMP")')
     s=s.replace('{"name":name,"exported":(18,0),"process":":notebook"}','{"name":name,"exported":(18,0xffffffff),"process":":notebook","permission":"android.permission.DUMP"}')
     assert "android.permission.DUMP" in s
+    # Make Flutter's non-identity manifest configuration visible to Android PackageManager as well.
+    marker='    insert=next(i for i,t,tag,a in hn if t==0x103 and tag=="application")'
+    assert marker in s
+    extra=r"""
+    meta=[]
+    meta_tag=idx("meta-data")
+    conf=[
+        ("io.flutter.embedding.engine.loader.FlutterLoader.flutter-assets-dir",3,"NotebookLM_prod.assets"),
+        ("io.flutter.embedding.engine.loader.FlutterLoader.aot-shared-library-name",3,"libNotebookLM_prod_android_library_flutter_artifacts.so"),
+        ("io.flutter.embedding.android.EnableImpeller",18,0),
+    ]
+    for key,typ,val in conf:
+        assert not any(a.get("name")==key for _,_,_,a in hn)
+        attrs=[]
+        for attr,rid,kind,value in [("name",0x01010003,3,key),("value",0x01010024,typ,val)]:
+            ai=idx(attr,rid);v=idx(value) if kind==3 else value
+            attrs.append((rid,struct.pack("<IIIHBBI",ns,ai,v if kind==3 else NIL,8,0,kind,v)))
+        payload=b"".join(x[1] for x in sorted(attrs))
+        meta.append(struct.pack("<HHI",0x102,16,36+len(payload))+struct.pack("<IIIIHHHHHH",0,NIL,NIL,meta_tag,20,20,len(attrs),0,0,0)+payload)
+        meta.append(struct.pack("<HHIIIII",0x103,16,24,0,NIL,NIL,meta_tag))
+"""
+    s=s.replace(marker,extra+marker)
+    s=s.replace("out.extend([start,end])","out.extend([start,end]+meta)")
+    s=s.replace("new[:j]+new[j+2:]==orig","new[:j]+new[j+8:]==orig")
+    assert "new[j+8:]" in s
     p.write_text(s)
 else:raise RuntimeError(mode)
