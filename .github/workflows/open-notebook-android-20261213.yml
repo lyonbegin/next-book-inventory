@@ -1,0 +1,128 @@
+name: Open Notebook Android standalone
+on:
+  push:
+    branches: [build/open-notebook-android-20261213]
+    paths: ['.github/workflows/open-notebook-android-20261213.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and sign standalone APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p src/org/openstudy/notebook classes dex out
+          cat > src/org/openstudy/notebook/MainActivity.java <<'ENDJAVA'
+          package org.openstudy.notebook;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.webkit.*;
+          import android.widget.*;
+          
+          public class MainActivity extends Activity {
+            WebView web; LinearLayout root, top; TextView status; String server="";
+            ValueCallback<Uri[]> picker;
+            boolean ready=false;
+            @Override public void onCreate(Bundle state){
+              super.onCreate(state);
+              getWindow().setStatusBarColor(Color.rgb(25,32,40));
+              getWindow().setNavigationBarColor(Color.rgb(25,32,40));
+              root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+              top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setPadding(10,8,10,8);top.setBackgroundColor(Color.rgb(25,32,40));
+              TextView title=new TextView(this);title.setText("Open Notebook");title.setTextColor(Color.WHITE);title.setTextSize(19);top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+              Button refresh=new Button(this);refresh.setText("새로고침");refresh.setOnClickListener(v->{if(ready)web.reload();});top.addView(refresh);
+              Button config=new Button(this);config.setText("서버");config.setOnClickListener(v->configure());top.addView(config);root.addView(top);
+              status=new TextView(this);status.setTextColor(Color.rgb(35,45,55));status.setPadding(18,12,18,12);status.setTextSize(14);root.addView(status);
+              web=new WebView(this);root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
+              WebSettings w=web.getSettings();w.setJavaScriptEnabled(true);w.setDomStorageEnabled(true);w.setAllowFileAccess(false);w.setAllowContentAccess(true);w.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+              web.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return route(r.getUrl());}
+                @Override public void onPageFinished(WebView v,String url){if(ready && status.getVisibility()==View.VISIBLE && status.getText().toString().startsWith("연결 중"))status.setVisibility(View.GONE);}
+                @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError e){if(req.isForMainFrame()){status.setVisibility(View.VISIBLE);status.setText("연결 실패: "+e.getDescription()+"\n서버 주소와 네트워크를 확인해 주세요.");}}
+                @Override public void onReceivedHttpError(WebView v,WebResourceRequest req,WebResourceResponse resp){if(req.isForMainFrame()){status.setVisibility(View.VISIBLE);status.setText("서버 응답 오류: HTTP "+resp.getStatusCode());}}
+              });
+              web.setWebChromeClient(new WebChromeClient(){
+                @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> callback,FileChooserParams params){
+                  if(picker!=null)picker.onReceiveValue(null);picker=callback;
+                  try{startActivityForResult(params.createIntent(),42);return true;}catch(Exception e){picker.onReceiveValue(null);picker=null;return false;}
+                }
+              });
+              web.setDownloadListener((url,ua,cd,mime,len)->external(Uri.parse(url)));
+              server=getPreferences(MODE_PRIVATE).getString("server","");
+              if(server.isEmpty()){welcome();}else{open(server);}
+            }
+            private void welcome(){
+              ready=false; status.setVisibility(View.VISIBLE);
+              status.setText("Open Notebook 서버 연결 앱\n\n아직 서버가 설정되지 않았습니다. 상단의 ‘서버’를 누르고 본인의 Open Notebook 주소를 입력해 주세요.\n예: https://notebook.example.com\n또는 동일 Wi-Fi에서 http://192.168.0.10:8502\n\n자료 분석 및 AI 기능에는 실제 Open Notebook 서버가 필요합니다.");
+              web.setVisibility(View.GONE);
+            }
+            private boolean local(String h){
+              if(h==null)return false;
+              if(h.equals("localhost")||h.equals("127.0.0.1")||h.equals("10.0.2.2"))return true;
+              if(!h.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"))return false;
+              String[] s=h.split("\\.");try{int a=Integer.parseInt(s[0]),b=Integer.parseInt(s[1]);for(String p:s)if(Integer.parseInt(p)>255)return false;return a==10||(a==192&&b==168)||(a==172&&b>=16&&b<=31);}catch(Exception e){return false;}
+            }
+            private boolean valid(String value){
+              try{Uri u=Uri.parse(value);return u.getHost()!=null&&u.getUserInfo()==null&&("https".equals(u.getScheme())||("http".equals(u.getScheme())&&local(u.getHost())));}catch(Exception e){return false;}
+            }
+            private void configure(){
+              EditText box=new EditText(this);box.setSingleLine(true);box.setInputType(17);box.setHint("https://... 또는 http://192.168.x.x:8502");box.setText(server);
+              AlertDialog d=new AlertDialog.Builder(this).setTitle("Open Notebook 서버 주소").setMessage("HTTPS 권장. HTTP는 개인 LAN 주소만 허용하며 암호화되지 않습니다.").setView(box).setNegativeButton("취소",null).setPositiveButton("연결",null).create();
+              d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{String value=box.getText().toString().trim();if(!valid(value)){box.setError("HTTPS 또는 내부 IP의 HTTP 주소를 입력하세요.");return;}d.dismiss();open(value);}));d.show();
+            }
+            private void open(String value){
+              if(!valid(value)){welcome();return;}server=value;getPreferences(MODE_PRIVATE).edit().putString("server",server).apply();ready=true;
+              status.setVisibility(View.VISIBLE);status.setText("연결 중: "+server);web.setVisibility(View.VISIBLE);web.loadUrl(server);
+            }
+            private boolean route(Uri u){
+              Uri base=Uri.parse(server);
+              if(u.getHost()!=null&&u.getHost().equalsIgnoreCase(base.getHost())&&u.getScheme().equals(base.getScheme())&&u.getPort()==base.getPort())return false;
+              external(u);return true;
+            }
+            private void external(Uri u){if("http".equals(u.getScheme())||"https".equals(u.getScheme())){try{startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception e){Toast.makeText(this,"외부 브라우저를 열 수 없습니다.",Toast.LENGTH_SHORT).show();}}}
+            @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==42&&picker!=null){picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));picker=null;}}
+            @Override public void onBackPressed(){if(ready&&web.canGoBack())web.goBack();else super.onBackPressed();}
+            @Override protected void onDestroy(){if(picker!=null)picker.onReceiveValue(null);web.destroy();super.onDestroy();}
+          }
+          
+          ENDJAVA
+          cat > AndroidManifest.xml <<'ENDXML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.openstudy.notebook" android:versionCode="1" android:versionName="1.0">
+          <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
+          <uses-permission android:name="android.permission.INTERNET"/>
+          <application android:label="Open Notebook" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="true" android:allowBackup="false">
+          <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+          </application></manifest>
+          ENDXML
+          SDK="${ANDROID_HOME:?}"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          BT="$SDK/build-tools/35.0.0"
+          JAR="$SDK/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -classpath "$JAR" -d classes src/org/openstudy/notebook/MainActivity.java
+          "$BT/d8" --lib "$JAR" --min-api 23 --output dex $(find classes -name '*.class')
+          "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -o base.apk
+          (cd dex && zip -q ../base.apk classes.dex)
+          "$BT/zipalign" -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore build.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Open Notebook Development,O=OpenStudy,C=KR"
+          "$BT/apksigner" sign --ks build.jks --ks-pass pass:android --key-pass pass:android --out out/OpenNotebook_Android.apk aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs out/OpenNotebook_Android.apk | tee out/signature.txt
+          "$BT/aapt" dump badging out/OpenNotebook_Android.apk | tee out/package.txt
+          "$BT/zipalign" -c 4 out/OpenNotebook_Android.apk
+          sha256sum out/OpenNotebook_Android.apk | tee out/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenNotebook_Android
+          path: out/
+          if-no-files-found: error
