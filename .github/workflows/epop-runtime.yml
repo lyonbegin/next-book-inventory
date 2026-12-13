@@ -1,0 +1,95 @@
+name: Epop exact APK post-download runtime diagnosis
+on:
+  push:
+    branches: [diagnose/epop-post-download-black-20261214]
+    paths: ['.github/workflows/epop-runtime.yml']
+permissions:
+  contents: write
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact APK and verify checksum
+        env:
+          APK_URL: 'https://sdmntprkoreacentral.oaiusercontent.com/files/00000000-4964-8206-967b-83b0e86b120f/raw?se=2026-12-13T17%3A31%3A31Z&sp=r&sv=2026-06-06&sr=b&scid=2bd5af4c-6d6a-4dd5-abcb-4f67644bc400&skoid=1e4bb9ed-6bb5-424a-a3aa-79f21566e722&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-13T05%3A11%3A04Z&ske=2026-12-14T05%3A11%3A04Z&sks=b&skv=2026-06-06&sig=J0kKqYnoFz8yCHWCx5YX9PVQHKMfhWKoaYM9SrUC/E0%3D'
+        run: |
+          mkdir -p evidence
+          curl --fail --location --retry 2 "$APK_URL" -o input.apk
+          echo 'a0d4c7faa3405f072125d3cc85441c0b3956f19d2e34ec4db31d2a7bedf59dee  input.apk' | sha256sum -c -
+          python -m pip install pillow
+          sudo chmod a+rw /dev/kvm
+      - name: Write runtime probe
+        run: |
+          cat > probe.py <<'PY'
+          import subprocess as sp, time, pathlib, json, base64, io, re
+          from PIL import Image, ImageStat
+          root=pathlib.Path('evidence');root.mkdir(exist_ok=True)
+          def adb(*a, timeout=45):
+           p=sp.run(['adb',*a],stdout=sp.PIPE,stderr=sp.STDOUT,timeout=timeout)
+           return p.stdout.decode('utf8','replace')
+          (root/'abi.txt').write_text(adb('shell','getprop','ro.product.cpu.abilist'))
+          print('ABI', (root/'abi.txt').read_text(),flush=True)
+          install=adb('install','-r','-t','input.apk',timeout=180);print(install,flush=True);(root/'install.txt').write_text(install)
+          assert 'Success' in install,install
+          pkg='kr.epopsoft.word'
+          adb('shell','input','keyevent','82')
+          adb('logcat','-c')
+          print(adb('shell','monkey','-p',pkg,'-c','android.intent.category.LAUNCHER','1'),flush=True)
+          samples=[]
+          for i in range(12):
+           time.sleep(15)
+           data=sp.check_output(['adb','exec-out','screencap','-p'])
+           (root/f'screen-{i:02}.png').write_bytes(data)
+           im=Image.open(io.BytesIO(data)).convert('RGB');rgb=ImageStat.Stat(im).mean
+           thumb=im.copy();thumb.thumbnail((280,560));buf=io.BytesIO();thumb.save(buf,format='PNG')
+           (root/f'screen-{i:02}.png.b64').write_text(base64.b64encode(buf.getvalue()).decode())
+           pid=adb('shell','pidof',pkg).strip()
+           samples.append({'seconds':(i+1)*15,'pid':pid,'mean_rgb':rgb})
+           print(json.dumps(samples[-1]),flush=True)
+           if i in [1,5,11]:
+            adb('shell','uiautomator','dump','/sdcard/ui.xml')
+            (root/f'ui-{i:02}.xml').write_text(adb('shell','cat','/sdcard/ui.xml'))
+            (root/f'activities-{i:02}.txt').write_text(adb('shell','dumpsys','activity','activities'))
+          log=adb('logcat','-d','-v','threadtime',timeout=90);(root/'logcat.txt').write_text(log)
+          interesting=[line for line in log.splitlines() if re.search(r'EPOP_RESTART_FIX|ScriptEngine|ReferenceError|TypeError|SyntaxError|FATAL EXCEPTION|Fatal signal|dlopen failed|patch failed|Error loading|JS:|cocos patch hash|restartNeeded|appUpdateNeeded',line)]
+          redacted=[]
+          for line in interesting:
+           if re.search(r'(?i)token|profileId|deviceId|email|password|firebaseId',line):continue
+           redacted.append(line)
+          (root/'errors.txt').write_text('\n'.join(redacted[-350:]))
+          (root/'samples.json').write_text(json.dumps(samples,indent=2))
+          print('\n'.join(redacted[-120:]),flush=True)
+          adb('root');time.sleep(2);adb('wait-for-device')
+          (root/'private-file-list.txt').write_text(adb('shell','find','/data/data/'+pkg,'-maxdepth','4','-type','f'))
+          sp.run(['adb','pull','/data/data/'+pkg+'/files/patch',str(root/'patch')],timeout=60)
+          PY
+      - name: Install and exercise exact APK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          script: python -u probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: epop-exact-runtime-evidence
+          path: evidence
+      - name: Publish compact diagnostic results on this branch
+        if: always()
+        run: |
+          mkdir -p epop-runtime/results/${{ github.run_id }}
+          find evidence -maxdepth 1 -type f \( -name '*.b64' -o -name 'errors.txt' -o -name 'samples.json' -o -name 'install.txt' -o -name 'abi.txt' -o -name 'private-file-list.txt' -o -name 'ui-*.xml' \) -exec cp {} epop-runtime/results/${{ github.run_id }}/ \;
+          git config user.name 'Epop runtime diagnostic'
+          git config user.email 'epop-runtime@users.noreply.github.com'
+          git add epop-runtime/results
+          git diff --cached --quiet || git commit -m 'Record exact Epop APK runtime evidence'
+          git push origin HEAD:diagnose/epop-post-download-black-20261214
