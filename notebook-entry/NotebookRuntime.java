@@ -103,6 +103,19 @@ public final class NotebookRuntime {
             return new ModuleViewContext(base);
         }catch(Exception e){throw new IllegalStateException("Notebook resources",e);}
     }
+    /** Resolve this isolated module's declared SDK configuration, not the host's
+     * package-wide configuration. The SDK still compares the returned value to its
+     * own compiled expectation and performs the remaining device/identity checks. */
+    public static synchronized int readModuleGmsVersion(Bundle installedMetadata, String key) {
+        if (!isNotebook() || archiveInfo == null || !"com.google.android.gms.version".equals(key))
+            throw new IllegalStateException("Invalid module SDK configuration lookup");
+        if (archiveInfo.metaData == null || !(archiveInfo.metaData.get(key) instanceof Integer))
+            throw new IllegalStateException("Module SDK version missing from archive manifest");
+        int declared = archiveInfo.metaData.getInt(key);
+        int host = installedMetadata == null ? 0 : installedMetadata.getInt(key);
+        Log.i(TAG, "MODULE_GMS_MANIFEST host=" + host + " module=" + declared);
+        return declared;
+    }
     static final class ModuleViewContext extends ContextWrapper {
         final Resources.Theme theme;
         LayoutInflater inflater;
