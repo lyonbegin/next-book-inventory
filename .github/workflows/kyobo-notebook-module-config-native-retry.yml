@@ -1,0 +1,108 @@
+name: Isolated Notebook SDK native ARM64 independent retry
+on:
+  push:
+    branches: [fix/kyobo-notebook-module-config-20261213]
+    paths: ['.github/workflows/kyobo-notebook-module-config-native-retry.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - name: Download same verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p output
+          gh api repos/${{ github.repository }}/actions/artifacts/16656840169/zip > output.zip
+          echo 'bf436a7e4968cf3d7902ab38eb30135dfc85a71318fa37cf1df40b4257f11834  output.zip' | sha256sum -c
+          unzip -j output.zip '*.apk' -d output
+      - uses: actions/cache/restore@v4
+        with:
+          path: .runner-cache/redroid-image.tar
+          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
+          fail-on-cache-miss: false
+      - name: Prepare previous native ARM64 runtime
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          sudo modprobe ashmem_linux || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          if test -s .runner-cache/redroid-image.tar; then
+            docker load -i .runner-cache/redroid-image.tar
+          else
+            docker pull --platform linux/arm64 redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9
+            docker tag redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9 redroid/redroid:10.0.0-250907
+          fi
+          docker image inspect redroid/redroid:10.0.0-250907 > evidence/runtime-image.json
+          for attempt in 1 2; do
+            docker rm -f reader-redroid || true
+            adb disconnect 127.0.0.1:5555 || true
+            docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+            for i in $(seq 1 20); do
+              timeout 5s adb connect 127.0.0.1:5555 || true
+              boot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              echo "BOOT_ATTEMPT=$attempt CHECK=$i VALUE=$boot"
+              if [[ "$boot" == 1 ]]; then exit 0; fi
+              sleep 2
+            done
+            docker logs reader-redroid > "evidence/boot-attempt-$attempt.txt" 2>&1 || true
+          done
+          exit 1
+      - name: Actual entry in native ARM64 process
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=127.0.0.1:5555
+          adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+          adb shell getprop ro.build.version.sdk | tee evidence/api.txt
+          timeout 120s adb install --no-incremental output/Kyobo_Modified_Notebook_Entry.apk | tee evidence/install.txt
+          test -z "$(timeout 10s adb shell pm path com.google.android.apps.labs.language.tailwind)"
+          adb logcat -c
+          timeout 30s adb shell am start -W -n com.kyobo.ebook.common.b2c/com.google.android.apps.labs.language.tailwind.MainActivityDev | tee evidence/launch.txt || true
+          for i in $(seq 1 25); do
+            timeout 10s adb logcat -d -v threadtime > evidence/continuous-log.txt || true
+            grep -E 'NOTEBOOK_ENTRY|NOTEBOOK_VISUAL|FATAL EXCEPTION' evidence/continuous-log.txt | tail -12 || true
+            if grep -Eq 'NOTEBOOK_VISUAL: ATTACH_OK|FATAL EXCEPTION|Fatal signal' evidence/continuous-log.txt; then break; fi
+            sleep 2
+          done
+          sleep 60
+          timeout 15s adb logcat -d -v threadtime > evidence/continuous-log.txt || true
+          timeout 15s adb shell dumpsys activity activities > evidence/activity.txt || true
+          timeout 15s adb exec-out screencap -p > evidence/screen.png || true
+          timeout 15s adb logcat -d -b crash > evidence/crash.txt || true
+          grep -q 'MODULE_GMS_MANIFEST host=12451000 module=264910000' evidence/continuous-log.txt
+          grep -q 'NOTEBOOK_VISUAL: ATTACH_OK' evidence/continuous-log.txt
+          grep -Eq 'topResumedActivity=.*MainActivityDev|mResumedActivity=.*MainActivityDev' evidence/activity.txt
+          test ! -s evidence/crash.txt
+          echo NATIVE_ACTUAL_ENTRY_PASS
+      - name: Existing Kyobo entry regression observations
+        if: always()
+        run: |
+          set -u
+          export ANDROID_SERIAL=127.0.0.1:5555
+          test -f evidence/install.txt && grep -q Success evidence/install.txt || exit 0
+          for pair in 'ebook com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity' 'store testmungo.mok.android.ui.activity.intro.IntroActivity'; do
+            read -r label component <<< "$pair"
+            adb shell am force-stop com.kyobo.ebook.common.b2c || true
+            adb logcat -c || true
+            timeout 25s adb shell am start -W -n "com.kyobo.ebook.common.b2c/$component" > "evidence/$label-launch.txt" 2>&1 || true
+            sleep 20
+            timeout 10s adb shell dumpsys activity activities > "evidence/$label-activity.txt" || true
+            timeout 10s adb logcat -d -b crash > "evidence/$label-crash.txt" || true
+            timeout 10s adb logcat -d -v threadtime > "evidence/$label-log.txt" || true
+            timeout 10s adb exec-out screencap -p > "evidence/$label-screen.png" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-notebook-module-config-device-evidence
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
