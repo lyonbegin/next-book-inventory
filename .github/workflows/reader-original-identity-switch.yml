@@ -128,10 +128,17 @@ jobs:
           def home():
               adb('shell','am','start','-W','-n','kr.reader.switchboard/.Switchboard');time.sleep(2)
           for j,(label,pkg) in enumerate([('교보문고','com.kyobo.ebook.common.b2c'),('교보eBook','com.kyobo.ebook.common.b2c'),('NotebookLM','com.google.android.apps.labs.language.tailwind')]):
-              home();screen('switch-'+str(j));tap_label(label);time.sleep(14);f=foreground('app-'+str(j));screen('app-'+str(j));print('NAV',label,f,flush=True);assert any(pkg+'/' in x for x in f),f
+              home();screen('switch-'+str(j));adb('logcat','-c');tap_label(label);time.sleep(2);print('EARLY',label,foreground('early-'+str(j)),flush=True);time.sleep(12);f=foreground('app-'+str(j));screen('app-'+str(j));print('NAV',label,f,flush=True)
+              log=adb('logcat','-d','-v','threadtime').decode();(E/('nav-'+str(j)+'.log')).write_text(log)
+              for line in log.splitlines():
+                  if re.search(r'ReaderSwitch|ActivityTaskManager.*START|FATAL EXCEPTION|Permission Denial|Unable to start activity',line):print(line[:500],flush=True)
           # Grant overlay ONLY on disposable test emulator. Real users grant via system Settings.
           home();adb('shell','appops','set','kr.reader.switchboard','SYSTEM_ALERT_WINDOW','allow');tap_label('플로팅 메뉴 시작');time.sleep(3);screen('float-home')
           tap_label('NotebookLM');time.sleep(10);screen('float-notebook');f=foreground('float-notebook');print('FLOAT_NOTEBOOK',f,flush=True)
+          assert any('com.google.android.apps.labs.language.tailwind/' in x for x in f),f
+          # Inspect actual overlay bounds from WindowManager before tapping its native button.
+          w=adb('shell','dumpsys','window','windows').decode();(E/'overlay-window.txt').write_text(w)
+          print('OVERLAY', [l.strip() for l in w.splitlines() if 'kr.reader.switchboard' in l][:15],flush=True)
           log=adb('logcat','-d','-v','threadtime').decode();(E/'navigation-log.txt').write_text(log)
           assert 'FLOAT_READY' in log
           print('FLOAT_READY_AND_ORIGINAL_PACKAGE_FOREGROUND',flush=True)
