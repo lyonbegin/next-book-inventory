@@ -16,8 +16,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p output
-          gh api repos/${{ github.repository }}/actions/artifacts/16656278017/zip > output.zip
-          echo '94abf5ed0af9ab9b460e034ec09f3c7666a135465b767ffa8c64a94e95fe0437  output.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/16656183816/zip > output.zip
+          echo '21ea21d1c98af2c4390047817492203eaa61b8e63f8d98414f0dfa5b7589d6f9  output.zip' | sha256sum -c
           unzip -j output.zip '*.apk' -d output
       - uses: actions/cache/restore@v4
         with:
