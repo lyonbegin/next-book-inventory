@@ -1,0 +1,208 @@
+name: Notebook-only layout rollback with frozen Kyobo host
+on:
+  push:
+    branches: [fix/kyobo-notebook-only-rollback-20261213]
+    paths: ['.github/workflows/notebook-only-rollback.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download exact previous integration and resource-only Notebook
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work/{host,resource,tools} evidence output
+          gh api repos/${{ github.repository }}/actions/artifacts/16656809708/zip > work/host.zip
+          echo '251f08f12ffa6fafb2bce8ff01bfd0184a88d60d616a03cbef3e9fcfe1eedcce  work/host.zip' | sha256sum -c
+          unzip -j work/host.zip '*.apk' -d work/host
+          gh api repos/${{ github.repository }}/actions/artifacts/16658269373/zip > work/resource.zip
+          echo '6edfad8a27b353b0959484f20060bcfdb3d4ea0c3c8d70f35d3df3618fbcafe7  work/resource.zip' | sha256sum -c
+          unzip -j work/resource.zip '*.apk' -d work/resource
+          unzip -p work/host/Kyobo_Modified_Notebook_Entry.apk assets/modules/notebook/base.apk > work/old-module.apk
+      - name: Restore Notebook original MainActivity and retain only existing integration entry hooks
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o work/tools/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/tools/smali.jar
+          printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  work/tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  work/tools/smali.jar' | sha256sum -c -
+          unzip -p work/resource/base.apk classes2.dex > work/original-c2.dex
+          unzip -p work/old-module.apk classes2.dex > work/current-c2.dex
+          java -Xmx3g -jar work/tools/baksmali.jar disassemble --api 29 -j 4 -o work/original-c2 work/original-c2.dex
+          java -Xmx3g -jar work/tools/baksmali.jar disassemble --api 29 -j 4 -o work/current-c2 work/current-c2.dex
+          python - <<'PY' | tee evidence/notebook-main-diff.txt
+          from pathlib import Path
+          import re
+          rel=Path('com/google/android/apps/labs/language/tailwind/MainActivityDev.smali')
+          orig=(Path('work/original-c2')/rel).read_text()
+          dest=Path('work/current-c2')/rel
+          assert not dest.exists()
+          assert '.super Lomx;' in orig
+          assert all(not re.search(r'^\.method .*'+x+r'\(',orig,re.M) for x in ('attachBaseContext','setTheme','onPostResume'))
+          extra="""
+          .method protected attachBaseContext(Landroid/content/Context;)V
+              .locals 0
+              invoke-static {p1}, Lkr/reader/unified/NotebookRuntime;->wrap(Landroid/content/Context;)Landroid/content/Context;
+              move-result-object p1
+              invoke-super {p0, p1}, Lomx;->attachBaseContext(Landroid/content/Context;)V
+              return-void
+          .end method
+          .method public setTheme(I)V
+              .locals 0
+              invoke-static {p1}, Lkr/reader/unified/NotebookRuntime;->resolveEntryTheme(I)I
+              move-result p1
+              invoke-super {p0, p1}, Lomx;->setTheme(I)V
+              return-void
+          .end method
+          .method public onPostResume()V
+              .locals 0
+              invoke-super {p0}, Lomx;->onPostResume()V
+              invoke-static {p0}, Lkr/reader/unified/NotebookRuntime;->attachFloatingMenu(Landroid/app/Activity;)V
+              return-void
+          .end method
+          """
+          dest.parent.mkdir(parents=True,exist_ok=True)
+          dest.write_text(orig+extra)
+          print('Original MainActivity methods preserved; only existing context/theme/menu hooks appended.')
+          print('No visual shell, no render-mode override, no new authentication changes.')
+          PY
+          java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/recovered-c2.dex work/current-c2
+          python - <<'PY' | tee evidence/frozen-host-delta.txt
+          import zipfile,re,hashlib
+          from pathlib import Path
+          base=Path('work/old-module.apk');new=Path('work/new-module.apk')
+          with zipfile.ZipFile(base) as a,zipfile.ZipFile(new,'w') as b:
+              assert 'classes5.dex' in a.namelist()
+              for i in a.infolist():
+                  if i.filename=='classes5.dex':continue
+                  b.writestr(i,Path('work/recovered-c2.dex').read_bytes() if i.filename=='classes2.dex' else a.read(i))
+          with zipfile.ZipFile(base) as a,zipfile.ZipFile(new) as b:
+              assert set(a.namelist())-set(b.namelist())=={'classes5.dex'}
+              assert [n for n in b.namelist() if a.read(n)!=b.read(n)]==['classes2.dex']
+              print('Notebook-only delta: classes2.dex changed; classes5.dex removed.')
+          old=Path('work/host/Kyobo_Modified_Notebook_Entry.apk')
+          path='assets/modules/notebook/base.apk';inventory='assets/modules/notebook/parts.tsv'
+          def sig(n):return n=='stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
+          with zipfile.ZipFile(old) as a,zipfile.ZipFile('work/unsigned.apk','w') as b:
+              rows=a.read(inventory).decode().splitlines()
+              newrows=''.join(n+'\t'+(hashlib.sha256(new.read_bytes()).hexdigest() if n=='base.apk' else h)+'\n' for n,h in (row.split('\t') for row in rows))
+              for i in a.infolist():
+                  if sig(i.filename):continue
+                  v=new.read_bytes() if i.filename==path else newrows.encode() if i.filename==inventory else a.read(i)
+                  b.writestr(i,v)
+          def compare(first,second):
+              with zipfile.ZipFile(first) as a,zipfile.ZipFile(second) as b:
+                  aa={n for n in a.namelist() if not sig(n)};bb={n for n in b.namelist() if not sig(n)}
+                  assert aa==bb
+                  changed=sorted(n for n in aa if a.read(n)!=b.read(n))
+                  assert changed==sorted([path,inventory]),changed
+                  print('Only module archive/inventory changed; all other entries unchanged:',len(aa)-2)
+          compare(old,'work/unsigned.apk')
+          PY
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || sdkmanager 'build-tools;35.0.0'
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/test.jks -storepass android -keypass android -alias test -dname 'CN=Notebook-only diagnostic' -keyalg RSA -keysize 2048 -validity 3650
+          "$bt/apksigner" sign --ks work/test.jks --ks-pass pass:android --key-pass pass:android --out output/Kyobo_Notebook_Only_Rollback.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose output/*.apk
+          python - <<'PY' | tee evidence/final-host-verify.txt
+          import zipfile,re
+          def sig(n):return n=='stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
+          with zipfile.ZipFile('work/host/Kyobo_Modified_Notebook_Entry.apk') as a,zipfile.ZipFile('output/Kyobo_Notebook_Only_Rollback.apk') as b:
+              aa={n for n in a.namelist() if not sig(n)};bb={n for n in b.namelist() if not sig(n)}
+              assert aa==bb
+              changed=sorted(n for n in aa if a.read(n)!=b.read(n))
+              assert changed==['assets/modules/notebook/base.apk','assets/modules/notebook/parts.tsv'],changed
+              print('HOST_DEX_RESOURCES_MANIFEST_UNCHANGED',len(aa)-2,'only embedded Notebook and inventory changed; test signature differs')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kyobo_Notebook_Only_Rollback
+          path: output/*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-only-build-evidence
+          path: evidence/
+  device:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [a,b]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kyobo_Notebook_Only_Rollback
+          path: output
+      - name: Clean boot of exact previously successful ARM64 image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
+          done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
+          exit 1
+      - name: Check Notebook entry and the unmodified three-module menu flow
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=127.0.0.1:5555
+          adb install --no-incremental output/*.apk | tee evidence/install.txt
+          adb logcat -c
+          adb shell am start -W -n com.kyobo.ebook.common.b2c/com.google.android.apps.labs.language.tailwind.MainActivityDev | tee evidence/launch.txt
+          sleep 20
+          adb exec-out screencap -p > evidence/screen.png
+          adb shell dumpsys activity activities > evidence/activity.txt
+          adb logcat -d -v threadtime > evidence/continuous-log.txt
+          adb logcat -d -b crash > evidence/crash.txt
+          grep -Eq '(mResumedActivity|topResumedActivity)[:=].*MainActivityDev' evidence/activity.txt
+          test ! -s evidence/crash.txt
+          python3 notebook-entry/test_floating.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-only-device-${{ matrix.runner }}
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
