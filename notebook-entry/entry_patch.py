@@ -46,7 +46,9 @@ elif mode=="gms-module-config":
     assert "GooglePlayServicesMissingManifestValueException;" in body
     call="invoke-virtual {v2, v3}, Landroid/os/Bundle;->getInt(Ljava/lang/String;)I"
     assert body.count(call)==1
-    assert re.search(r'const-string v3, "com\.google\.android\.gms\.version"\s+(?:\.line \d+\s+)?'+re.escape(call),body)
+    instructions=[l.strip() for l in body.splitlines() if l.strip() and l.strip()[0] not in ".:#"]
+    callindex=instructions.index(call)
+    assert instructions[callindex-1]=='const-string v3, "com.google.android.gms.version"',instructions[callindex-4:callindex+2]
     replacement="invoke-static {v2, v3}, Lkr/reader/unified/NotebookRuntime;->readModuleGmsVersion(Landroid/os/Bundle;Ljava/lang/String;)I"
     newbody=body.replace(call,replacement)
     assert newbody.replace(replacement,call)==body
