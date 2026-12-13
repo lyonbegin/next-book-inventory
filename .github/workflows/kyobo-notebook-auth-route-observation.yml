@@ -1,0 +1,107 @@
+name: Existing integrated Notebook authentication route observation
+on:
+  push:
+    branches: [fix/kyobo-notebook-module-config-20261213]
+    paths: ['.github/workflows/kyobo-notebook-auth-route-observation.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [a,b]
+    steps:
+      - name: Download unchanged integrated APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence output
+          gh api repos/${{ github.repository }}/actions/artifacts/16656809708/zip > output.zip
+          echo '251f08f12ffa6fafb2bce8ff01bfd0184a88d60d616a03cbef3e9fcfe1eedcce  output.zip' | sha256sum -c
+          unzip -j output.zip '*.apk' -d output
+      - name: Clean boot of exact previously successful ARM64 image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
+          done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
+          exit 1
+      - name: Observe real Sign In tap without entering credentials
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=127.0.0.1:5555
+          adb shell pm list packages | grep -E 'com.google.android.gms|com.android.vending' > evidence/google-services.txt || true
+          adb install --no-incremental output/Kyobo_Modified_Notebook_Entry.apk | tee evidence/install.txt
+          adb shell am start -W -n com.kyobo.ebook.common.b2c/com.google.android.apps.labs.language.tailwind.MainActivityDev | tee evidence/launch.txt
+          sleep 20
+          adb shell dumpsys package com.kyobo.ebook.common.b2c > evidence/installed-package.txt
+          adb shell ps -A | grep -E 'kyobo|tailwind' | tee evidence/process-before.txt
+          adb exec-out screencap -p > evidence/before.png
+          adb shell uiautomator dump /sdcard/window.xml
+          adb shell cat /sdcard/window.xml > evidence/before.xml
+          python -u - <<'PY'
+          import xml.etree.ElementTree as ET,subprocess,re,time,pathlib
+          E=pathlib.Path('evidence')
+          def adb(*a):return subprocess.run(['adb',*map(str,a)],capture_output=True,timeout=40).stdout
+          ns=[n for n in ET.parse(E/'before.xml').iter('node') if n.get('content-desc','').strip().lower()=='sign in' or n.get('text','').strip().lower()=='sign in']
+          assert ns, 'Sign In not found in real UI'
+          x1,y1,x2,y2=map(int,re.findall(r'\d+',ns[0].get('bounds')))
+          point=((x1+x2)//2,(y1+y2)//2)
+          print('TAP',point,flush=True)
+          adb('logcat','-c')
+          adb('shell','input','tap',*point)
+          for wait in (1,2,3,4):
+              time.sleep(wait)
+              t={1:1,2:3,3:6,4:10}[wait]
+              act=adb('shell','dumpsys','activity','activities').decode(errors='replace')
+              (E/f'activity-{t}.txt').write_text(act)
+              print('FOREGROUND',t,[x.strip() for x in act.splitlines() if 'mResumedActivity' in x or 'topResumedActivity' in x],flush=True)
+              (E/f'after-{t}.png').write_bytes(adb('exec-out','screencap','-p'))
+          log=adb('logcat','-d','-v','threadtime','-b','main','-b','system','-b','crash').decode(errors='replace')
+          (E/'tap-log.txt').write_text(log)
+          for l in log.splitlines():
+              if re.search(r'addAccount|AccountManagerService|ActivityTaskManager.*START|SignInHubActivity|GoogleApiActivity|LoginActivity|FATAL EXCEPTION|GooglePlayServices',l,re.I):print(l[:650],flush=True)
+          PY
+          adb shell ps -A | grep -E 'kyobo|tailwind' > evidence/process-after.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-notebook-auth-route-${{ matrix.runner }}
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
