@@ -2,7 +2,7 @@ name: Isolated Notebook SDK manifest configuration
 on:
   push:
     branches: [fix/kyobo-notebook-module-config-20261213]
-    paths: ['.github/workflows/kyobo-notebook-module-config.yml']
+    paths: ['.github/workflows/kyobo-notebook-module-config.yml', 'notebook-entry/entry_patch.py', 'notebook-entry/NotebookRuntime.java']
 permissions:
   contents: read
   actions: read
