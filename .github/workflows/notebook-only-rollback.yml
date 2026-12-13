@@ -36,15 +36,13 @@ jobs:
           curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/tools/smali.jar
           printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  work/tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  work/tools/smali.jar' | sha256sum -c -
           unzip -p work/resource/base.apk classes2.dex > work/original-c2.dex
-          unzip -p work/old-module.apk classes2.dex > work/current-c2.dex
           java -Xmx3g -jar work/tools/baksmali.jar disassemble --api 29 -j 4 -o work/original-c2 work/original-c2.dex
-          java -Xmx3g -jar work/tools/baksmali.jar disassemble --api 29 -j 4 -o work/current-c2 work/current-c2.dex
           python - <<'PY' | tee evidence/notebook-main-diff.txt
           from pathlib import Path
           import re
           rel=Path('com/google/android/apps/labs/language/tailwind/MainActivityDev.smali')
           orig=(Path('work/original-c2')/rel).read_text()
-          dest=Path('work/current-c2')/rel
+          dest=Path('work/recovered-main')/rel
           assert not dest.exists()
           assert '.super Lomx;' in orig
           assert all(not re.search(r'^\.method .*'+x+r'\(',orig,re.M) for x in ('attachBaseContext','setTheme','onPostResume'))
@@ -75,7 +73,7 @@ jobs:
           print('Original MainActivity methods preserved; only existing context/theme/menu hooks appended.')
           print('No visual shell, no render-mode override, no new authentication changes.')
           PY
-          java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/recovered-c2.dex work/current-c2
+          java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/recovered-main.dex work/recovered-main
           python - <<'PY' | tee evidence/frozen-host-delta.txt
           import zipfile,re,hashlib
           from pathlib import Path
@@ -83,12 +81,11 @@ jobs:
           with zipfile.ZipFile(base) as a,zipfile.ZipFile(new,'w') as b:
               assert 'classes5.dex' in a.namelist()
               for i in a.infolist():
-                  if i.filename=='classes5.dex':continue
-                  b.writestr(i,Path('work/recovered-c2.dex').read_bytes() if i.filename=='classes2.dex' else a.read(i))
+                  b.writestr(i,Path('work/recovered-main.dex').read_bytes() if i.filename=='classes5.dex' else a.read(i))
           with zipfile.ZipFile(base) as a,zipfile.ZipFile(new) as b:
-              assert set(a.namelist())-set(b.namelist())=={'classes5.dex'}
-              assert [n for n in b.namelist() if a.read(n)!=b.read(n)]==['classes2.dex']
-              print('Notebook-only delta: classes2.dex changed; classes5.dex removed.')
+              assert set(a.namelist())==set(b.namelist())
+              assert [n for n in b.namelist() if a.read(n)!=b.read(n)]==['classes5.dex']
+              print('Notebook-only delta: classes5.dex replaced by original MainActivity plus existing hooks; classes2.dex unchanged.')
           old=Path('work/host/Kyobo_Modified_Notebook_Entry.apk')
           path='assets/modules/notebook/base.apk';inventory='assets/modules/notebook/parts.tsv'
           def sig(n):return n=='stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
