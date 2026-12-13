@@ -43,6 +43,7 @@ jobs:
           python3 notebook-entry/entry_patch.py smali work/smali5/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali Lomx
           python3 notebook-entry/entry_patch.py flutter work/smali3/io/flutter/embedding/engine/loader/ApplicationInfoLoader.smali
           python3 notebook-entry/entry_patch.py gms-module-config work/smali2/hnb.smali | tee evidence/gms-module-patch.txt
+          python3 notebook-entry/theme_patch.py activity work/smali5/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali | tee evidence/theme-activity-patch.txt
           for n in 2 3 5; do java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/out$n.dex work/smali$n; done
           python3 notebook-entry/entry_patch.py base input/notebook/base.apk work/module-base.apk work/out2.dex work/out5.dex work/out3.dex | tee evidence/module-diff.txt
           mv work/module-base.apk input/notebook/base.apk
@@ -59,6 +60,7 @@ jobs:
           cp unified-resource-trial/src/ModuleResources.java work/src/
           cp unified-resource-trial/floating/{StartupTrialBridge.java,FloatingSwitchMenu.java} work/src/
           cp notebook-entry/NotebookRuntime.java work/src/
+          python3 notebook-entry/theme_patch.py runtime work/src/NotebookRuntime.java | tee evidence/theme-runtime-patch.txt
           python3 notebook-entry/entry_patch.py host work/src/ModuleActivityFactory.java work/src/FloatingSwitchMenu.java
           python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
           python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
@@ -158,6 +160,7 @@ jobs:
           timeout 15s adb exec-out screencap -p > evidence/screen.png || true
           timeout 15s adb logcat -d -b crash > evidence/crash.txt || true
           grep -q 'MODULE_GMS_MANIFEST host=12451000 module=264910000' evidence/continuous-log.txt
+          grep -q 'MODULE_ENTRY_THEME host=' evidence/continuous-log.txt
           grep -q 'NOTEBOOK_VISUAL: ATTACH_OK' evidence/continuous-log.txt
           grep -Eq 'topResumedActivity=.*MainActivityDev|mResumedActivity=.*MainActivityDev' evidence/activity.txt
           test ! -s evidence/crash.txt
@@ -168,7 +171,7 @@ jobs:
           set -u
           export ANDROID_SERIAL=127.0.0.1:5555
           test -f evidence/install.txt && grep -q Success evidence/install.txt || exit 0
-          for pair in 'ebook com.kyobo.ebook.common.b2c.ui.mainV3.activity.MainV3Activity' 'store testmungo.mok.android.ui.activity.intro.IntroActivity'; do
+          for pair in 'ebook com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity' 'store testmungo.mok.android.ui.activity.intro.IntroActivity'; do
             read -r label component <<< "$pair"
             adb shell am force-stop com.kyobo.ebook.common.b2c || true
             adb logcat -c || true
