@@ -1,0 +1,129 @@
+name: Notebook native ARM64 Android 10 and 11 original versus integrated
+on:
+  push:
+    branches: [fix/kyobo-notebook-only-rollback-20261213]
+    paths: ['.github/workflows/notebook-native-android10-11.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        android: [10, 11]
+        repeat: [a, b]
+    steps:
+      - name: Download exact Note9 original, resource-only and existing integration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work/original work/resource work/integrated evidence
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o work/original.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  work/original.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/16658269373/zip > work/resource.zip
+          echo '6edfad8a27b353b0959484f20060bcfdb3d4ea0c3c8d70f35d3df3618fbcafe7  work/resource.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/16659882502/zip > work/integrated.zip
+          echo '13603ebb48f5954f45cc071fd03b2006340b8f2cac2ab5940ded39b9928d3bbe  work/integrated.zip' | sha256sum -c
+          for v in original resource integrated; do unzip -j "work/$v.zip" '*.apk' -d "work/$v"; sha256sum work/$v/*.apk; done
+          cat > work/compare.py <<'PY'
+          import subprocess,time,pathlib,re,xml.etree.ElementTree as ET
+          E=pathlib.Path('evidence')
+          def adb(*a,t=60):return subprocess.run(['adb',*map(str,a)],capture_output=True,timeout=t)
+          def out(*a,t=60):return adb(*a,t=t).stdout.decode(errors='replace')
+          for label,pkg,cls in [('original','com.google.android.apps.labs.language.tailwind','.MainActivityDev'),('resource','com.google.android.apps.labs.language.tailwind','.MainActivityDev'),('integrated','com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
+              files=sorted(pathlib.Path('work/'+label).glob('*.apk'))
+              assert files
+              res=adb('install-multiple' if len(files)>1 else 'install','--no-incremental',*files,t=180)
+              print('INSTALL',label,res.returncode,res.stdout.decode(),res.stderr.decode(),flush=True)
+              (E/(label+'-install.txt')).write_bytes(res.stdout+res.stderr)
+              if res.returncode:continue
+              try:
+                  d=out('shell','dumpsys','package',pkg)
+                  (E/(label+'-package.txt')).write_text(d)
+                  print('PACKAGE_ABI',label,[x.strip() for x in d.splitlines() if 'primaryCpuAbi=' in x or 'minSdk=' in x],flush=True)
+                  adb('logcat','-c')
+                  launch=adb('shell','am','start','-W','-n',pkg+'/'+cls)
+                  (E/(label+'-launch.txt')).write_bytes(launch.stdout+launch.stderr)
+                  print('LAUNCH',label,launch.stdout.decode(errors='replace'),launch.stderr.decode(errors='replace'),flush=True)
+                  time.sleep(15)
+                  activity=out('shell','dumpsys','activity','activities')
+                  (E/(label+'-activity.txt')).write_text(activity)
+                  print('FOREGROUND',label,[l.strip() for l in activity.splitlines() if 'mResumedActivity' in l or 'topResumedActivity' in l],flush=True)
+                  (E/(label+'-screen.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
+                  (E/(label+'-startup-log.txt')).write_text(out('logcat','-d','-v','threadtime'))
+                  crash=out('logcat','-d','-b','crash')
+                  (E/(label+'-crash.txt')).write_text(crash)
+                  print('CRASH',label,crash[:1800],flush=True)
+                  adb('shell','uiautomator','dump','/sdcard/notebook.xml')
+                  xml=out('shell','cat','/sdcard/notebook.xml')
+                  (E/(label+'-screen.xml')).write_text(xml)
+                  try: ns=[n for n in ET.fromstring(xml).iter('node') if any(n.get(k,'').strip().lower()=='sign in' for k in ('content-desc','text'))]
+                  except ET.ParseError:ns=[]
+                  if not ns:print('SIGN_IN_NOT_FOUND',label,flush=True);continue
+                  print('SIGN_IN_VISIBLE',label,flush=True)
+                  x1,y1,x2,y2=map(int,re.findall(r'\d+',ns[0].get('bounds')))
+                  adb('logcat','-c');adb('shell','input','tap',(x1+x2)//2,(y1+y2)//2)
+                  time.sleep(8)
+                  (E/(label+'-after.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
+                  (E/(label+'-tap-log.txt')).write_text(out('logcat','-d','-v','threadtime'))
+              finally:adb('uninstall',pkg)
+          PY
+      - name: Boot native ARM64 Android version without x86 translation
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid:${{ matrix.android }}.0.0-latest'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then adb -s 127.0.0.1:5555 shell getprop > evidence/device-properties.txt; grep -E 'ro.build.version.(release|sdk)|ro.product.cpu.abilist|ro.dalvik.vm.native.bridge' evidence/device-properties.txt; exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
+          done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
+          exit 1
+      - name: Verify real native ARM64 and compare original against unchanged integration
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=127.0.0.1:5555
+          adb shell getprop ro.build.version.release | tee evidence/release.txt
+          adb shell getprop ro.build.version.sdk | tee evidence/sdk.txt
+          adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge | tee evidence/bridge.txt
+          adb shell pm path com.google.android.gms | tee evidence/gms.txt || true
+          adb shell getprop ro.build.version.release | tr -d '\r' | grep -x '${{ matrix.android }}'
+          python3 -u work/compare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-native-api${{ matrix.android }}-${{ matrix.repeat }}
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
