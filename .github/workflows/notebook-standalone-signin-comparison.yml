@@ -35,7 +35,7 @@ jobs:
                   bb={x:hashlib.sha256(b.read(x)).hexdigest() for x in b.namelist() if not x.endswith('/')}
                   print(p.name,'removed',sorted(aa.keys()-bb.keys()),'added',sorted(bb.keys()-aa.keys()),'changed',sorted(x for x in aa.keys()&bb.keys() if aa[x]!=bb[x]))
           PY
-          bt="$ANDROID_HOME/build-tools/35.0.0"
+          bt="${ANDROID_HOME:-/nonexistent}/build-tools/35.0.0"
           if test -x "$bt/apksigner"; then
             for v in original modified; do
               "$bt/apksigner" verify --print-certs "work/$v/base.apk" > "evidence/$v-cert.txt"
