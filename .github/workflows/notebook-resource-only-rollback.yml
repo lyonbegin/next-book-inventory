@@ -1,0 +1,184 @@
+name: Notebook asset-only rollback verification
+on:
+  push:
+    branches: [test/notebook-library-originals-20261213]
+    paths: ['.github/workflows/notebook-resource-only-rollback.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Restore original executable payload and change assets only
+        run: |
+          set -euo pipefail
+          mkdir -p input evidence work/aligned work/signed
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o input/notebook.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  input/notebook.zip' | sha256sum -c
+          command -v magick || command -v convert || (sudo apt-get update -qq && sudo apt-get install -y imagemagick)
+          python -u notebook-resource-probe/patch_resources.py
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || sdkmanager 'build-tools;35.0.0'
+          keytool -genkeypair -keystore work/test.jks -storepass android -keypass android -alias test -dname 'CN=Notebook asset-only diagnostic' -keyalg RSA -keysize 2048 -validity 3650
+          for p in work/unsigned/*.apk; do
+            n="$(basename "$p")"
+            "$bt/zipalign" -P 16 -f 4 "$p" "work/aligned/$n"
+            "$bt/apksigner" sign --ks work/test.jks --ks-pass pass:android --key-pass pass:android --out "work/signed/$n" "work/aligned/$n"
+            "$bt/apksigner" verify --verbose --print-certs "work/signed/$n" > "evidence/$n.signature.txt"
+          done
+          python - <<'PY' | tee evidence/final-payload-comparison.txt
+          import zipfile,re
+          from pathlib import Path
+          def sig(n):return n=='stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
+          total=0
+          for p in Path('work/signed').glob('*.apk'):
+              with zipfile.ZipFile(p) as a,zipfile.ZipFile(Path('work/original')/p.name) as b:
+                  aa={n for n in a.namelist() if not sig(n)}
+                  bb={n for n in b.namelist() if not sig(n)}
+                  assert aa==bb,(p.name,aa-bb,bb-aa)
+                  changed=[n for n in sorted(aa) if a.read(n)!=b.read(n)]
+                  assert all(n.startswith('assets/NotebookLM_prod.assets/') for n in changed),changed
+                  assert not any(n.endswith(('.dex','.so')) or n in ('AndroidManifest.xml','resources.arsc') for n in changed)
+                  total+=len(changed)
+                  print(p.name,'asset changes',len(changed),'executable and manifest identical')
+                  for n in changed:print('ASSET',n)
+          assert total==44,total
+          print('PASS: exactly 44 asset changes; no added DEX, no layout/routing code changes')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Notebook_Asset_Only_ARM64_Splits
+          path: work/signed/*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-resource-only-build-evidence
+          path: evidence/
+  device:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [a, b]
+    steps:
+      - name: Download original
+        run: |
+          mkdir -p evidence work/original work/modified
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o work/original.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  work/original.zip' | sha256sum -c
+          unzip -j work/original.zip '*.apk' -d work/original
+      - uses: actions/download-artifact@v4
+        with:
+          name: Notebook_Asset_Only_ARM64_Splits
+          path: work/modified
+      - name: Clean boot of exact previously successful ARM64 image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
+          done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
+          exit 1
+      - name: Compare actual Sign In taps without credentials
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=127.0.0.1:5555
+          adb shell wm size | tee evidence/wm-size.txt
+          adb shell pm list packages | grep -E 'com.google.android.gms|com.android.vending' | tee evidence/google-services.txt || true
+          python -u - <<'PY'
+          import subprocess,time,pathlib,xml.etree.ElementTree as ET,re,json
+          E=pathlib.Path('evidence')
+          P='com.google.android.apps.labs.language.tailwind'
+          def adb(*args,timeout=40):
+              return subprocess.run(['adb',*map(str,args)],capture_output=True,timeout=timeout)
+          def out(*a,timeout=40):
+              return adb(*a,timeout=timeout).stdout.decode(errors='replace')
+          def screenshot(name):
+              b=adb('exec-out','screencap','-p').stdout
+              if b.startswith(b'\x89PNG'): (E/(name+'.png')).write_bytes(b)
+          def foreground():
+              return [x.strip() for x in out('shell','dumpsys','activity','activities').splitlines() if 'mResumedActivity' in x or 'topResumedActivity' in x]
+          for v in ('original','modified'):
+              adb('uninstall',P)
+              a=adb('install-multiple','--no-incremental',*sorted(pathlib.Path('work',v).glob('*.apk')),timeout=180)
+              print('INSTALL',v,a.returncode,a.stdout.decode(),a.stderr.decode(),flush=True)
+              if a.returncode: continue
+              try:
+                  adb('shell','am','start','-W','-n',P+'/.MainActivityDev')
+                  time.sleep(15)
+                  screenshot(v+'-before')
+                  print('BEFORE',v,foreground(),flush=True)
+                  adb('shell','uiautomator','dump','/sdcard/window.xml')
+                  xml=out('shell','cat','/sdcard/window.xml')
+                  (E/(v+'-before.xml')).write_text(xml)
+                  point=None
+                  try:
+                      for n in ET.fromstring(xml).iter('node'):
+                          if any(re.fullmatch(r'sign\s*in',n.get(k,'').strip(),re.I) for k in ('text','content-desc')):
+                              x1,y1,x2,y2=map(int,re.findall(r'\d+',n.get('bounds','')))
+                              point=((x1+x2)//2,(y1+y2)//2);break
+                  except Exception as err: print('UI_PARSE',str(err))
+                  if point is None:
+                      size=out('shell','wm','size')
+                      if '720x1280' not in size: print('NO_VERIFIED_TAP',v,size);continue
+                      point=(360,1100)
+                  print('TAP',v,point,flush=True)
+                  adb('logcat','-c')
+                  adb('shell','input','tap',*point)
+                  for t in (1,3,6,10):
+                      time.sleep(t-(0 if t==1 else {3:1,6:3,10:6}[t]))
+                      print('AFTER',v,t,foreground(),flush=True)
+                      screenshot(v+'-after-'+str(t))
+                  log=out('logcat','-d','-v','threadtime','-b','main','-b','system','-b','crash')
+                  (E/(v+'-tap-log.txt')).write_text(log)
+                  for l in log.splitlines():
+                      if re.search(r'ActivityTaskManager.*START|SignInHubActivity|GoogleApiActivity|GooglePlayServices|GoogleApiManager|DEVELOPER_ERROR|FATAL EXCEPTION|AccountPicker|AccountLinking|NOTEBOOK_VISUAL',l,re.I):
+                          print(v,l[:600],flush=True)
+              finally:
+                  adb('uninstall',P)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notebook-resource-only-device-${{ matrix.runner }}
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
