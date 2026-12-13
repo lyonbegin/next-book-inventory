@@ -119,7 +119,14 @@ public final class NotebookRuntime {
             a.sourceDir=a.publicSourceDir=archiveInfo.sourceDir;
             a.splitSourceDirs=archiveInfo.splitSourceDirs; a.splitPublicSourceDirs=archiveInfo.splitPublicSourceDirs;
             a.nativeLibraryDir=nativeDir.getAbsolutePath();
-            a.metaData=archiveInfo.metaData==null?new Bundle():new Bundle(archiveInfo.metaData);
+            a.metaData=a.metaData==null?new Bundle():new Bundle(a.metaData);
+            if(archiveInfo.metaData!=null){
+                for(String k:archiveInfo.metaData.keySet())if(k.startsWith("io.flutter.")){
+                    Object v=archiveInfo.metaData.get(k);
+                    if(v instanceof String)a.metaData.putString(k,(String)v);
+                    else if(v instanceof Boolean)a.metaData.putBoolean(k,(Boolean)v);
+                }
+            }
             return a;
         }
         @Override public Object getSystemService(String name){
