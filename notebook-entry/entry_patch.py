@@ -35,6 +35,24 @@ elif mode=="flutter":
     s=s[:m.start()]+replacement+s[m.end():]
     path.write_text(s)
     print("FLUTTER_CONFIG_GETTER_ROUTED")
+elif mode=="gms-module-config":
+    path=Path(sys.argv[2]);s=path.read_text()
+    pattern=r"(?ms)^(\.method [^\n]*\bc\(Landroid/content/Context;I\)I\n)(.*?)^\.end method"
+    matches=list(re.finditer(pattern,s))
+    assert len(matches)==1
+    m=matches[0];body=m.group(2)
+    assert 'const-string v3, "com.google.android.gms.version"' in body
+    assert "GooglePlayServicesIncorrectManifestValueException;" in body
+    assert "GooglePlayServicesMissingManifestValueException;" in body
+    call="invoke-virtual {v2, v3}, Landroid/os/Bundle;->getInt(Ljava/lang/String;)I"
+    assert body.count(call)==1
+    assert re.search(r'const-string v3, "com\.google\.android\.gms\.version"\s+(?:\.line \d+\s+)?'+re.escape(call),body)
+    replacement="invoke-static {v2, v3}, Lkr/reader/unified/NotebookRuntime;->readModuleGmsVersion(Landroid/os/Bundle;Ljava/lang/String;)I"
+    newbody=body.replace(call,replacement)
+    assert newbody.replace(replacement,call)==body
+    s=s[:m.start(2)]+newbody+s[m.end(2):]
+    path.write_text(s)
+    print("GMS_MODULE_MANIFEST_LOOKUP_ROUTED; validation and all other calls preserved")
 elif mode=="base":
     src,out,c2,c5,c3=map(Path,sys.argv[2:])
     with zipfile.ZipFile(src) as a,zipfile.ZipFile(out,"w") as b:
