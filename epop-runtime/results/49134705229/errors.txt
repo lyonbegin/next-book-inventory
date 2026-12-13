@@ -1,0 +1,33 @@
+12-13 16:34:51.173  2938  3216 D jswrapper: JS: Enable batch GL commands optimization!
+12-13 16:34:51.488  2938  3216 D jswrapper: JS: [EPOP_RESTART_FIX] bootstrap build=353 loaded=
+12-13 16:34:52.849  2938  3216 D jswrapper: JS: Read json failed: path: /data/user/0/kr.epopsoft.word/files/gamecaches/cacheList.json message: Unexpected end of JSON input
+12-13 16:34:54.207  2003  2117 D nativeloader: Load libgeller_jni_lib_split.so using class loader ns product-clns-10 (caller=/product/priv-app/Velvet/Velvet.apk!classes3.dex): dlopen failed: library "libgeller_jni_lib_split.so" not found
+12-13 16:34:54.227  2938  3216 D jswrapper: JS: ## Circular Reference Defender
+12-13 16:34:54.585   539   539 W WVCdm   : [oemcrypto_adapter_dynamic.cpp(864):Initialize] Could not load oemcrypto from path liboemcrypto.so.  dlopen failed: library "liboemcrypto.so" not found
+12-13 16:34:54.594   539   539 W WVCdm   : [oemcrypto_adapter_dynamic.cpp(864):Initialize] Could not load oemcrypto from path liboemcrypto.so.  dlopen failed: library "liboemcrypto.so" not found
+12-13 16:34:55.471  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Initialize Container.
+12-13 16:34:57.403  2938  3216 D jswrapper: JS: Cocos Creator v2.0.0 alpha
+12-13 16:35:00.452  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Provide "dev.e"
+12-13 16:35:00.453  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Provide "dev.e"
+12-13 16:35:00.453  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Provide "dev.e"
+12-13 16:35:00.453  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Provide "dev.e"
+12-13 16:35:00.453  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Provide "dev.e"
+12-13 16:35:00.453  2938  3216 D jswrapper: JS: [INFO]: [Container] [dev         ] Provide "dev.e"
+12-13 16:35:02.750  2938  3216 D jswrapper: JS: frameSize : {"width":1080,"height":2400}
+12-13 16:35:02.755  2938  3216 D jswrapper: JS: screenSize : 1080, 2400
+12-13 16:35:02.755  2938  3216 D jswrapper: JS: safeAreaRect : {"x":0,"y":0,"width":1080,"height":2272}
+12-13 16:35:02.755  2938  3216 D jswrapper: JS: screenSize-adjusted : 1080, 2272
+12-13 16:35:02.756  2938  3216 D jswrapper: JS: statusBarBgHeight 128
+12-13 16:35:02.761  2938  3216 D jswrapper: JS: [DEBUG]: CC_PREVIEW: disabled
+12-13 16:35:02.762  2938  3216 D jswrapper: JS: [DEBUG]: CC_EDITOR: disabled
+12-13 16:35:02.762  2938  3216 D jswrapper: JS: [DEBUG]: CC_DEBUG: disabled
+12-13 16:35:02.762  2938  3216 D jswrapper: JS: [DEBUG]: CC_BUILD: enabled
+12-13 16:35:02.792  2938  3216 D jswrapper: JS: getAppLocalizationAsLangCode 
+12-13 16:35:02.804  2938  3216 D jswrapper: JS: getDeviceLocalizationAsLangCode en-US
+12-13 16:35:02.807  2938  3216 D jswrapper: JS: getDeviceLocalizationAsLangCode Etc/UTC
+12-13 16:35:02.822  2938  3216 D jswrapper: JS: load bundle local Settings
+12-13 16:35:06.229  2938  3216 D jswrapper: JS: [1;33m @@@@ Panel(AskLanguagePanel) appeared
+12-13 16:35:06.230  2938  3216 D jswrapper: JS: Analytics : setCurrentScreen :  AskLanguage
+12-13 16:35:14.979  3836  3989 D nativeloader: Load libcurve25519.so using class loader ns product-clns-10 (caller=/product/priv-app/PrebuiltBugle/PrebuiltBugle.apk!classes6.dex): dlopen failed: library "libcurve25519.so" not found
+12-13 16:36:02.750  1593  4678 W Vision  : Error loading optional module com.google.android.gms.vision.ocr: bhhk: No acceptable module com.google.android.gms.vision.ocr found. Local version is 0 and remote version is 0.
+12-13 16:36:02.761  1593  4678 W Vision  : Error loading optional module com.google.android.gms.vision.ocr: bhhk: No acceptable module com.google.android.gms.vision.ocr found. Local version is 0 and remote version is 0.
