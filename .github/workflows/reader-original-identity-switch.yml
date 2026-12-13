@@ -1,0 +1,145 @@
+name: Original identity reader switchboard build and device validation
+on:
+  push:
+    branches: [fix/reader-original-identity-switch-20261213]
+    paths: ['.github/workflows/reader-original-identity-switch.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build only independent switchboard
+        run: |
+          set -euo pipefail
+          mkdir -p work/classes work/dex output
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          javac --release 8 -cp "$sdk" -d work/classes reader-switchboard/src/Switchboard.java
+          jar cf work/switch.jar -C work/classes .
+          "$bt/d8" --lib "$sdk" --min-api 24 --output work/dex work/switch.jar
+          "$bt/aapt2" link -I "$sdk" --manifest reader-switchboard/AndroidManifest.xml -o work/unsigned.apk
+          zip -j work/unsigned.apk work/dex/classes.dex
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/test.jks -storepass android -keypass android -alias test -dname 'CN=Reader Switchboard' -keyalg RSA -keysize 2048 -validity 3650
+          "$bt/apksigner" sign --ks work/test.jks --ks-pass pass:android --key-pass pass:android --out output/Reader_Original_Identity_Switchboard.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose --print-certs output/*.apk
+          sha256sum output/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reader_Original_Identity_Switchboard
+          path: output/*.apk
+  device:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [a,b]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Reader_Original_Identity_Switchboard
+          path: output
+      - name: Download unchanged existing Kyobo and genuine original Notebook
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence work/kyobo work/notebook
+          gh api repos/${{ github.repository }}/actions/artifacts/16498056736/zip > work/kyobo.zip
+          echo '22272b4551c21aaa910b2122fccab4ef250a331370058089bbd4f0ab102838b0  work/kyobo.zip' | sha256sum -c
+          unzip -j work/kyobo.zip '*.apk' -d work/kyobo
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o work/original.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  work/original.zip' | sha256sum -c
+          unzip -j work/original.zip '*.apk' -d work/notebook
+      - name: Clean boot of exact previously successful ARM64 image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
+            sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
+          fi
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
+          done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
+          exit 1
+      - name: Verify distinct installed identities and actual navigation
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=127.0.0.1:5555
+          adb install --no-incremental work/kyobo/*.apk | tee evidence/kyobo-install.txt
+          adb install-multiple --no-incremental work/notebook/*.apk | tee evidence/notebook-install.txt
+          adb install --no-incremental output/*.apk | tee evidence/switch-install.txt
+          for p in kr.reader.switchboard com.kyobo.ebook.common.b2c com.google.android.apps.labs.language.tailwind; do adb shell pm path "$p"; done | tee evidence/installed-paths.txt
+          adb shell pm list packages -U | grep -E 'kr.reader.switchboard|com.kyobo.ebook.common.b2c|com.google.android.apps.labs.language.tailwind' | tee evidence/identities.txt
+          adb shell pm list packages | grep -E 'com.google.android.gms|com.android.vending' > evidence/google-services.txt || true
+          python -u - <<'PY'
+          import subprocess,time,pathlib,re,xml.etree.ElementTree as ET
+          E=pathlib.Path('evidence')
+          def adb(*a):return subprocess.run(['adb',*map(str,a)],capture_output=True,timeout=45).stdout
+          def screen(label): (E/(label+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+          def tap_label(label):
+              adb('shell','uiautomator','dump','/sdcard/window.xml')
+              xml=adb('shell','cat','/sdcard/window.xml')
+              (E/('ui-'+str(len(list(E.glob('ui-*'))))+'.xml')).write_bytes(xml)
+              n=next(n for n in ET.fromstring(xml).iter('node') if n.get('text')==label or n.get('content-desc')==label)
+              x1,y1,x2,y2=map(int,re.findall(r'\d+',n.get('bounds')))
+              adb('shell','input','tap',(x1+x2)//2,(y1+y2)//2)
+          def foreground(label):
+              s=adb('shell','dumpsys','activity','activities').decode()
+              (E/(label+'.txt')).write_text(s)
+              return [x.strip() for x in s.splitlines() if 'mResumedActivity' in x or 'topResumedActivity' in x]
+          def home():
+              adb('shell','am','start','-W','-n','kr.reader.switchboard/.Switchboard');time.sleep(2)
+          for j,(label,pkg) in enumerate([('교보문고','com.kyobo.ebook.common.b2c'),('교보eBook','com.kyobo.ebook.common.b2c'),('NotebookLM','com.google.android.apps.labs.language.tailwind')]):
+              home();screen('switch-'+str(j));tap_label(label);time.sleep(14);f=foreground('app-'+str(j));screen('app-'+str(j));print('NAV',label,f,flush=True);assert any(pkg+'/' in x for x in f),f
+          # Grant overlay ONLY on disposable test emulator. Real users grant via system Settings.
+          home();adb('shell','appops','set','kr.reader.switchboard','SYSTEM_ALERT_WINDOW','allow');tap_label('플로팅 메뉴 시작');time.sleep(3);screen('float-home')
+          tap_label('NotebookLM');time.sleep(10);screen('float-notebook');f=foreground('float-notebook');print('FLOAT_NOTEBOOK',f,flush=True)
+          log=adb('logcat','-d','-v','threadtime').decode();(E/'navigation-log.txt').write_text(log)
+          assert 'FLOAT_READY' in log
+          print('FLOAT_READY_AND_ORIGINAL_PACKAGE_FOREGROUND',flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-original-identity-device-${{ matrix.runner }}
+          path: evidence/
+      - if: always()
+        run: docker rm -f reader-redroid || true
