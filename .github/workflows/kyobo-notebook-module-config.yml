@@ -45,6 +45,7 @@ jobs:
           python3 notebook-entry/entry_patch.py gms-module-config work/smali2/hnb.smali | tee evidence/gms-module-patch.txt
           python3 notebook-entry/theme_patch.py activity work/smali5/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali | tee evidence/theme-activity-patch.txt
           python3 notebook-entry/audio_patch.py service work/smali2/com/ryanheise/audioservice/AudioService.smali | tee evidence/audio-service-patch.txt
+          python3 notebook-entry/floating_patch.py activity work/smali5/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali | tee evidence/floating-activity-patch.txt
           for n in 2 3 5; do java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/out$n.dex work/smali$n; done
           python3 notebook-entry/entry_patch.py base input/notebook/base.apk work/module-base.apk work/out2.dex work/out5.dex work/out3.dex | tee evidence/module-diff.txt
           mv work/module-base.apk input/notebook/base.apk
@@ -64,6 +65,8 @@ jobs:
           python3 notebook-entry/theme_patch.py runtime work/src/NotebookRuntime.java | tee evidence/theme-runtime-patch.txt
           python3 notebook-entry/entry_patch.py host work/src/ModuleActivityFactory.java work/src/FloatingSwitchMenu.java
           python3 notebook-entry/audio_patch.py factory work/src/ModuleActivityFactory.java | tee evidence/audio-factory-patch.txt
+          python3 notebook-entry/floating_patch.py runtime work/src/NotebookRuntime.java | tee evidence/floating-runtime-patch.txt
+          python3 notebook-entry/floating_patch.py menu work/src/FloatingSwitchMenu.java | tee evidence/floating-menu-patch.txt
           python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
           python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
           sdk="$ANDROID_HOME/platforms/android-35/android.jar"
@@ -98,48 +101,53 @@ jobs:
   device:
     needs: build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 12
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [a, b]
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: kyobo-modified-notebook-entry-apk
           path: output
-      - uses: actions/cache/restore@v4
-        with:
-          path: .runner-cache/redroid-image.tar
-          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
-          fail-on-cache-miss: false
-      - name: Prepare previous native ARM64 runtime
+      - name: Clean boot of exact previously successful ARM64 image
         run: |
           set -euo pipefail
           mkdir -p evidence
           if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
           sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
-          sudo modprobe ashmem_linux || true
           if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
             sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
             sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
           fi
-          if test -s .runner-cache/redroid-image.tar; then
-            docker load -i .runner-cache/redroid-image.tar
-          else
-            docker pull --platform linux/arm64 redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9
-            docker tag redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9 redroid/redroid:10.0.0-250907
-          fi
-          docker image inspect redroid/redroid:10.0.0-250907 > evidence/runtime-image.json
-          for attempt in 1 2; do
-            docker rm -f reader-redroid || true
-            adb disconnect 127.0.0.1:5555 || true
-            docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
-            for i in $(seq 1 20); do
-              timeout 5s adb connect 127.0.0.1:5555 || true
-              boot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-              echo "BOOT_ATTEMPT=$attempt CHECK=$i VALUE=$boot"
-              if [[ "$boot" == 1 ]]; then exit 0; fi
-              sleep 2
-            done
-            docker logs reader-redroid > "evidence/boot-attempt-$attempt.txt" 2>&1 || true
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
           done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
           exit 1
       - name: Actual entry in native ARM64 process
         run: |
@@ -165,30 +173,18 @@ jobs:
           grep -q 'MODULE_GMS_MANIFEST host=12451000 module=264910000' evidence/continuous-log.txt
           grep -q 'MODULE_ENTRY_THEME host=' evidence/continuous-log.txt
           grep -q 'NOTEBOOK_VISUAL: ATTACH_OK' evidence/continuous-log.txt
-          grep -Eq 'topResumedActivity=.*MainActivityDev|mResumedActivity=.*MainActivityDev' evidence/activity.txt
+          grep -Eq '(topResumedActivity|mResumedActivity)[:=].*MainActivityDev' evidence/activity.txt
           test ! -s evidence/crash.txt
           echo NATIVE_ACTUAL_ENTRY_PASS
-      - name: Existing Kyobo entry regression observations
-        if: always()
+      - name: Real three-module floating menu roundtrip
         run: |
-          set -u
+          set -euo pipefail
           export ANDROID_SERIAL=127.0.0.1:5555
-          test -f evidence/install.txt && grep -q Success evidence/install.txt || exit 0
-          for pair in 'ebook com.kyobo.ebook.common.b2c.ui.introV2.IntroV2Activity' 'store testmungo.mok.android.ui.activity.intro.IntroActivity'; do
-            read -r label component <<< "$pair"
-            adb shell am force-stop com.kyobo.ebook.common.b2c || true
-            adb logcat -c || true
-            timeout 25s adb shell am start -W -n "com.kyobo.ebook.common.b2c/$component" > "evidence/$label-launch.txt" 2>&1 || true
-            sleep 20
-            timeout 10s adb shell dumpsys activity activities > "evidence/$label-activity.txt" || true
-            timeout 10s adb logcat -d -b crash > "evidence/$label-crash.txt" || true
-            timeout 10s adb logcat -d -v threadtime > "evidence/$label-log.txt" || true
-            timeout 10s adb exec-out screencap -p > "evidence/$label-screen.png" || true
-          done
+          python3 notebook-entry/test_floating.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: kyobo-notebook-module-config-device-evidence
+          name: kyobo-three-way-floating-device-evidence-${{ matrix.runner }}
           path: evidence/
       - if: always()
         run: docker rm -f reader-redroid || true
