@@ -3,6 +3,7 @@ on:
   push:
     branches: [fix/kyobo-notebook-only-rollback-20261213]
     paths: ['.github/workflows/notebook-playstore-login-observation.yml']
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
@@ -83,7 +84,7 @@ jobs:
       - name: Restore same system image configuration cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.ANDROID_HOME }}/system-images/android-${{ matrix.api }}/${{ matrix.target }}/x86_64
+          path: /usr/local/lib/android/sdk/system-images/android-${{ matrix.api }}/${{ matrix.target }}/x86_64
           key: notebook-api${{ matrix.api }}-${{ matrix.target }}-x86_64-v1
       - name: Boot Android with native ARM64 translation and observe login
         uses: reactivecircus/android-emulator-runner@v2
