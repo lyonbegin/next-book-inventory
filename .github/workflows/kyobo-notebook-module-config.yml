@@ -44,6 +44,7 @@ jobs:
           python3 notebook-entry/entry_patch.py flutter work/smali3/io/flutter/embedding/engine/loader/ApplicationInfoLoader.smali
           python3 notebook-entry/entry_patch.py gms-module-config work/smali2/hnb.smali | tee evidence/gms-module-patch.txt
           python3 notebook-entry/theme_patch.py activity work/smali5/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali | tee evidence/theme-activity-patch.txt
+          python3 notebook-entry/audio_patch.py service work/smali2/com/ryanheise/audioservice/AudioService.smali | tee evidence/audio-service-patch.txt
           for n in 2 3 5; do java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/out$n.dex work/smali$n; done
           python3 notebook-entry/entry_patch.py base input/notebook/base.apk work/module-base.apk work/out2.dex work/out5.dex work/out3.dex | tee evidence/module-diff.txt
           mv work/module-base.apk input/notebook/base.apk
@@ -62,6 +63,7 @@ jobs:
           cp notebook-entry/NotebookRuntime.java work/src/
           python3 notebook-entry/theme_patch.py runtime work/src/NotebookRuntime.java | tee evidence/theme-runtime-patch.txt
           python3 notebook-entry/entry_patch.py host work/src/ModuleActivityFactory.java work/src/FloatingSwitchMenu.java
+          python3 notebook-entry/audio_patch.py factory work/src/ModuleActivityFactory.java | tee evidence/audio-factory-patch.txt
           python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
           python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
           sdk="$ANDROID_HOME/platforms/android-35/android.jar"
@@ -73,6 +75,7 @@ jobs:
           "$bt/d8" --lib "$sdk" --min-api 24 --output work/dex work/bridge.jar
           cp notebook-integration/patch_host.py work/patch_host.py
           python3 notebook-entry/entry_patch.py manifest work/patch_host.py
+          python3 notebook-entry/audio_patch.py manifest work/patch_host.py | tee evidence/audio-manifest-patch.txt
           python work/patch_host.py "$src" input/notebook work/unsigned.apk work/dex/classes.dex evidence/payload-verify.json
           "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
           keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Modified Notebook entry test' -keyalg RSA -keysize 2048 -validity 3650
