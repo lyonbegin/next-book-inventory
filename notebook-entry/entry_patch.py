@@ -20,16 +20,31 @@ if mode=="smali":
 .end method
 """
     path.write_text(s)
+elif mode=="flutter":
+    path=Path(sys.argv[2]);s=path.read_text()
+    pattern=r"(?ms)^(\.method [^\n]*\bgetApplicationInfo\(Landroid/content/Context;\)Landroid/content/pm/ApplicationInfo;\n)(.*?)^\.end method"
+    m=re.search(pattern,s)
+    assert m and " static " in m.group(1) and "Landroid/content/pm/PackageManager;->getApplicationInfo" in m.group(2)
+    assert len(re.findall(pattern,s))==1
+    # Only use the existing module's resource configuration. Installed identity remains unchanged.
+    replacement=m.group(1)+"""    .locals 1
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+    move-result-object v0
+    return-object v0
+.end method"""
+    s=s[:m.start()]+replacement+s[m.end():]
+    path.write_text(s)
+    print("FLUTTER_CONFIG_GETTER_ROUTED")
 elif mode=="base":
-    src,out,c2,c5=map(Path,sys.argv[2:])
+    src,out,c2,c5,c3=map(Path,sys.argv[2:])
     with zipfile.ZipFile(src) as a,zipfile.ZipFile(out,"w") as b:
         for i in a.infolist():
             n=i.filename
             if n=="stamp-cert-sha256" or re.match(r"^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$",n,re.I):continue
-            b.writestr(i,c2.read_bytes() if n=="classes2.dex" else c5.read_bytes() if n=="classes5.dex" else a.read(i))
+            b.writestr(i,c2.read_bytes() if n=="classes2.dex" else c3.read_bytes() if n=="classes3.dex" else c5.read_bytes() if n=="classes5.dex" else a.read(i))
     with zipfile.ZipFile(src) as a,zipfile.ZipFile(out) as b:
         changed=[n for n in b.namelist() if a.read(n)!=b.read(n)]
-        assert sorted(changed)==["classes2.dex","classes5.dex"],changed
+        assert sorted(changed)==["classes2.dex","classes3.dex","classes5.dex"],changed
         print("MODULE_DERIVATION_CHANGED",changed)
 elif mode=="host":
     p=Path(sys.argv[2]);s=p.read_text()
