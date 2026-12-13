@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Add context hooks only; retain the verified visual shell and all other module code."""
+from pathlib import Path
+import sys, re, zipfile, hashlib
+mode=sys.argv[1]
+if mode=="smali":
+    path=Path(sys.argv[2]); parent=sys.argv[3]
+    s=path.read_text()
+    assert '.super '+parent+';' in s
+    assert not re.search(r'^\.method .*attachBaseContext\(',s,re.M)
+    if path.name=="MainActivityDev.smali":
+        assert "NotebookVisualShell;->attach" in s and "onPostResume()V" in s
+    s+="""
+.method protected attachBaseContext(Landroid/content/Context;)V
+    .locals 0
+    invoke-static {p1}, Lkr/reader/unified/NotebookRuntime;->wrap(Landroid/content/Context;)Landroid/content/Context;
+    move-result-object p1
+    invoke-super {p0, p1}, """+parent+""";->attachBaseContext(Landroid/content/Context;)V
+    return-void
+.end method
+"""
+    path.write_text(s)
+elif mode=="base":
+    src,out,c2,c5=map(Path,sys.argv[2:])
+    with zipfile.ZipFile(src) as a,zipfile.ZipFile(out,"w") as b:
+        for i in a.infolist():
+            n=i.filename
+            if n=="stamp-cert-sha256" or re.match(r"^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$",n,re.I):continue
+            b.writestr(i,c2.read_bytes() if n=="classes2.dex" else c5.read_bytes() if n=="classes5.dex" else a.read(i))
+    with zipfile.ZipFile(src) as a,zipfile.ZipFile(out) as b:
+        changed=[n for n in b.namelist() if a.read(n)!=b.read(n)]
+        assert sorted(changed)==["classes2.dex","classes5.dex"],changed
+        print("MODULE_DERIVATION_CHANGED",changed)
+elif mode=="host":
+    p=Path(sys.argv[2]);s=p.read_text()
+    s=s.replace("return original(cl).instantiateClassLoader(cl,info);","NotebookRuntime.recordHost(info);return original(cl).instantiateClassLoader(cl,info);")
+    s=s.replace("return original(cl).instantiateApplication(cl,n);","if(NotebookRuntime.isNotebook())return super.instantiateApplication(NotebookRuntime.prepare(),NotebookRuntime.APP);return original(cl).instantiateApplication(cl,n);")
+    s=s.replace("return StoreActivityRegistry.contains(n)?super.instantiateActivity", "if(NotebookRuntime.isNotebook()&&NotebookRuntime.ENTRY.equals(n))return super.instantiateActivity(NotebookRuntime.prepare(),n,i);return StoreActivityRegistry.contains(n)?super.instantiateActivity")
+    assert s.count("NotebookRuntime.")>=5
+    p.write_text(s)
+    p=Path(sys.argv[3]);s=p.read_text()
+    old="choices.addView(store);choices.addView(ebook);panel.addView(choices);panel.addView(toggle);"
+    assert old in s
+    s=s.replace(old,'Button notebook=button(activity,"테스트 노트북");choices.addView(store);choices.addView(ebook);choices.addView(notebook);panel.addView(choices);panel.addView(toggle);notebook.setOnClickListener(v->launch(activity,NotebookRuntime.ENTRY,choices));')
+    p.write_text(s)
+elif mode=="manifest":
+    p=Path(sys.argv[2]);s=p.read_text()
+    s=s.replace('kr.reader.unified.NotebookProbeActivity','com.google.android.apps.labs.language.tailwind.MainActivityDev').replace(':notebookprobe',':notebook')
+    # Test build: allow ADB direct start, but require the shell-held DUMP permission.
+    s=s.replace('("exported",0x01010010,18,0),("process",0x01010011,3,":notebook")','("exported",0x01010010,18,0xffffffff),("process",0x01010011,3,":notebook"),("permission",0x01010006,3,"android.permission.DUMP")')
+    s=s.replace('{"name":name,"exported":(18,0),"process":":notebook"}','{"name":name,"exported":(18,0xffffffff),"process":":notebook","permission":"android.permission.DUMP"}')
+    assert "android.permission.DUMP" in s
+    p.write_text(s)
+else:raise RuntimeError(mode)
