@@ -32,14 +32,19 @@ jobs:
           E=pathlib.Path('evidence')
           def adb(*args,t=45):return subprocess.run(['adb',*map(str,args)],capture_output=True,timeout=t)
           def out(*a,t=45):return adb(*a,t=t).stdout.decode(errors='replace')
-          for label,files,pkg,cls in [('standalone',sorted(pathlib.Path('work/standalone').glob('*.apk')),'com.google.android.apps.labs.language.tailwind','.MainActivityDev'),('integrated',sorted(pathlib.Path('work/host').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev'),('rollback',sorted(pathlib.Path('work/rollback').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
+          for label,files,pkg,cls in [('integrated',sorted(pathlib.Path('work/host').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev'),('rollback',sorted(pathlib.Path('work/rollback').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
               result=adb('install-multiple' if len(files)>1 else 'install','--no-incremental',*files,t=180)
               print('INSTALL',label,result.returncode,result.stdout.decode(),result.stderr.decode(),flush=True)
               (E/(label+'-install.txt')).write_bytes(result.stdout+result.stderr)
               if result.returncode:continue
               try:
-                  adb('shell','am','start','-W','-n',pkg+'/'+cls)
-                  time.sleep(25)
+                  adb('logcat','-c')
+                  launch=adb('shell','am','start','-W','-n',pkg+'/'+cls)
+                  print('LAUNCH',label,launch.returncode,launch.stdout.decode(),launch.stderr.decode(),flush=True)
+                  (E/(label+'-launch.txt')).write_bytes(launch.stdout+launch.stderr)
+                  time.sleep(12)
+                  (E/(label+'-startup-log.txt')).write_text(out('logcat','-d','-v','threadtime'))
+                  (E/(label+'-startup-activities.txt')).write_text(out('shell','dumpsys','activity','activities'))
                   (E/(label+'-before.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
                   adb('shell','uiautomator','dump','/sdcard/window.xml')
                   xml=out('shell','cat','/sdcard/window.xml');(E/(label+'-before.xml')).write_text(xml)
