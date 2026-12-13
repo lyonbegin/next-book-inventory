@@ -127,6 +127,7 @@ public final class NotebookRuntime {
                     else if(v instanceof Boolean)a.metaData.putBoolean(k,(Boolean)v);
                 }
             }
+            Log.i(TAG,"FLUTTER_MODULE_CONFIGURATION nativeDir="+a.nativeLibraryDir+" assets="+a.metaData.getString("io.flutter.embedding.engine.loader.FlutterLoader.flutter-assets-dir")+" aot="+a.metaData.getString("io.flutter.embedding.engine.loader.FlutterLoader.aot-shared-library-name"));
             return a;
         }
         @Override public Object getSystemService(String name){
