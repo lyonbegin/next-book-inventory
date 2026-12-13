@@ -10,6 +10,10 @@ jobs:
   device:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [clean-a, clean-b]
     steps:
       - name: Download same verified APK
         env:
@@ -19,42 +23,42 @@ jobs:
           gh api repos/${{ github.repository }}/actions/artifacts/16656183816/zip > output.zip
           echo '21ea21d1c98af2c4390047817492203eaa61b8e63f8d98414f0dfa5b7589d6f9  output.zip' | sha256sum -c
           unzip -j output.zip '*.apk' -d output
-      - uses: actions/cache/restore@v4
-        with:
-          path: .runner-cache/redroid-image.tar
-          key: redroid-10.0.0-250907-arm64-e8961d954d38-v1
-          fail-on-cache-miss: false
-      - name: Prepare previous native ARM64 runtime
+      - name: Clean boot of exact previously successful ARM64 image
         run: |
           set -euo pipefail
           mkdir -p evidence
           if ! command -v adb >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y adb; fi
+          uname -a | tee evidence/host-kernel.txt
+          test "$(uname -m)" = aarch64
           sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
-          sudo modprobe ashmem_linux || true
           if ! grep -q binder /proc/filesystems && ! test -e /dev/binder; then
             sudo apt-get update -qq && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
             sudo modprobe binder_linux devices=binder,hwbinder,vndbinder || true
           fi
-          if test -s .runner-cache/redroid-image.tar; then
-            docker load -i .runner-cache/redroid-image.tar
-          else
-            docker pull --platform linux/arm64 redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9
-            docker tag redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9 redroid/redroid:10.0.0-250907
-          fi
-          docker image inspect redroid/redroid:10.0.0-250907 > evidence/runtime-image.json
-          for attempt in 1 2; do
-            docker rm -f reader-redroid || true
-            adb disconnect 127.0.0.1:5555 || true
-            docker run -d --name reader-redroid --privileged -p 127.0.0.1:5555:5555 redroid/redroid:10.0.0-250907 androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
-            for i in $(seq 1 20); do
-              timeout 5s adb connect 127.0.0.1:5555 || true
-              boot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-              echo "BOOT_ATTEMPT=$attempt CHECK=$i VALUE=$boot"
-              if [[ "$boot" == 1 ]]; then exit 0; fi
-              sleep 2
-            done
-            docker logs reader-redroid > "evidence/boot-attempt-$attempt.txt" 2>&1 || true
+          (lsmod | grep -E 'binder|ashmem'; ls -l /dev/binder* /dev/hwbinder /dev/vndbinder; cat /proc/filesystems) > evidence/host-binder.txt 2>&1 || true
+          image='redroid/redroid@sha256:e8961d954d38eb05485077f91118f893b6ca6800b48a1005c4763d06e3b14fc9'
+          docker pull --platform linux/arm64 "$image"
+          docker image inspect "$image" > evidence/runtime-image.json
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          docker rm -fv reader-redroid || true
+          adb kill-server || true
+          adb start-server
+          docker run -d --platform linux/arm64 --name reader-redroid --privileged -p 127.0.0.1:5555:5555 "$image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 24); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' reader-redroid || true)"
+            internal="$(timeout 5s docker exec reader-redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            timeout 4s adb connect 127.0.0.1:5555 || true
+            adbboot="$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            echo "BOOT_CHECK=$i CONTAINER=$state INTERNAL=$internal ADB=$adbboot" | tee -a evidence/boot-check.txt
+            if [[ "$adbboot" == 1 ]]; then exit 0; fi
+            if [[ "$state" == exited* || "$state" == dead* ]]; then break; fi
+            sleep 2
           done
+          docker inspect reader-redroid > evidence/container-state.json 2>&1 || true
+          docker logs reader-redroid > evidence/container-log.txt 2>&1 || true
+          timeout 10s docker exec reader-redroid /system/bin/logcat -d > evidence/internal-logcat.txt 2>&1 || true
+          sudo dmesg | tail -150 > evidence/host-dmesg.txt 2>&1 || true
+          adb devices -l > evidence/adb-devices.txt 2>&1 || true
           exit 1
       - name: Actual entry in native ARM64 process
         run: |
@@ -103,7 +107,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: kyobo-notebook-module-config-device-evidence
+          name: kyobo-notebook-module-config-device-evidence-${{ matrix.runner }}
           path: evidence/
       - if: always()
         run: docker rm -f reader-redroid || true
