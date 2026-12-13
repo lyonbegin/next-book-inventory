@@ -107,7 +107,10 @@ jobs:
           </application></manifest>
           ENDXML
           SDK="${ANDROID_HOME:?}"
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/d8" ]; then
+            SM=$(find "$SDK/cmdline-tools" -type f -name sdkmanager | head -1)
+            "$SM" "platforms;android-35" "build-tools;35.0.0"
+          fi
           BT="$SDK/build-tools/35.0.0"
           JAR="$SDK/platforms/android-35/android.jar"
           javac -source 8 -target 8 -classpath "$JAR" -d classes src/org/openstudy/notebook/MainActivity.java
