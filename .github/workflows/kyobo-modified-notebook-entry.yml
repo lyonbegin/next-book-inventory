@@ -1,0 +1,133 @@
+name: Modified Notebook actual entry integration
+on:
+  push:
+    branches: [test/kyobo-modified-notebook-entry-20261213]
+    paths: ['.github/workflows/kyobo-modified-notebook-entry.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Obtain the verified modified splits and existing Kyobo baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input/notebook output evidence work/{src,classes,dex,pool,tools}
+          gh api repos/${{ github.repository }}/actions/artifacts/16498056736/zip > input/baseline.zip
+          unzip -j input/baseline.zip '*.apk' -d input
+          gh api repos/${{ github.repository }}/actions/artifacts/16634155591/zip > input/notebook.zip
+          echo '1504d14ad5ca666eef61d291f8d97d6cc6ce8bd7f4f6fdacc1f8b340193b9f40  input/notebook.zip' | sha256sum -c
+          unzip -j input/notebook.zip '*.apk' -d input/notebook
+          sha256sum input/notebook/*.apk | tee evidence/source-sha256.txt
+          echo '9f86c2f6f55524ae8fe19956a92d70331cba4a947d5795da5ddf0fc06dc5f151  input/notebook/base.apk' | sha256sum -c
+      - name: Preserve visual changes and add only context entry hooks
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar -o work/tools/baksmali.jar
+          curl -fsSL --retry 3 https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar -o work/tools/smali.jar
+          printf '%s\n' '37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  work/tools/baksmali.jar' '32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  work/tools/smali.jar' | sha256sum -c -
+          for n in 2 5; do
+            unzip -p input/notebook/base.apk classes$n.dex > work/classes$n.dex
+            java -Xmx3g -jar work/tools/baksmali.jar disassemble --api 29 -j 4 -o work/smali$n work/classes$n.dex
+          done
+          python3 notebook-entry/entry_patch.py smali work/smali2/com/google/android/apps/labs/language/tailwind/ApplicationDev.smali Lgvn
+          python3 notebook-entry/entry_patch.py smali work/smali5/com/google/android/apps/labs/language/tailwind/MainActivityDev.smali Lomx
+          for n in 2 5; do java -Xmx3g -jar work/tools/smali.jar assemble --api 29 -j 4 -o work/out$n.dex work/smali$n; done
+          python3 notebook-entry/entry_patch.py base input/notebook/base.apk work/module-base.apk work/out2.dex work/out5.dex | tee evidence/module-diff.txt
+          mv work/module-base.apk input/notebook/base.apk
+      - name: Build actual entry route and preserve Kyobo payload
+        run: |
+          set -euo pipefail
+          src=input/Kyobo_Integrated_Floating_Switch.apk
+          export PYTHONPATH=activity-all-trial
+          unzip -p "$src" assets/modules/store/base.apk > work/store.apk
+          unzip -p work/store.apk AndroidManifest.xml > work/pool/store-manifest.xml
+          echo '{"probe_id":"0x7f13507f"}' > work/pool/pool-report.json
+          cp startup-init-trial/{ModuleLoader.java,ModuleFiles.java,ModuleContext.java} work/src/
+          cp ebook-host-trial/ModuleActivityFactory.java work/src/
+          cp unified-resource-trial/src/ModuleResources.java work/src/
+          cp unified-resource-trial/floating/{StartupTrialBridge.java,FloatingSwitchMenu.java} work/src/
+          cp notebook-entry/NotebookRuntime.java work/src/
+          python3 notebook-entry/entry_patch.py host work/src/ModuleActivityFactory.java work/src/FloatingSwitchMenu.java
+          python ebook-host-trial/generate_registry.py work/store.apk work/src evidence/store-components.json
+          python unified-resource-trial/src/generate_pool_metadata.py work/pool work/src
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -f "$sdk" || sdkmanager 'platforms;android-35'
+          test -x "$bt/d8" || sdkmanager 'build-tools;35.0.0'
+          javac --release 8 -cp "$sdk" -d work/classes work/src/*.java
+          jar cf work/bridge.jar -C work/classes .
+          "$bt/d8" --lib "$sdk" --min-api 24 --output work/dex work/bridge.jar
+          cp notebook-integration/patch_host.py work/patch_host.py
+          python3 notebook-entry/entry_patch.py manifest work/patch_host.py
+          python work/patch_host.py "$src" input/notebook work/unsigned.apk work/dex/classes.dex evidence/payload-verify.json
+          "$bt/zipalign" -P 16 -f 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/debug.jks -storepass android -keypass android -alias debug -dname 'CN=Modified Notebook entry test' -keyalg RSA -keysize 2048 -validity 3650
+          "$bt/apksigner" sign --ks work/debug.jks --ks-pass pass:android --key-pass pass:android --out output/Kyobo_Modified_Notebook_Entry.apk work/aligned.apk
+          "$bt/apksigner" verify --verbose output/*.apk > evidence/signature.txt
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml output/*.apk > evidence/manifest.txt
+          grep -q 'com.google.android.apps.labs.language.tailwind.MainActivityDev' evidence/manifest.txt
+          sha256sum output/*.apk | tee evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyobo-modified-notebook-entry-apk
+          path: output/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-modified-notebook-entry-build-evidence
+          path: evidence/
+  device:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kyobo-modified-notebook-entry-apk
+          path: output
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual modified Activity direct launch without sign-in
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            mkdir -p evidence
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            adb install --no-incremental output/Kyobo_Modified_Notebook_Entry.apk | tee evidence/install.txt
+            test -z "$(adb shell pm path com.google.android.apps.labs.language.tailwind)"
+            adb logcat -c
+            timeout 30s adb shell am start -W -n com.kyobo.ebook.common.b2c/com.google.android.apps.labs.language.tailwind.MainActivityDev > evidence/launch.txt || true
+            cat evidence/launch.txt
+            for i in $(seq 1 30); do timeout 10s adb logcat -d -v threadtime > evidence/continuous-log.txt || true; grep -Eq 'NOTEBOOK_VISUAL: ATTACH_OK|FATAL EXCEPTION' evidence/continuous-log.txt && break; sleep 2; done
+            grep -E 'NOTEBOOK_ENTRY|NOTEBOOK_VISUAL|FATAL EXCEPTION' evidence/continuous-log.txt || true
+            sleep 10
+            timeout 15s adb shell dumpsys activity activities > evidence/activity.txt || true
+            timeout 15s adb exec-out screencap -p > evidence/screen.png || true
+            timeout 15s adb logcat -d -b crash > evidence/crash.txt || true
+            grep -q 'NOTEBOOK_VISUAL: ATTACH_OK' evidence/continuous-log.txt
+            grep -Eq 'topResumedActivity=.*MainActivityDev|mResumedActivity=.*MainActivityDev' evidence/activity.txt
+            test ! -s evidence/crash.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kyobo-modified-notebook-entry-device-evidence
+          path: evidence/
