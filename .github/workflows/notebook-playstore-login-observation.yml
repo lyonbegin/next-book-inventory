@@ -23,6 +23,41 @@ jobs:
           gh api repos/${{ github.repository }}/actions/artifacts/16656809708/zip > work/host.zip
           echo '251f08f12ffa6fafb2bce8ff01bfd0184a88d60d616a03cbef3e9fcfe1eedcce  work/host.zip' | sha256sum -c
           unzip -j work/host.zip '*.apk' -d work/host
+          mkdir -p work/rollback
+          gh api repos/${{ github.repository }}/actions/artifacts/16659882502/zip > work/rollback.zip
+          echo '13603ebb48f5954f45cc071fd03b2006340b8f2cac2ab5940ded39b9928d3bbe  work/rollback.zip' | sha256sum -c
+          unzip -j work/rollback.zip '*.apk' -d work/rollback
+          cat > work/observe.py <<'PY'
+          import subprocess,time,pathlib,re,xml.etree.ElementTree as ET
+          E=pathlib.Path('evidence')
+          def adb(*args,t=45):return subprocess.run(['adb',*map(str,args)],capture_output=True,timeout=t)
+          def out(*a,t=45):return adb(*a,t=t).stdout.decode(errors='replace')
+          for label,files,pkg,cls in [('standalone',sorted(pathlib.Path('work/standalone').glob('*.apk')),'com.google.android.apps.labs.language.tailwind','.MainActivityDev'),('integrated',sorted(pathlib.Path('work/host').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev'),('rollback',sorted(pathlib.Path('work/rollback').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
+              result=adb('install-multiple' if len(files)>1 else 'install','--no-incremental',*files,t=180)
+              print('INSTALL',label,result.returncode,result.stdout.decode(),result.stderr.decode(),flush=True)
+              (E/(label+'-install.txt')).write_bytes(result.stdout+result.stderr)
+              if result.returncode:continue
+              try:
+                  adb('shell','am','start','-W','-n',pkg+'/'+cls)
+                  time.sleep(25)
+                  (E/(label+'-before.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
+                  adb('shell','uiautomator','dump','/sdcard/window.xml')
+                  xml=out('shell','cat','/sdcard/window.xml');(E/(label+'-before.xml')).write_text(xml)
+                  ns=[n for n in ET.fromstring(xml).iter('node') if any(n.get(k,'').strip().lower()=='sign in' for k in ('content-desc','text'))]
+                  if not ns:print('SIGN_IN_NOT_FOUND',label,flush=True);continue
+                  x1,y1,x2,y2=map(int,re.findall(r'\d+',ns[0].get('bounds')))
+                  adb('logcat','-c');adb('shell','input','tap',(x1+x2)//2,(y1+y2)//2)
+                  for t in (2,5,10):
+                      time.sleep(t-(0 if t==2 else {5:2,10:5}[t]))
+                      s=out('shell','dumpsys','activity','activities');(E/(label+f'-activity-{t}.txt')).write_text(s)
+                      print('AFTER',label,t,[x.strip() for x in s.splitlines() if 'mResumedActivity' in x or 'topResumedActivity' in x],flush=True)
+                      (E/(label+f'-after-{t}.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
+                  log=out('logcat','-d','-b','main','-b','system','-b','crash','-v','threadtime');(E/(label+'-tap-log.txt')).write_text(log)
+                  for l in log.splitlines():
+                      if re.search(r'ActivityTaskManager.*START|SignInHubActivity|GoogleApiActivity|addAccount|DEVELOPER_ERROR|FATAL EXCEPTION',l,re.I):print(l[:500],flush=True)
+              finally:adb('uninstall',pkg)
+          
+          PY
       - name: Enable standard KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -42,36 +77,7 @@ jobs:
             adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
             adb shell pm path com.google.android.gms | tee evidence/gms.txt
             adb shell pm path com.android.vending | tee evidence/playstore.txt
-            python -u - <<'PY'
-            import subprocess,time,pathlib,re,xml.etree.ElementTree as ET
-            E=pathlib.Path('evidence')
-            def adb(*args,t=45):return subprocess.run(['adb',*map(str,args)],capture_output=True,timeout=t)
-            def out(*a,t=45):return adb(*a,t=t).stdout.decode(errors='replace')
-            for label,files,pkg,cls in [('standalone',sorted(pathlib.Path('work/standalone').glob('*.apk')),'com.google.android.apps.labs.language.tailwind','.MainActivityDev'),('integrated',sorted(pathlib.Path('work/host').glob('*.apk')),'com.kyobo.ebook.common.b2c','com.google.android.apps.labs.language.tailwind.MainActivityDev')]:
-                result=adb('install-multiple' if len(files)>1 else 'install','--no-incremental',*files,t=180)
-                print('INSTALL',label,result.returncode,result.stdout.decode(),result.stderr.decode(),flush=True)
-                (E/(label+'-install.txt')).write_bytes(result.stdout+result.stderr)
-                if result.returncode:continue
-                try:
-                    adb('shell','am','start','-W','-n',pkg+'/'+cls)
-                    time.sleep(25)
-                    (E/(label+'-before.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
-                    adb('shell','uiautomator','dump','/sdcard/window.xml')
-                    xml=out('shell','cat','/sdcard/window.xml');(E/(label+'-before.xml')).write_text(xml)
-                    ns=[n for n in ET.fromstring(xml).iter('node') if any(n.get(k,'').strip().lower()=='sign in' for k in ('content-desc','text'))]
-                    if not ns:print('SIGN_IN_NOT_FOUND',label,flush=True);continue
-                    x1,y1,x2,y2=map(int,re.findall(r'\d+',ns[0].get('bounds')))
-                    adb('logcat','-c');adb('shell','input','tap',(x1+x2)//2,(y1+y2)//2)
-                    for t in (2,5,10):
-                        time.sleep(t-(0 if t==2 else {5:2,10:5}[t]))
-                        s=out('shell','dumpsys','activity','activities');(E/(label+f'-activity-{t}.txt')).write_text(s)
-                        print('AFTER',label,t,[x.strip() for x in s.splitlines() if 'mResumedActivity' in x or 'topResumedActivity' in x],flush=True)
-                        (E/(label+f'-after-{t}.png')).write_bytes(adb('exec-out','screencap','-p').stdout)
-                    log=out('logcat','-d','-b','main','-b','system','-b','crash','-v','threadtime');(E/(label+'-tap-log.txt')).write_text(log)
-                    for l in log.splitlines():
-                        if re.search(r'ActivityTaskManager.*START|SignInHubActivity|GoogleApiActivity|addAccount|DEVELOPER_ERROR|FATAL EXCEPTION',l,re.I):print(l[:500],flush=True)
-                finally:adb('uninstall',pkg)
-            PY
+            python -u work/observe.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
