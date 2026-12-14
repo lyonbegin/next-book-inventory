@@ -1,0 +1,40 @@
+name: Android local build tools export
+on:
+  push:
+    branches: [build/android-tool-bundle-20261215]
+    paths: ['.github/workflows/android-local-tool-bundle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install dex tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libsmali-java
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Pack Android build tools and Java dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/smali bundle/android
+          cp -L /usr/share/java/*.jar bundle/smali/
+          cp "$ANDROID_HOME/platforms/android-35/android.jar" bundle/android/
+          cp -a "$ANDROID_HOME/build-tools/35.0.0/lib" bundle/android/
+          cp "$ANDROID_HOME/build-tools/35.0.0/zipalign" bundle/android/
+          cp "$ANDROID_HOME/build-tools/35.0.0/aapt2" bundle/android/
+          cp "$ANDROID_HOME/build-tools/35.0.0/apksigner" bundle/android/
+          ls -lh bundle/android/lib
+          java -cp "bundle/smali/*" org.jf.baksmali.Main --version
+          java -cp "bundle/smali/*" org.jf.smali.Main --version
+          java -cp bundle/android/lib/d8.jar com.android.tools.r8.D8 --version
+          java -jar bundle/android/lib/apksigner.jar version
+          tar czf android-build-tools.tar.gz bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-build-tool-bundle
+          path: android-build-tools.tar.gz
+          retention-days: 1
