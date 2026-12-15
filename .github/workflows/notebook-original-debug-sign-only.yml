@@ -1,0 +1,73 @@
+name: Notebook original debug certificate only
+on:
+  push:
+    branches: [test/notebook-original-debug-sign-only-20261215]
+    paths: ['.github/workflows/notebook-original-debug-sign-only.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download and verify exact original split archive
+        run: |
+          set -euo pipefail
+          mkdir -p original signed evidence
+          curl -fsSL --retry 3 --max-time 300 'https://github.com/lyonbegin/next-book-inventory/releases/download/reader-input-20261213/NotebookLM_20261213_020002.2.zip' -o original.zip
+          echo '5e0786e8b8b58083abfee70437e75327df3b4c60cdaf88dd1a0d59310c3b2f95  original.zip' | sha256sum -c
+          unzip -j original.zip '*.apk' -d original
+          test "$(find original -name '*.apk' | wc -l)" -eq 3
+      - name: Apply a single local test debug signing key to every split
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || sdkmanager 'build-tools;35.0.0'
+          keytool -genkeypair -keystore "$RUNNER_TEMP/notebook-debug.jks" -storepass android -keypass android -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000
+          for p in original/*.apk; do
+            n="$(basename "$p")"
+            "$bt/apksigner" verify --print-certs "$p" > "evidence/$n.original-cert.txt"
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/notebook-debug.jks" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false --out "signed/$n" "$p"
+            "$bt/apksigner" verify --verbose --print-certs "signed/$n" > "evidence/$n.debug-cert.txt"
+          done
+      - name: Verify unchanged non-signature file contents for all splits
+        run: |
+          set -euo pipefail
+          python - <<'PY' | tee evidence/payload-comparison.txt
+          import zipfile, re, pathlib
+          def is_signature(n):
+              return n == 'stamp-cert-sha256' or bool(re.match(r'^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))$',n,re.I))
+          fps=set()
+          for src in sorted(pathlib.Path('original').glob('*.apk')):
+              dst=pathlib.Path('signed')/src.name
+              with zipfile.ZipFile(src) as a, zipfile.ZipFile(dst) as b:
+                  aa={n for n in a.namelist() if not is_signature(n)}
+                  bb={n for n in b.namelist() if not is_signature(n)}
+                  assert aa==bb,(src.name,aa-bb,bb-aa)
+                  changed=[n for n in sorted(aa) if a.read(n)!=b.read(n)]
+                  assert not changed,(src.name,changed)
+                  print(src.name, 'unchanged payload entries',len(aa), 'changed entries',len(changed))
+              cert=(pathlib.Path('evidence')/(src.name+'.debug-cert.txt')).read_text()
+              fp=re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-f]+)',cert,re.I)
+              assert fp,cert
+              fps.add(fp.group(1))
+          assert len(fps)==1,fps
+          print('PASS: all non-signature entries identical; all 3 split APKs use the same test certificate')
+          print('Debug certificate SHA-256:',next(iter(fps)))
+          PY
+          sha256sum signed/*.apk | tee evidence/signed-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NotebookLM_Original_Debug_Sign_Only_ARM64
+          path: signed/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NotebookLM_Original_Debug_Sign_Only_Evidence
+          path: evidence/
