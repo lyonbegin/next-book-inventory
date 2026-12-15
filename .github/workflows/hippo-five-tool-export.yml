@@ -1,0 +1,38 @@
+name: Hippo local five-tool export
+on:
+  push:
+    branches: [build/hippo-five-tool-export-20261215]
+    paths: ['.github/workflows/hippo-five-tool-export.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export pinned JADX and Apktool distributions
+        run: |
+          set -euxo pipefail
+          mkdir -p export/wheels
+          curl --fail --location --retry 3 'https://github.com/skylot/jadx/releases/download/v1.5.3/jadx-1.5.3.zip' -o export/jadx-1.5.3.zip
+          curl --fail --location --retry 3 'https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar' -o export/apktool-2.12.1.jar
+      - name: Export pinned Python tool wheels
+        run: |
+          set -euxo pipefail
+          python -m pip wheel --wheel-dir export/wheels 'androguard==4.1.3' 'diffoscope==259'
+      - name: Record tools only
+        if: always()
+        run: |
+          mkdir -p export
+          find export -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > export/SHA256SUMS
+          echo 'Tools only; no APK or account artifacts were uploaded.' > export/README.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hippo-five-tool-local-export
+          path: export/
+          retention-days: 1
